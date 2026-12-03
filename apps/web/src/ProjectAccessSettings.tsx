@@ -1,4 +1,4 @@
-import { Button, Group, NativeSelect, Stack, Switch, Text } from "@mantine/core";
+import { Badge, Button, DataList, Fieldset, Group, Select, Stack, Switch, Text } from "@mantine/core";
 import { FolderOpen, TerminalWindow } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
 import type { ExecutionMode } from "@ide/protocol";
@@ -69,48 +69,65 @@ export function ProjectAccessSettings({ onClose }: { onClose: () => void }) {
     void pickProject();
   }
 
+  const effectiveAccessLabel = classic ? "Для активной панели"
+    : workMode === "team" ? "Для ведущей модели"
+    : workMode === "race" ? "Для участников сравнения" : "Для выбранной модели";
+
   return (
     <Stack gap="md">
-      <div className="preferences-row">
-        <div className="preferences-row-copy">
-          <strong>Папка проекта</strong>
-          <p style={{ overflowWrap: "anywhere" }}>{workspace?.path ?? "Откройте существующую папку с файлами проекта."}</p>
-        </div>
-        <Button variant="default" size="compact-sm" leftSection={<FolderOpen size={15} />} disabled={blocked}
-          onClick={chooseFolder}>
-          {workspace ? "Сменить папку" : "Открыть папку"}
-        </Button>
-      </div>
+      <Fieldset legend="Папка проекта" radius="md">
+        <Stack gap="md">
+          <Group justify="space-between">
+            <Text size="sm" c="dimmed" flex="1 1 12rem" style={{ overflowWrap: "anywhere" }}>
+              {workspace?.path ?? "Откройте существующую папку с файлами проекта."}
+            </Text>
+            <Button variant="default" leftSection={<FolderOpen size={15} />} disabled={blocked} onClick={chooseFolder}>
+              {workspace ? "Сменить папку" : "Открыть папку"}
+            </Button>
+          </Group>
+          {workspace && (
+            <Switch
+              label="Добавлять инструкции проекта к запросам"
+              description={projectRules.length
+                ? projectRules.map((rule) => rule.path).join(", ")
+                : "Uya распознаёт файлы инструкций в папке проекта, в том числе AGENTS.md и CLAUDE.md."}
+              checked={includeProjectRules}
+              onChange={toggleProjectRules}
+            />
+          )}
+        </Stack>
+      </Fieldset>
 
-      <Stack gap="xs">
-        <NativeSelect
+      <Stack gap="sm">
+        <Select
           label={classic ? "Доступ активной панели чата" : "Доступ агента"}
           description={classic ? "Режим задаётся для каждой панели отдельно."
             : workspace ? "Выбор запоминается для этой папки и применяется со следующего запроса."
               : "Выбор запоминается для чатов без проекта и применяется со следующего запроса."}
           value={requested ?? "auto"}
           disabled={!canSetAccess}
-          onChange={(event) => changeAccess(event.currentTarget.value)}
+          allowDeselect={false}
+          onChange={(value) => { if (value) changeAccess(value); }}
           data={accessOptions}
-          size="sm"
         />
         {canSetAccess && (
-          <Text size="xs" c="dimmed">
-            {accessDescription(requested, Boolean(workspace))}
-          </Text>
+          <Text size="xs" c="dimmed">{accessDescription(requested, Boolean(workspace))}</Text>
         )}
         {targets.length > 0 ? (
-          <div>
-            <Text size="xs" fw={600}>
-              {classic ? "Для активной панели" : workMode === "team" ? "Для ведущей модели" : workMode === "race" ? "Для участников сравнения" : "Для выбранной модели"}
-            </Text>
-            {targets.map((item) => (
-              <Group key={item.id} gap="xs" justify="space-between" wrap="wrap" py={3}>
-                <Text size="sm">{item.name}</Text>
-                <Text size="sm" c="dimmed">{AGENT_ACCESS_META[resolveAccessMode(item, requested, Boolean(workspace))].label}</Text>
-              </Group>
-            ))}
-          </div>
+          <Fieldset legend={effectiveAccessLabel} radius="md">
+            <DataList withDivider size="sm" gap="xs" labelWidth="45%">
+              {targets.map((item) => (
+                <DataList.Item key={item.id}>
+                  <DataList.ItemLabel>{item.name}</DataList.ItemLabel>
+                  <DataList.ItemValue>
+                    <Badge color="gray" variant="light">
+                      {AGENT_ACCESS_META[resolveAccessMode(item, requested, Boolean(workspace))].label}
+                    </Badge>
+                  </DataList.ItemValue>
+                </DataList.Item>
+              ))}
+            </DataList>
+          </Fieldset>
         ) : classic ? (
           <Text size="xs" c="dimmed">Выберите панель с моделью в режиме чата, чтобы настроить её доступ.</Text>
         ) : providersReady ? (
@@ -118,29 +135,17 @@ export function ProjectAccessSettings({ onClose }: { onClose: () => void }) {
         ) : null}
       </Stack>
 
-      {workspace && (
-        <Stack gap="xs">
-          <Switch
-            label="Добавлять инструкции проекта к запросам"
-            description={projectRules.length
-              ? projectRules.map((rule) => rule.path).join(", ")
-              : "Uya распознаёт файлы инструкций в папке проекта, в том числе AGENTS.md и CLAUDE.md."}
-            checked={includeProjectRules}
-            onChange={toggleProjectRules}
-          />
-        </Stack>
-      )}
-
-      <div className="preferences-row">
-        <div className="preferences-row-copy">
-          <strong>Обычный терминал</strong>
-          <p>{workspace ? "Откроется в папке проекта." : "Откроется в домашней папке."} Команды выполняются от вашего имени. Интерактивный CLI применяет собственные разрешения.</p>
-        </div>
-        <Button variant="default" size="compact-sm" leftSection={<TerminalWindow size={15} />} disabled={!hasBridge}
-          onClick={() => { onClose(); openWorkspaceTerminal(); }}>
-          Открыть терминал
-        </Button>
-      </div>
+      <Fieldset legend="Обычный терминал" radius="md">
+        <Group align="center" justify="space-between">
+          <Text size="sm" c="dimmed" flex="1 1 14rem">
+            {workspace ? "Откроется в папке проекта." : "Откроется в домашней папке."} Команды выполняются от вашего имени. Интерактивный CLI применяет собственные разрешения.
+          </Text>
+          <Button variant="default" leftSection={<TerminalWindow size={15} />} disabled={!hasBridge}
+            onClick={() => { onClose(); openWorkspaceTerminal(); }}>
+            Открыть терминал
+          </Button>
+        </Group>
+      </Fieldset>
     </Stack>
   );
 }

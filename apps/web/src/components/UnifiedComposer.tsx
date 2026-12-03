@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import {
-  ActionIcon, Alert, Button, Code, Group, Menu, NativeSelect, Popover, Stack, Text, UnstyledButton,
+  ActionIcon, Alert, Button, Code, Group, Menu, Popover, Select, Stack, Text,
 } from "@mantine/core";
 import {
-  ArrowUp, At, CaretDown, ChatCircle, Check, Eye, GitDiff, GitFork, Lock, Paperclip,
-  PencilSimple, PlugsConnected, Plus, Scroll, ShieldCheck, Stop, TerminalWindow, TreeStructure,
+  ArrowUp, At, ChatCircle, Check, Eye, GitDiff, GitFork, Lock, Paperclip,
+  PencilSimple, PlugsConnected, Plus, Scroll, ShieldCheck, SlidersHorizontal, Stop, TerminalWindow, TreeStructure,
   UploadSimple, UsersThree,
 } from "@phosphor-icons/react";
-import type { ExecutionMode, SynapseCallInfo } from "@ide/protocol";
+import type { EffortLevel, ExecutionMode, SynapseCallInfo } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
 import { AGENT_ACCESS_META } from "./AccessModePicker";
 import { AttachmentStrip } from "./AttachmentStrip";
@@ -18,6 +18,7 @@ import { ProviderIcon } from "./ProviderIcon";
 import { SlashMenu } from "./SlashMenu";
 import { useMentionInput } from "../hooks/useMentionInput";
 import { useSlashInput } from "../hooks/useSlashInput";
+import { parseSlashInvocation } from "../slashCommands";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
   conversationKey, estimateContextBudget, resolveAccessMode, resolveLeadProvider, resolveModel,
@@ -55,6 +56,21 @@ export function UnifiedComposer() {
   const dragDepthRef = useRef(0);
   const [cursor, setCursor] = useState(0);
   const [modelEffortOpen, setModelEffortOpen] = useState(false);
+  const [openedModelField, setOpenedModelField] = useState<"provider" | "model" | "effort" | null>(null);
+  function modelFieldProps(field: "provider" | "model" | "effort") {
+    return {
+      comboboxProps: { withinPortal: false },
+      openOnFocus: false,
+      spellCheck: false,
+      dropdownOpened: openedModelField === field,
+      onDropdownOpen: () => setOpenedModelField(field),
+      onDropdownClose: () => setOpenedModelField((current) => current === field ? null : current),
+    };
+  }
+  function toggleModelPanel(opened: boolean) {
+    setModelEffortOpen(opened);
+    setOpenedModelField(null);
+  }
   const [dragActive, setDragActive] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
@@ -131,6 +147,10 @@ export function UnifiedComposer() {
   const lead = useMemo(() => resolveLeadProvider(providers, leadProviderId), [providers, leadProviderId]);
   const raceContenders = useMemo(() => resolveRaceProviders(providers, raceProviderIds), [providers, raceProviderIds]);
   const availableStructured = useMemo(() => providers.filter((p) => p.available && p.structured), [providers]);
+  const unavailableLeadId = workMode !== "race" && providersReady && !lead ? leadProviderId : null;
+  const unavailableLeadName = unavailableLeadId
+    ? (providers.find((provider) => provider.id === unavailableLeadId)?.name ?? unavailableLeadId)
+    : undefined;
 
   const root = workspace?.path ?? null;
   const activeConvRuns = useMemo(() => {
@@ -214,10 +234,11 @@ export function UnifiedComposer() {
     || fileAttachments.length > 0
     || Boolean(selection);
   const trimmedComposer = composer.trim();
-  const isSlashDraft = trimmedComposer.startsWith("/");
+  const isSlashDraft = Boolean(parseSlashInvocation(trimmedComposer));
+  const hasProviderToSend = workMode === "race" ? availableStructured.length > 0 : Boolean(lead);
   const canSend = Boolean(
     isSlashDraft
-    || ((trimmedComposer || hasSendableAttachments) && bridge && !choosing && !isRunning && availableStructured.length > 0),
+    || ((trimmedComposer || hasSendableAttachments) && bridge && !choosing && !isRunning && hasProviderToSend),
   );
 
   const requestedPerm = !workspace && !permissionModeExplicit ? "isolated" : permissionMode;
@@ -242,6 +263,17 @@ export function UnifiedComposer() {
     : leadModels;
 
   const selectedMode = WORK_MODES.find((mode) => mode.id === workMode)!;
+  const permissionChoice = permissionModeExplicit ? requestedPerm : "auto";
+  const accessChoices = [
+    { value: "auto", label: permissionChoice === "auto" ? `Авто · ${permissionLabel}` : "Автоматически" },
+    ...(["agent", "read-only", "isolated"] as const).map((mode) => ({
+      value: mode,
+      label: permissionChoice === mode && (mixedPermissions || effectivePerm !== mode)
+        ? `${AGENT_ACCESS_META[mode].label} → ${permissionLabel}`
+        : AGENT_ACCESS_META[mode].label,
+    })),
+  ] as const;
+  const PermissionIcon = mixedPermissions ? ShieldCheck : effectivePerm === "agent" ? PencilSimple : effectivePerm === "read-only" ? Eye : Lock;
   const modelLabel = displayLeadModel ? shortModelName(displayLeadModel) : lead?.name;
 
   const activeListboxId = slashInput.slashMatches.length > 0
@@ -325,7 +357,8 @@ export function UnifiedComposer() {
     }
   }
 
-  const sendTitle = availableStructured.length === 0
+  const sendTitle = unavailableLeadName ? "Выбранный провайдер недоступен"
+    : availableStructured.length === 0
     ? "Нет подключённых провайдеров — откройте настройки"
     : "Отправить (↵)";
 
@@ -374,7 +407,18 @@ export function UnifiedComposer() {
           </Alert>
         )}
 
-        {bridge && providersReady && availableStructured.length === 0 && (
+        {bridge && unavailableLeadName && (
+          <Alert role="status" color="yellow" variant="light" py={6} px={10} mb={8} radius="md">
+            <Group justify="space-between" gap="xs">
+              <Text size="xs" style={{ overflowWrap: "anywhere" }}>Провайдер «{unavailableLeadName}» недоступен для чата.</Text>
+              <Button size="compact-xs" variant="subtle" color="gray" onClick={openProviders}>
+                Открыть подключения
+              </Button>
+            </Group>
+          </Alert>
+        )}
+
+        {bridge && providersReady && !unavailableLeadName && availableStructured.length === 0 && (
           <div className="composer-setup">
             <div>
               <strong>Подключите инструмент для чата</strong>
@@ -552,148 +596,123 @@ export function UnifiedComposer() {
                   </Menu.Dropdown>
                 </Menu>
 
-                <Menu position="top-start" width={265}>
-                  <Menu.Target>
-                    <UnstyledButton className="composer-chip" aria-label={`Режим — ${selectedMode.label}`}>
-                      <selectedMode.Icon size={15} aria-hidden="true" />
-                      <span>{selectedMode.label}</span>
-                      <CaretDown size={10} aria-hidden="true" />
-                    </UnstyledButton>
-                  </Menu.Target>
-                  <Menu.Dropdown>
-                    <Menu.Label>Режим работы</Menu.Label>
-                    {WORK_MODES.map(({ id, label, Icon, description }) => (
-                      <Menu.Item
-                        key={id}
-                        leftSection={<Icon size={15} />}
-                        rightSection={workMode === id ? <Check size={13} /> : undefined}
-                        onClick={() => setWorkMode(id)}
-                      >
-                        <Text size="sm">{label}</Text>
-                        <Text size="xs" c="dimmed">{description}</Text>
-                      </Menu.Item>
-                    ))}
-                    <Menu.Divider />
-                    <Menu.Item leftSection={<UsersThree size={15} />} onClick={openTeamModal}>
-                      Настроить команду…
-                    </Menu.Item>
-                  </Menu.Dropdown>
-                </Menu>
+                <Select<WorkMode>
+                  className="composer-mode-select"
+                  aria-label="Режим работы"
+                  title={selectedMode.description}
+                  leftSection={<selectedMode.Icon size={14} aria-hidden="true" />}
+                  data={WORK_MODES.map(({ id, label }) => ({ value: id, label }))}
+                  value={workMode}
+                  onChange={(mode) => { if (mode) setWorkMode(mode); }}
+                  comboboxProps={{ position: "top-start", width: 166 }}
+                />
 
-                {workMode !== "race" && lead && (
+                {workMode !== "race" && availableStructured.length > 0 && (
                   <Popover
                     opened={modelEffortOpen}
-                    onChange={setModelEffortOpen}
-                    position="top-end"
-                    width={275}
-                    shadow="lg"
+                    onChange={toggleModelPanel}
+                    closeOnEscape={openedModelField === null}
+                    position="top-start"
+                    width={282}
                     trapFocus
                     returnFocus
                     withinPortal
                   >
                     <Popover.Target>
-                      <UnstyledButton
+                      <Button
                         data-agent-model-trigger="true"
-                        className="composer-chip composer-model-chip"
-                        onClick={() => setModelEffortOpen((v) => !v)}
-                        aria-label={`Модель — ${lead.name}${displayLeadModel ? `, ${displayLeadModel}` : ""}`}
-                        title="Модель и глубина рассуждений"
+                        className="composer-model-settings"
+                        size="xs"
+                        variant="default"
+                        leftSection={<ProviderIcon providerId={lead?.id ?? unavailableLeadId ?? undefined} size={14} framed={false} />}
+                        rightSection={<SlidersHorizontal size={14} aria-hidden="true" />}
+                        onClick={() => toggleModelPanel(!modelEffortOpen)}
+                        aria-label={lead ? `Параметры модели — ${lead.name}${displayLeadModel ? `, ${displayLeadModel}` : ""}` : "Выбрать провайдера"}
+                        title="Провайдер, модель и глубина рассуждений"
                       >
-                        <ProviderIcon providerId={lead.id} size={14} framed={false} />
-                        <span className="composer-model-name">{modelLabel}</span>
-                        {activeLeadEffort && <small>{EFFORT_META[activeLeadEffort].short}</small>}
-                        <CaretDown size={10} aria-hidden="true" />
-                      </UnstyledButton>
+                        <Text span size="xs" truncate="end">
+                          {modelLabel ?? "Выбрать провайдера"}{activeLeadEffort && ` · ${EFFORT_META[activeLeadEffort].short}`}
+                        </Text>
+                      </Button>
                     </Popover.Target>
-                    <Popover.Dropdown p={10}>
-                      <Stack gap={10}>
-                        <NativeSelect
+                    <Popover.Dropdown p="sm" aria-label="Параметры модели">
+                      <Stack gap="xs">
+                        <Select
+                          {...modelFieldProps("provider")}
                           label="Провайдер"
-                          aria-label="Провайдер модели"
-                          size="xs"
-                          value={lead.id}
+                          value={lead?.id ?? null}
+                          placeholder="Выберите провайдера"
                           data={availableStructured.map((provider) => ({ value: provider.id, label: provider.name }))}
-                          onChange={(event) => setLeadProvider(event.currentTarget.value)}
+                          searchable
+                          allowDeselect={false}
+                          selectFirstOptionOnChange
+                          nothingFoundMessage="Провайдеры не найдены"
+                          onChange={(id) => { if (id) setLeadProvider(id); }}
                         />
-                        {selectableModels.length > 0 && (
-                          <NativeSelect
+                        {lead && (selectableModels.length > 0 || lead.kind === "cli") && (
+                          <Select
+                            {...modelFieldProps("model")}
                             label="Модель"
-                            size="xs"
                             value={effectiveLeadModel ?? ""}
-                            onChange={(event) => setLeadProvider(lead.id, event.currentTarget.value || undefined, activeLeadEffort)}
-                          >
-                            {lead.kind === "cli" && (
-                              <option value="">{lead.defaultModel ? `Авто (${shortModelName(lead.defaultModel)})` : "Авто"}</option>
-                            )}
-                            {selectableModels.map((model) => <option key={model} value={model}>{model}</option>)}
-                          </NativeSelect>
+                            data={[
+                              ...(lead.kind === "cli" ? [{
+                                value: "",
+                                label: lead.defaultModel ? `Авто (${shortModelName(lead.defaultModel)})` : "Авто",
+                              }] : []),
+                              ...selectableModels.map((model) => ({ value: model, label: model })),
+                            ]}
+                            searchable
+                            selectFirstOptionOnChange
+                            nothingFoundMessage="Модели не найдены"
+                            onChange={(model) => {
+                              if (model !== null) setLeadProvider(lead.id, model || undefined, activeLeadEffort);
+                            }}
+                          />
                         )}
-                        {leadSupportedEfforts.length > 0 && (
-                          <NativeSelect
+                        {lead && leadSupportedEfforts.length > 0 && (
+                          <Select<EffortLevel | "auto">
+                            {...modelFieldProps("effort")}
                             label="Глубина рассуждений"
-                            size="xs"
-                            value={activeLeadEffort ?? ""}
-                            onChange={(event) => setLeadProvider(
-                              lead.id,
-                              effectiveLeadModel,
-                              leadSupportedEfforts.find((level) => level === event.currentTarget.value),
-                            )}
-                          >
-                            <option value="">{lead.defaultEffort ? `Авто (${EFFORT_META[lead.defaultEffort].label})` : "Авто"}</option>
-                            {leadSupportedEfforts.map((level) => <option key={level} value={level}>{EFFORT_META[level].label}</option>)}
-                          </NativeSelect>
+                            value={activeLeadEffort ?? "auto"}
+                            data={[
+                              { value: "auto", label: lead.defaultEffort ? `Авто (${EFFORT_META[lead.defaultEffort].label})` : "Авто" },
+                              ...leadSupportedEfforts.map((level) => ({ value: level, label: EFFORT_META[level].label })),
+                            ]}
+                            onChange={(effort) => {
+                              if (effort) setLeadProvider(lead.id, effectiveLeadModel, effort === "auto" ? undefined : effort);
+                            }}
+                          />
                         )}
                       </Stack>
                     </Popover.Dropdown>
                   </Popover>
                 )}
-
+                {workMode !== "single" && (
+                  <ActionIcon
+                    size="sm"
+                    variant="subtle"
+                    color="gray"
+                    aria-label="Настроить команду"
+                    title="Настроить команду моделей и участников сравнения"
+                    onClick={openTeamModal}
+                  >
+                    <UsersThree size={16} />
+                  </ActionIcon>
+                )}
               </div>
 
               <div className="composer-actions">
-                <Menu position="top-end" width={260}>
-                  <Menu.Target>
-                    <UnstyledButton
-                      data-agent-perm-trigger="true"
-                      className="composer-chip composer-permission-chip"
-                      aria-label={`Доступ — ${permissionLabel}`}
-                      title={permissionDescription}
-                    >
-                      {mixedPermissions ? <ShieldCheck size={15} /> : effectivePerm === "agent" ? (
-                        <PencilSimple size={15} />
-                      ) : effectivePerm === "read-only" ? (
-                        <Eye size={15} />
-                      ) : (
-                        <Lock size={15} />
-                      )}
-                      <span>{permissionLabel}</span>
-                      <CaretDown size={10} aria-hidden="true" />
-                    </UnstyledButton>
-                  </Menu.Target>
-                  <Menu.Dropdown>
-                    <Menu.Label>Разрешённый доступ</Menu.Label>
-                    <Menu.Item
-                      rightSection={!permissionModeExplicit ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
-                      onClick={() => setPermissionMode(undefined)}
-                    >
-                      <Text size="xs" fw={500}>Автоматически</Text>
-                      <Text size="xs" c="dimmed">По открытой папке и возможностям модели</Text>
-                    </Menu.Item>
-                    {(["agent", "read-only", "isolated"] as ExecutionMode[]).map((mode) => (
-                      <Menu.Item
-                        key={mode}
-                        rightSection={permissionModeExplicit && requestedPerm === mode ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
-                        onClick={() => setPermissionMode(mode)}
-                      >
-                        <Text size="xs" fw={500}>{AGENT_ACCESS_META[mode].label}</Text>
-                        <Text size="xs" c="dimmed">{AGENT_ACCESS_META[mode].desc}</Text>
-                      </Menu.Item>
-                    ))}
-                    {(mixedPermissions || effectivePerm !== requestedPerm) && (
-                      <Menu.Label style={{ whiteSpace: "normal" }}>Фактический доступ: {mixedPermissions ? permissionDescription : permissionLabel}</Menu.Label>
-                    )}
-                  </Menu.Dropdown>
-                </Menu>
+                <Select<ExecutionMode | "auto">
+                  data-agent-perm-trigger="true"
+                  className="composer-permission-select"
+                  aria-label="Разрешённый доступ"
+                  title={`Фактический доступ: ${permissionLabel}. ${permissionDescription}`}
+                  leftSection={<PermissionIcon size={14} aria-hidden="true" />}
+                  value={permissionChoice}
+                  data={accessChoices}
+                  comboboxProps={{ position: "top-end", width: 238 }}
+                  onChange={(mode) => { if (mode) setPermissionMode(mode === "auto" ? undefined : mode); }}
+                />
 
                 {isRunning ? (
                   <ActionIcon

@@ -1,4 +1,4 @@
-import { createTheme, defaultVariantColorsResolver } from "@mantine/core";
+import { Combobox, createTheme, defaultVariantColorsResolver, Select, TextInput } from "@mantine/core";
 import type { CSSVariablesResolver, MantineColorsTuple, VariantColorsResolver } from "@mantine/core";
 
 /**
@@ -358,37 +358,25 @@ export const uyaTheme = createTheme({
         },
       },
     },
-    Select: {
+    Combobox: Combobox.extend({
+      defaultProps: { radius: "md", shadow: "sm" },
+      classNames: { option: "uya-choice-option" },
+    }),
+    Select: Select.extend({
+      classNames: { option: "uya-choice-option" },
       defaultProps: {
-        size: "xs",
+        size: "sm",
         radius: "md",
         allowDeselect: false,
         checkIconPosition: "right",
       },
-      styles: {
-        input: {
-          backgroundColor: "var(--uya-bg-control)",
-          borderColor: "var(--uya-border-default)",
-        },
-        dropdown: {
-          backgroundColor: "var(--uya-bg-elevated)",
-          border: "1px solid var(--uya-border-default)",
-          boxShadow: "var(--uya-shadow-popover)",
-        },
-      },
-    },
-    TextInput: {
+    }),
+    TextInput: TextInput.extend({
       defaultProps: {
         size: "xs",
         radius: "md",
       },
-      styles: {
-        input: {
-          backgroundColor: "var(--uya-bg-control)",
-          borderColor: "var(--uya-border-default)",
-        },
-      },
-    },
+    }),
     Tabs: {
       defaultProps: {
         color: "brand",

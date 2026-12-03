@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Provider, RunDetail } from "@ide/protocol";
+import type { Provider, RunDetail, RunInput, RunSummary } from "@ide/protocol";
 import { parseAccessModeArg } from "./components/AccessModePicker";
 import { parseEffortArg, resolveSupportedEfforts } from "./components/EffortPicker";
 import { buildJudgePrompt, extractRunReplyText } from "./components/JudgeModal";
@@ -11,7 +11,7 @@ import { matchSlashSuggestions, parseSlashInvocation } from "./slashCommands";
 import { clearTerminalSession, readLatestTerminalOutput, recordTerminalOutput, stripAnsi } from "./terminalBuffer";
 import {
   estimateContextBudget, formatDurationCompact, isSubagentRunForConversation, paneDisplayTitle,
-  resolveAccessMode, resolveModel, routingTargets, sortSidebarProjects,
+  resolveAccessMode, resolveLeadProvider, resolveModel, routingTargets, sortSidebarProjects,
 } from "./workbenchStore";
 import type { DockSnapshot } from "./workbenchStore";
 
@@ -28,6 +28,137 @@ const ollama: Provider = {
   models: ["llama3.2:latest", "qwen2.5-coder:7b"],
 };
 
+function workbenchWithRunRecorder() {
+  const workbench = createWorkbench();
+  const requests: RunInput[] = [];
+  const runs: RunSummary[] = [];
+  const bridge = {
+    rpc: async (method: string, params: RunInput | { id: string }) => {
+      if (method === "runs.start" && "providerId" in params) {
+        requests.push(params);
+        const run: RunSummary = {
+          id: `run-${runs.length + 1}`, providerId: params.providerId, prompt: params.prompt,
+          conversationId: params.conversationId, broadcastGroupId: params.broadcastGroupId,
+          status: "succeeded", startedAt: 1,
+        };
+        runs.push(run);
+        return run;
+      }
+      if (method === "runs.get" && "id" in params) {
+        return { run: runs.find((run) => run.id === params.id), events: [] };
+      }
+      if (method === "runs.list" || method === "runs.conversations") return [];
+      throw new Error(`Unexpected RPC ${method}`);
+    },
+  } as unknown as Bridge;
+  workbench.store.setState({ bridge, workspace: null });
+  return { workbench, requests, runs };
+}
+
+test("an explicit lead requires an available structured provider while auto follows the priority", () => {
+  const providers = [codex, claude, { ...ollama, structured: false }];
+  expect(resolveLeadProvider(providers, "codex")).toBe(codex);
+  expect(resolveLeadProvider(providers, "ollama")).toBeUndefined();
+  expect(resolveLeadProvider(providers, "removed")).toBeUndefined();
+  expect(resolveLeadProvider([{ ...codex, available: false }, claude], "codex")).toBeUndefined();
+  expect(resolveLeadProvider(providers, null)).toBe(claude);
+  expect(resolveLeadProvider([ollama], undefined)).toBe(ollama);
+});
+
+test.each(["single", "team"] as const)("an unavailable lead blocks a %s send and preserves the draft for recovery", async (workMode) => {
+  const { workbench, requests } = workbenchWithRunRecorder();
+  const contextPaths = ["src/example.ts"];
+  workbench.store.setState({
+    workMode, providers: [{ ...codex, available: false }, claude], leadProviderId: codex.id,
+    leadModel: "gpt-6.2-sol", leadEffort: "max", composer: "Unsent draft", contextPaths,
+  });
+
+  await workbench.sendAgentMessage();
+  expect(requests).toHaveLength(0);
+  expect(workbench.store.getState()).toMatchObject({ composer: "Unsent draft", contextPaths, leadProviderId: codex.id });
+  expect(workbench.store.getState().error).toContain("«Codex» недоступен");
+
+  workbench.store.setState({ providers: [codex, claude] });
+  await workbench.sendAgentMessage();
+  expect(requests[0]).toMatchObject({
+    providerId: codex.id, model: "gpt-6.2-sol", effort: "max", prompt: "Unsent draft", contextPaths,
+  });
+  expect(workbench.store.getState()).toMatchObject({ composer: "", contextPaths: [], error: "" });
+});
+
+test("automatic lead selection still routes a draft and changing team members keeps the lead preference", async () => {
+  const { workbench, requests } = workbenchWithRunRecorder();
+  workbench.store.setState({
+    workMode: "team", providers: [{ ...codex, available: false }, claude, ollama],
+    leadProviderId: codex.id, leadModel: "gpt-6.2-sol", leadEffort: "max", teamProviderIds: [claude.id, ollama.id],
+  });
+  workbench.toggleTeamProvider(ollama.id);
+  expect(workbench.store.getState()).toMatchObject({
+    leadProviderId: codex.id, leadModel: "gpt-6.2-sol", leadEffort: "max", teamProviderIds: [claude.id],
+  });
+  workbench.store.setState({ leadProviderId: null, composer: "Automatic selection" });
+  workbench.toggleTeamProvider(ollama.id);
+  expect(workbench.store.getState().leadProviderId).toBeNull();
+  await workbench.sendAgentMessage();
+  expect(requests[0]).toMatchObject({ providerId: claude.id, model: undefined, effort: undefined });
+});
+
+test("comparison ignores the unavailable lead and retrying one contender launches just that provider", async () => {
+  const { workbench, requests, runs } = workbenchWithRunRecorder();
+  workbench.store.setState({
+    workMode: "race", providers: [claude, ollama], leadProviderId: codex.id, composer: "Compare responses",
+    raceProviderIds: [claude.id, ollama.id],
+  });
+  await workbench.sendAgentMessage();
+  expect(requests.map(({ providerId }) => providerId)).toEqual([claude.id, ollama.id]);
+  expect(requests[0].broadcastGroupId).toBeTruthy();
+  expect(requests[1].broadcastGroupId).toBe(requests[0].broadcastGroupId);
+
+  workbench.store.setState({ workMode: "team", composer: "Unsent draft" });
+  await workbench.retryAgentRun(runs[1]);
+  expect(requests).toHaveLength(3);
+  expect(requests[2]).toMatchObject({ providerId: ollama.id, orchestratorMode: "direct", prompt: "Compare responses" });
+  expect(requests[2].broadcastGroupId).toBeUndefined();
+  expect(workbench.store.getState()).toMatchObject({ workMode: "team", composer: "Unsent draft", leadProviderId: codex.id });
+});
+
+test("retry and judge stop if their exact provider is unavailable and leave the current draft alone", async () => {
+  const { workbench, requests } = workbenchWithRunRecorder();
+  const contextPaths = ["src/work-in-progress.ts"];
+  const previous: RunSummary = { id: "original", providerId: codex.id, prompt: "Previous question", status: "succeeded", startedAt: 1 };
+  workbench.store.setState({
+    workMode: "race", providers: [{ ...codex, structured: false }, claude, ollama], leadProviderId: claude.id,
+    composer: "Unsent draft", contextPaths, lastBroadcastRunIds: ["candidate-one", "candidate-two"],
+    details: {
+      "candidate-one": { run: { ...previous, id: "candidate-one", providerId: claude.id }, events: [] },
+      "candidate-two": { run: { ...previous, id: "candidate-two", providerId: ollama.id }, events: [] },
+    },
+  });
+
+  await workbench.retryAgentRun({ ...previous, attachments: [{ name: "diagram.png", kind: "image" }] });
+  expect(workbench.store.getState().error).toContain("«Codex» недоступен");
+  await workbench.sendAgentMessage(previous.prompt, { providerIdOverride: codex.id });
+  expect(workbench.store.getState().error).toContain("«Codex» недоступен");
+  await workbench.runJudge({ providerId: codex.id, preset: "review" });
+  expect(workbench.store.getState().error).toContain("«Codex» недоступен");
+  expect(requests).toHaveLength(0);
+  expect(workbench.store.getState()).toMatchObject({ composer: "Unsent draft", contextPaths, leadProviderId: claude.id });
+});
+
+test("an exact provider override uses its own default model and effort even when it matches the selected lead", async () => {
+  const { workbench, requests } = workbenchWithRunRecorder();
+  workbench.store.setState({
+    workMode: "race", providers: [codex, claude], leadProviderId: codex.id,
+    leadModel: "gpt-6.2-sol", leadEffort: "max", composer: "Unsent draft",
+  });
+  await workbench.sendAgentMessage("Run on the original defaults", { providerIdOverride: codex.id });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ providerId: codex.id, model: undefined, effort: undefined, orchestratorMode: "direct" });
+  expect(workbench.store.getState()).toMatchObject({
+    workMode: "race", leadProviderId: codex.id, leadModel: "gpt-6.2-sol", leadEffort: "max", composer: "Unsent draft",
+  });
+});
+
 test("resolveModel allows CLI default, presets, and custom model IDs while confining local runtimes", () => {
   expect(resolveModel(codex, undefined)).toBeUndefined();
   expect(resolveModel(codex, "gpt-6.2-astra")).toBe("gpt-6.2-astra");
@@ -42,6 +173,22 @@ test("paneDisplayTitle reflects provider, model version, and terminal mode", () 
   expect(paneDisplayTitle(codex, { model: "gpt-6.2-sol" }, 0)).toBe("Codex · gpt-6.2-sol");
   expect(paneDisplayTitle(claude, { model: "anthropic/claude-opus-4-6" }, 1)).toBe("Claude Code · claude-opus-4-6");
   expect(paneDisplayTitle(codex, { mode: "terminal" }, 0)).toBe("Codex (TUI)");
+});
+
+test("comparison participant selection stores two to four available models and replaces stale IDs", () => {
+  const workbench = createWorkbench();
+  const five = ["one", "two", "three", "four", "five"];
+  workbench.store.setState({
+    providers: five.map((id) => ({ ...codex, id })),
+    raceProviderIds: ["removed", "one"],
+  });
+  workbench.setRaceProviders(["two", "one", "removed", "two"]);
+  expect(workbench.store.getState().raceProviderIds).toEqual(["two", "one"]);
+  workbench.setRaceProviders(["two"]);
+  workbench.setRaceProviders(five);
+  expect(workbench.store.getState().raceProviderIds).toEqual(["two", "one"]);
+  workbench.setRaceProviders(five.slice(0, 4));
+  expect(workbench.store.getState().raceProviderIds).toEqual(five.slice(0, 4));
 });
 
 test("routingTargets remembers lastChatPaneId and respects broadcast target subsets", () => {

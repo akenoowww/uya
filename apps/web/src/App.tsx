@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { ActionIcon, Group, MantineProvider, NativeSelect, Text } from "@mantine/core";
+import { ActionIcon, Group, MantineProvider, Select, Text, Tooltip } from "@mantine/core";
 import { ArrowsOutSimple, CaretRight, TerminalWindow, X } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
 import { useMediaQuery } from "@mantine/hooks";
@@ -58,35 +58,50 @@ function WorkspaceTerminalPanel() {
   const active = sessions.find((session) => session.id === activeId);
   return (
     <aside className={`workspace-terminal-side${wide ? " wide" : ""}`} hidden={!active || !open} aria-label="Интерактивный терминал">
-      <div className="agent-terminal-head">
-        <Group gap={8} wrap="nowrap">
-          <TerminalWindow size={15} aria-hidden="true" />
+      <Group component="header" className="agent-terminal-head" justify="space-between" gap="xs" wrap="nowrap">
+        <Group flex={1} miw={0} gap="xs" wrap="nowrap">
           {sessions.length > 1 ? (
-            <NativeSelect
-              aria-label="Терминальная сессия" size="xs" variant="unstyled" value={activeId ?? ""}
+            <Select
+              aria-label="Терминальная сессия"
+              value={activeId}
+              leftSection={<TerminalWindow size={14} aria-hidden="true" />}
               data={sessions.map((session) => ({
                 value: session.id,
                 label: session.cwd === root ? session.title : `${session.title} · ${session.cwd ?? "Домашняя папка"}`,
               }))}
-              onChange={(event) => store.setState({ activeTerminalSessionId: event.currentTarget.value })}
+              onChange={(id) => { if (id !== null) store.setState({ activeTerminalSessionId: id }); }}
+              comboboxProps={{ position: "bottom-start", width: 288, withinPortal: true }}
+              styles={{ option: { overflowWrap: "anywhere" } }}
+              flex="1 1 11rem" miw={0} maw="15rem"
             />
-          ) : <Text size="sm" fw={550}>{active?.title}</Text>}
-          <Text size="xs" c="dimmed" truncate="start" title={active?.cwd ?? undefined}>{active?.cwd ?? "Домашняя папка"}</Text>
+          ) : (
+            <Group gap={6} wrap="nowrap" miw={0}>
+              <TerminalWindow size={15} aria-hidden="true" />
+              <Text size="sm" fw={550} truncate="end">{active?.title}</Text>
+            </Group>
+          )}
+          <Text size="xs" c="dimmed" truncate="start" maw="45%" title={active?.cwd ?? undefined}>{active?.cwd ?? "Домашняя папка"}</Text>
         </Group>
         <Group gap={4} wrap="nowrap">
-          <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Расширить терминал" title="Изменить ширину терминала"
-            aria-pressed={wide} onClick={toggleRightPanelWide}>
-            <ArrowsOutSimple size={15} />
-          </ActionIcon>
-          <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Скрыть терминал" title="Скрыть терминал" onClick={toggleTerminalDrawer}>
-            <CaretRight size={15} />
-          </ActionIcon>
-          <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Закрыть терминальную сессию" title="Закрыть терминальную сессию"
-            onClick={() => { if (active) closeTerminalSession(active.id); }}>
-            <X size={15} />
-          </ActionIcon>
+          <Tooltip label={wide ? "Обычная ширина терминала" : "Расширить терминал"}>
+            <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Расширить терминал"
+              aria-pressed={wide} onClick={toggleRightPanelWide}>
+              <ArrowsOutSimple size={15} />
+            </ActionIcon>
+          </Tooltip>
+          <Tooltip label="Скрыть терминал">
+            <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Скрыть терминал" onClick={toggleTerminalDrawer}>
+              <CaretRight size={15} />
+            </ActionIcon>
+          </Tooltip>
+          <Tooltip label="Закрыть терминальную сессию">
+            <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Закрыть терминальную сессию"
+              onClick={() => { if (active) closeTerminalSession(active.id); }}>
+              <X size={15} />
+            </ActionIcon>
+          </Tooltip>
         </Group>
-      </div>
+      </Group>
       {sessions.map((session) => (
         <div className="agent-terminal-body" hidden={session.id !== activeId} key={session.id}>
           <TerminalPanel

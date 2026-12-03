@@ -1,5 +1,5 @@
-import { Button, Combobox, Group, Text, useCombobox } from "@mantine/core";
-import { Brain, CaretDown, Check } from "@phosphor-icons/react";
+import { Combobox, Group, InputBase, Text, useCombobox } from "@mantine/core";
+import { Brain, Check } from "@phosphor-icons/react";
 import type { EffortLevel, Provider } from "@ide/protocol";
 
 const AUTO_VALUE = "__uya_effort_auto__";
@@ -48,8 +48,7 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
   if (!provider || !supported.length) return null;
 
   const activeEffort = effort && supported.includes(effort) ? effort : undefined;
-  const defaultLabel = provider.defaultEffort ? EFFORT_META[provider.defaultEffort].short : "Auto";
-  const triggerText = activeEffort ? EFFORT_META[activeEffort].short : defaultLabel;
+  const triggerText = activeEffort ? EFFORT_META[activeEffort].short : "Auto";
 
   return (
     <Combobox
@@ -62,30 +61,33 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
         combobox.closeDropdown();
       }}
     >
-      <Combobox.Target withAriaAttributes={false}>
-        <Button
-          size="compact-xs"
-          variant={activeEffort ? "light" : "default"}
-          color={activeEffort ? "brand" : "gray"}
+      <Combobox.Target targetType="button" withExpandedAttribute>
+        <InputBase
+          component="button"
+          type="button"
+          size="xs"
+          pointer
           className="mantine-effort-trigger"
           data-effort-trigger={paneId}
-          aria-label="Reasoning effort for split"
+          aria-label={`Reasoning effort for split: ${triggerText}`}
           title={
             activeEffort
               ? `Reasoning effort: ${EFFORT_META[activeEffort].label}`
               : `Reasoning effort: Auto${provider.defaultEffort ? ` (${EFFORT_META[provider.defaultEffort].label})` : ""}`
           }
           leftSection={<Brain size={12} weight={activeEffort ? "duotone" : "regular"} />}
-          rightSection={<CaretDown size={9} weight="bold" />}
+          leftSectionWidth={22}
+          rightSection={<Combobox.Chevron size="xs" />}
+          rightSectionWidth={18}
           onClick={() => combobox.toggleDropdown()}
         >
           {triggerText}
-        </Button>
+        </InputBase>
       </Combobox.Target>
 
-      <Combobox.Dropdown className="mantine-dropdown">
-        <Combobox.Options>
-          <Combobox.Option value={AUTO_VALUE} active={!activeEffort} className="mantine-option">
+      <Combobox.Dropdown>
+        <Combobox.Options aria-label="Reasoning efforts">
+          <Combobox.Option value={AUTO_VALUE} active={!activeEffort} aria-selected={!activeEffort}>
             <Group gap={6} justify="space-between" wrap="nowrap">
               <div>
                 <Text size="xs" fw={550}>
@@ -100,7 +102,7 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
             const meta = EFFORT_META[level];
             const selected = activeEffort === level;
             return (
-              <Combobox.Option value={level} key={level} active={selected} className="mantine-option">
+              <Combobox.Option value={level} key={level} active={selected} aria-selected={selected}>
                 <Group gap={6} justify="space-between" wrap="nowrap">
                   <div>
                     <Text size="xs" fw={550}>{meta.label}</Text>

@@ -18,7 +18,8 @@ import type { AdapterApprovalPrompt, AdapterRequest } from "./provider-adapter";
 import { Providers } from "./providers";
 import { Runs } from "./runs";
 import {
-  buildSynapseAwarenessPrompt, extractSynapseFallbackActions, MAX_CALLS_PER_RUN, MAX_SYNAPSE_DEPTH,
+  buildSynapseAwarenessPrompt, compactFailedConsultationForPrompt, compactWorkbenchToolReplyForPrompt,
+  extractSynapseFallbackActions, MAX_CALLS_PER_RUN, MAX_SYNAPSE_DEPTH,
   SynapseBroker, type SynapseRunSessionContext,
 } from "./synapse-broker";
 import { VerifyManager } from "./verify";
@@ -61,8 +62,8 @@ const critiques = { critiques: [{ reviewer: "Fixture Reviewer", lens: "correctne
 function fixtureContext(runId = "run-1", depth = 0, signal = new AbortController().signal) {
   return {
     runId, depth, signal, providerId: "root", workspacePath: snapshot.workspacePath,
-    getWorkbench: mock(async () => ({
-      snapshot, recommendations: { code: recommendation }, teamCapabilities: [],
+    getWorkbench: mock<SynapseRunSessionContext["getWorkbench"]>(async () => ({
+      snapshot, recommendations: { code: recommendation }, specialistCandidates: { code: [recommendation] }, teamCapabilities: [],
       capabilities: [capability, disabledCapability], verifyPresets: [verifyPreset],
     })),
     emitUiCommand: mock<SynapseRunSessionContext["emitUiCommand"]>(() => {}),
@@ -374,6 +375,55 @@ test("awareness shows peer splits, ranked specialists, and enabled capability in
   });
   expect(fallback.length).toBeLessThanOrEqual(1400);
   expect(extractSynapseFallbackActions(fallback)).toEqual([{ tool: "uya_get_workbench", arguments: {} }]);
+});
+
+test("workbench returns ranked alternatives for the requested domain", async () => {
+  const broker = new SynapseBroker();
+  const context = fixtureContext();
+  const alternative = { ...recommendation, providerId: "second", model: "second-v1", elo: 1290 };
+  context.getWorkbench.mockResolvedValue({
+    ...await context.getWorkbench(), specialistCandidates: { code: [recommendation, alternative], webdev: [] },
+  });
+  const session = broker.registerSession(context);
+  const callFor = async (domain: CapabilityDomain) =>
+    JSON.parse(resultText(await call(broker, session.token, "uya_get_workbench", { domain })));
+  expect(await callFor("code")).toEqual({ domain: "code", specialistCandidates: [recommendation, alternative] });
+  expect(await callFor("webdev")).toEqual({ domain: "webdev", specialistCandidates: [] });
+  session.close();
+});
+
+test("compact text-action workbench retains sequential candidates with valid JSON", () => {
+  const text = JSON.stringify({
+    snapshot: { workspacePath: "a".repeat(7000) },
+    specialistCandidates: { code: [recommendation, { ...recommendation, providerId: "second", model: "second-v1" }] },
+  });
+  const compacted = compactWorkbenchToolReplyForPrompt(text);
+  expect(compacted.length).toBeLessThanOrEqual(6000);
+  expect(JSON.parse(compacted)).toMatchObject({
+    compact: true,
+    specialistCandidates: { code: [{ providerId: "reviewer", model: "fixture-v1" }, { providerId: "second", model: "second-v1" }] },
+  });
+});
+
+test("a failed specialist reports an error event and alternative even with partial output", async () => {
+  const broker = new SynapseBroker();
+  const context = fixtureContext();
+  const failure = {
+    ...consultation, status: "failed" as const, error: "CLI authentication failed",
+    alternatives: [recommendation], reply: "Partial output",
+  };
+  context.consultSpecialist.mockResolvedValue(failure);
+  const session = broker.registerSession(context);
+  const result = await call(broker, session.token, "uya_consult_specialist", { domain: "code", task: "Review the fixture" });
+  const reply = toolReply.parse(result).result;
+  expect(reply.isError).toBe(true);
+  expect(JSON.parse(reply.content[0]!.text)).toEqual(failure);
+  expect(JSON.parse(compactFailedConsultationForPrompt(JSON.stringify({ ...failure, reply: "partial".repeat(1000) }))))
+    .toMatchObject({ status: "failed", error: failure.error, alternatives: [{ providerId: recommendation.providerId }] });
+  expect(context.emitSynapseCall).toHaveBeenLastCalledWith(expect.objectContaining({
+    status: "error", summary: failure.error, childRunId: failure.childRunId,
+  }));
+  session.close();
 });
 
 test("team awareness keeps image tools and benchmark evidence visible under the prompt limits", () => {

@@ -146,7 +146,7 @@ export function CommandPalette({
         }
       }
 
-      if (availableStructured.length > 1) {
+      if (availableStructured.some((provider) => provider.id !== lead?.id)) {
         groups.push({
           group: "Основной агент (Лид)",
           actions: availableStructured.map((provider) => ({

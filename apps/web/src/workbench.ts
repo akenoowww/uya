@@ -37,6 +37,14 @@ export interface ProjectConfirmRequest {
   onConfirm: () => void;
 }
 
+function unavailableProviderMessage(providers: readonly Provider[], providerId?: string | null) {
+  if (providerId) {
+    const name = providers.find((provider) => provider.id === providerId)?.name ?? providerId;
+    return `Провайдер «${name}» недоступен для чата. Проверьте его в разделе «Подключения».`;
+  }
+  return "Нет доступных моделей. Откройте «Подключения», чтобы подключить CLI или локальную модель.";
+}
+
 export function createWorkbench() {
   const store = createWorkbenchStore();
   const dock = createDockLayout(store);
@@ -735,12 +743,14 @@ export function createWorkbench() {
         return true;
       case "model": {
         if (isAgent) {
-          if (!lead) {
-            core.reportError("Нет доступных моделей. Откройте настройки провайдеров.");
+          if (!arg) {
+            const trigger = document.querySelector<HTMLButtonElement>("[data-agent-model-trigger]");
+            if (trigger) trigger.click();
+            else if (!lead) settings.current?.showProviders();
             return true;
           }
-          if (!arg) {
-            document.querySelector<HTMLButtonElement>("[data-agent-model-trigger]")?.click();
+          if (!lead) {
+            core.reportError(unavailableProviderMessage(state.providers, state.leadProviderId));
             return true;
           }
           if (arg.toLowerCase() === "default" || arg.toLowerCase() === "auto") {
@@ -787,13 +797,18 @@ export function createWorkbench() {
       }
       case "effort": {
         if (isAgent) {
-          if (!lead) return true;
-          const activeModel = resolveModel(lead, lead.id === state.leadProviderId ? state.leadModel : undefined);
-          const supported = resolveSupportedEfforts(lead, activeModel ?? lead.defaultModel ?? lead.models?.[0]);
           if (!arg) {
-            document.querySelector<HTMLButtonElement>("[data-agent-model-trigger]")?.click();
+            const trigger = document.querySelector<HTMLButtonElement>("[data-agent-model-trigger]");
+            if (trigger) trigger.click();
+            else if (!lead) settings.current?.showProviders();
             return true;
           }
+          if (!lead) {
+            core.reportError(unavailableProviderMessage(state.providers, state.leadProviderId));
+            return true;
+          }
+          const activeModel = resolveModel(lead, lead.id === state.leadProviderId ? state.leadModel : undefined);
+          const supported = resolveSupportedEfforts(lead, activeModel ?? lead.defaultModel ?? lead.models?.[0]);
           const parsedEffort = parseEffortArg(arg);
           if (!parsedEffort) {
             core.reportError(`Неизвестный уровень «${arg}». Используйте auto, minimal, low, medium, high, xhigh или max.`);
@@ -1585,7 +1600,12 @@ export function createWorkbench() {
       );
     }
 
-    const judgeProvider = state.providers.find((provider) => provider.id === options.providerId);
+    const { providers } = store.getState();
+    const judgeProvider = resolveLeadProvider(providers, options.providerId);
+    if (!judgeProvider) {
+      core.reportError(unavailableProviderMessage(providers, options.providerId));
+      return;
+    }
     const preferredMode = resolveAccessMode(judgeProvider, "read-only", Boolean(state.workspace));
     if (state.uiMode === "agent") {
       await sendAgentMessage(judgePrompt, {
@@ -1782,6 +1802,12 @@ export function createWorkbench() {
   async function retryAgentRun(run: RunSummary) {
     const promptText = run.prompt?.trim() ?? "";
     const attachments = run.attachments ?? [];
+    if (!promptText && !attachments.length) return;
+    const { providers } = store.getState();
+    if (!resolveLeadProvider(providers, run.providerId)) {
+      core.reportError(unavailableProviderMessage(providers, run.providerId));
+      return;
+    }
     const workspaceFiles = attachments.map(workspaceAttachmentPath)
       .filter((path): path is string => path !== undefined);
     const hasNonRestorableAttachments = workspaceFiles.length !== attachments.length;
@@ -1794,8 +1820,8 @@ export function createWorkbench() {
       requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
       return;
     }
-    if (!promptText && !workspaceFiles.length) return;
     await sendAgentMessage(promptText, {
+      forceMode: run.broadcastGroupId ? "single" : undefined,
       skipDraftContext: true,
       contextPathsOverride: workspaceFiles,
       providerIdOverride: run.providerId,
@@ -1841,13 +1867,14 @@ export function createWorkbench() {
       || Boolean(activeSelection);
     if (!prompt && !hasAttached) return;
 
-    if (prompt && executeSlashCommand(prompt)) {
+    if (!overrides?.providerIdOverride && prompt && executeSlashCommand(prompt)) {
       if (promptOverride === undefined) store.setState({ composer: "" });
       return;
     }
 
     if (!bridge || choosingProject || submitting) return;
-    const effectiveMode = overrides?.forceMode ?? workMode;
+    const requestedMode = overrides?.forceMode ?? workMode;
+    const effectiveMode = requestedMode === "race" && overrides?.providerIdOverride ? "single" : requestedMode;
     const root = state.workspace?.path ?? null;
     const effectiveRequestedPermission: ExecutionMode = overrides?.accessModeOverride
       ?? (root || permissionModeExplicit ? permissionMode : "isolated");
@@ -1960,12 +1987,10 @@ export function createWorkbench() {
       return;
     }
 
-    const lead = overrides?.providerIdOverride
-      ? state.providers.find((entry) => entry.id === overrides.providerIdOverride && entry.available && entry.structured)
-        ?? resolveLeadProvider(state.providers, leadProviderId)
-      : resolveLeadProvider(state.providers, leadProviderId);
+    const requestedProviderId = overrides?.providerIdOverride ?? leadProviderId;
+    const lead = resolveLeadProvider(state.providers, requestedProviderId);
     if (!lead) {
-      core.reportError("Нет доступных моделей. Откройте «Настройки» → «Подключения», чтобы подключить CLI или локальную модель.");
+      core.reportError(unavailableProviderMessage(state.providers, requestedProviderId));
       return;
     }
 
@@ -1982,10 +2007,11 @@ export function createWorkbench() {
       return;
     }
 
-    const model = resolveModel(lead, overrides?.modelOverride ?? (lead.id === leadProviderId ? leadModel : undefined));
+    const usesLeadSettings = !overrides?.providerIdOverride && lead.id === leadProviderId;
+    const model = resolveModel(lead, overrides?.modelOverride ?? (usesLeadSettings ? leadModel : undefined));
     const effortLookupModel = model ?? lead.defaultModel ?? lead.models?.[0];
     const supported = resolveSupportedEfforts(lead, effortLookupModel);
-    const desiredEffort = overrides?.effortOverride ?? (lead.id === leadProviderId ? leadEffort : undefined);
+    const desiredEffort = overrides?.effortOverride ?? (usesLeadSettings ? leadEffort : undefined);
     const effort = desiredEffort && (supported.length === 0 || supported.includes(desiredEffort)) ? desiredEffort : undefined;
     const accessMode = resolveAccessMode(lead, effectiveRequestedPermission, Boolean(root));
     const isTeamMode = effectiveMode === "team";
@@ -2113,27 +2139,22 @@ export function createWorkbench() {
       const exists = base.includes(providerId);
       if (exists && base.length <= 1) return current;
       const next = exists ? base.filter((id) => id !== providerId) : [...base, providerId];
-      const nextLead = current.leadProviderId && next.includes(current.leadProviderId)
-        ? current.leadProviderId
-        : next[0] ?? null;
-      return { teamProviderIds: next, leadProviderId: nextLead };
+      if (current.leadProviderId !== providerId || !exists || !allAvailableIds.includes(providerId)) {
+        return { teamProviderIds: next };
+      }
+      const nextLead = next.find((id) => allAvailableIds.includes(id));
+      if (!nextLead) return current;
+      return { teamProviderIds: next, leadProviderId: nextLead, leadModel: undefined, leadEffort: undefined };
     });
     persistPrefs();
   }
 
-  function toggleRaceProvider(providerId: string) {
-    store.setState((current) => {
-      const allAvailableIds = current.providers
-        .filter((entry) => entry.available && entry.structured)
-        .map((entry) => entry.id);
-      const base = current.raceProviderIds.length >= 2
-        ? current.raceProviderIds
-        : allAvailableIds.slice(0, Math.min(3, allAvailableIds.length));
-      const exists = base.includes(providerId);
-      if (exists && base.length <= 2) return current;
-      const next = exists ? base.filter((id) => id !== providerId) : [...base, providerId].slice(0, 4);
-      return { raceProviderIds: next };
-    });
+  function setRaceProviders(providerIds: string[]) {
+    const providers = store.getState().providers;
+    const selected = [...new Set(providerIds)].filter((id) =>
+      providers.some((entry) => entry.id === id && entry.available && entry.structured));
+    if (selected.length < 2 || selected.length > 4) return;
+    store.setState({ raceProviderIds: selected });
     persistPrefs();
   }
 
@@ -2236,7 +2257,7 @@ export function createWorkbench() {
     forwardReplyToSplit, runJudge, setPaneDraft, executeSlashCommand,
     startNewConversation, openSearch, runInTerminal, sendVerifyFailureToAgent, generateCommitMessage,
     openFileInApp, openDiffInApp,
-    setWorkMode, setUiMode, setLeadProvider, toggleTeamProvider, toggleRaceProvider, setPermissionMode,
+    setWorkMode, setUiMode, setLeadProvider, toggleTeamProvider, setRaceProviders, setPermissionMode,
     focusDialogueCall, openSubagentTab, closeSubagentTab,
     toggleLeftSidebar: () => store.setState((state) => terminalFoldsSidebar()
       ? { leftSidebarOpen: true, terminalOpen: false } : { leftSidebarOpen: !state.leftSidebarOpen }),

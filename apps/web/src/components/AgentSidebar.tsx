@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { ActionIcon, Group, Kbd, Menu, ScrollArea, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
+import { ActionIcon, Button, Group, Kbd, Menu, NavLink, ScrollArea, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import {
   CaretUp, ChartBar, ChatCircle, DotsThree, Folder, FolderOpen, GearSix, MagnifyingGlass, Moon,
   PencilSimple, Plus, SlidersHorizontal, Sun, Trash, UsersThree, Wrench, X,
@@ -96,19 +96,17 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
   return (
     <aside hidden={hidden} className="agent-sidebar" aria-label="Проекты и задачи">
       <div className="agent-sidebar-top">
-        <UnstyledButton className="sidebar-new-chat" onClick={startNewThread}>
-          <Group gap={8} justify="space-between" wrap="nowrap" style={{ width: "100%" }}>
-            <Group gap={8} wrap="nowrap">
-              <Plus size={14} weight="bold" color="var(--uya-text-muted)" />
-              <Text size="sm" fw={500}>Новый чат</Text>
-            </Group>
-            <Kbd>{formatShortcut("new-conversation")}</Kbd>
-          </Group>
-        </UnstyledButton>
+        <Button
+          fullWidth justify="space-between" variant="default" size="sm"
+          leftSection={<Plus size={15} aria-hidden="true" />}
+          rightSection={<Kbd>{formatShortcut("new-conversation")}</Kbd>}
+          onClick={startNewThread}
+        >
+          Новый чат
+        </Button>
 
         <TextInput
           ref={searchInput}
-          classNames={{ input: "sidebar-search-input" }}
           size="sm"
           type="text"
           aria-label="Поиск по чатам"
@@ -158,10 +156,8 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
           {groups.length === 0 && filter.trim() ? (
             <Text size="xs" c="dimmed" px={10} py={6} role="status">Ничего не найдено</Text>
           ) : groups.length === 0 ? (
-            <UnstyledButton className="sidebar-nav-item" onClick={() => void pickProject()}>
-              <FolderOpen size={15} />
-              <Text size="sm">Открыть папку…</Text>
-            </UnstyledButton>
+            <NavLink component="button" label="Открыть папку…" leftSection={<FolderOpen size={15} />}
+              onClick={() => void pickProject()} />
           ) : groups.map((group) => {
             const key = group.path ?? "__none__";
             const expanded = Boolean(expandedProjects[key]);
@@ -342,11 +338,8 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
       <div className="agent-sidebar-footer">
         <Menu position="top-start" width={220} withinPortal>
           <Menu.Target>
-            <UnstyledButton className="sidebar-nav-item">
-              <SlidersHorizontal size={16} />
-              <Text size="sm">Инструменты</Text>
-              <CaretUp size={12} className="sidebar-tools-caret" />
-            </UnstyledButton>
+            <NavLink component="button" label="Инструменты"
+              leftSection={<SlidersHorizontal size={15} />} rightSection={<CaretUp size={12} />} />
           </Menu.Target>
           <Menu.Dropdown>
             <Menu.Item leftSection={<UsersThree size={16} />} onClick={openTeamModal}>Команда моделей</Menu.Item>
@@ -355,15 +348,10 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
           </Menu.Dropdown>
         </Menu>
         <Group gap={4} wrap="nowrap" align="center">
-          <UnstyledButton className="sidebar-nav-item" style={{ flex: 1, minWidth: 0 }} onClick={openSettings}>
-            <Group gap={8} justify="space-between" wrap="nowrap" style={{ width: "100%" }}>
-              <Group gap={8} wrap="nowrap">
-                <GearSix size={14} weight="regular" />
-                <Text size="sm">Настройки</Text>
-              </Group>
-              {offline && <span className="mini-dot error" title="Ядро не подключено" />}
-            </Group>
-          </UnstyledButton>
+          <NavLink component="button" label="Настройки" flex={1} miw={0}
+            leftSection={<GearSix size={15} />}
+            rightSection={offline ? <span className="mini-dot error" title="Ядро не подключено" /> : undefined}
+            onClick={openSettings} />
           <ActionIcon
             size="sm"
             variant="subtle"

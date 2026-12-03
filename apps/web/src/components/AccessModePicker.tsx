@@ -1,5 +1,5 @@
 import { Combobox, Group, InputBase, Text, useCombobox } from "@mantine/core";
-import { CaretDown, Check, Eye, Lock, Wrench } from "@phosphor-icons/react";
+import { Check, Eye, Lock, Wrench } from "@phosphor-icons/react";
 import type { ExecutionMode, Provider } from "@ide/protocol";
 import { resolveAccessMode } from "../workbenchStore";
 
@@ -56,7 +56,9 @@ export function AccessModePicker({
   hasWorkspace: boolean;
   onChange: (mode: ExecutionMode) => void;
 }) {
-  const combobox = useCombobox({ onDropdownClose: () => combobox.resetSelectedOption() });
+  const combobox = useCombobox({
+    onDropdownClose: () => combobox.resetSelectedOption(),
+  });
   const effective = resolveAccessMode(provider, accessMode, hasWorkspace);
   const supported = provider?.supportedModes ?? ["isolated"];
   const meta = ACCESS_MODE_META[effective];
@@ -74,19 +76,19 @@ export function AccessModePicker({
         combobox.closeDropdown();
       }}
     >
-      <Combobox.Target>
+      <Combobox.Target targetType="button" withExpandedAttribute>
         <InputBase
           component="button"
           type="button"
           size="xs"
-          variant="default"
+          pointer
           className="mantine-effort-trigger"
           data-mode-trigger={paneId}
           aria-label={`Workspace access mode: ${meta.label}`}
           title={`${meta.label}: ${meta.hint}`}
           leftSection={<ModeIcon mode={effective} size={12} />}
           leftSectionWidth={22}
-          rightSection={<CaretDown size={10} weight="bold" aria-hidden="true" />}
+          rightSection={<Combobox.Chevron size="xs" />}
           rightSectionWidth={18}
           onClick={() => combobox.toggleDropdown()}
         >
@@ -94,20 +96,20 @@ export function AccessModePicker({
         </InputBase>
       </Combobox.Target>
 
-      <Combobox.Dropdown className="mantine-dropdown">
+      <Combobox.Dropdown>
         <Combobox.Header>
           <Text size="10px" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.05em" }}>
             Execution mode
           </Text>
         </Combobox.Header>
-        <Combobox.Options>
+        <Combobox.Options aria-label="Workspace access modes">
           {ALL_MODES.map((mode) => {
             const info = ACCESS_MODE_META[mode];
             const modeSupported = supported.includes(mode);
             const disabled = mode !== "isolated" && !modeSupported;
             const selected = effective === mode;
             return (
-              <Combobox.Option key={mode} value={mode} disabled={disabled} className="mantine-option">
+              <Combobox.Option key={mode} value={mode} disabled={disabled} active={selected} aria-selected={selected}>
                 <Group gap={8} wrap="nowrap" align="flex-start">
                   <span style={{ marginTop: 2 }}><ModeIcon mode={mode} size={13} /></span>
                   <div style={{ minWidth: 0, flex: 1 }}>

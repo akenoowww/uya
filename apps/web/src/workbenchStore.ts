@@ -511,11 +511,7 @@ const LEAD_PRIORITY = ["claude", "codex", "antigravity", "gemini", "opencode"];
 
 export function resolveLeadProvider(providers: readonly Provider[], leadProviderId: string | null | undefined): Provider | undefined {
   const structured = providers.filter((provider) => provider.available && provider.structured);
-  if (!structured.length) return undefined;
-  if (leadProviderId) {
-    const exact = structured.find((provider) => provider.id === leadProviderId);
-    if (exact) return exact;
-  }
+  if (leadProviderId) return structured.find((provider) => provider.id === leadProviderId);
   for (const id of LEAD_PRIORITY) {
     const match = structured.find((provider) => provider.id === id);
     if (match) return match;

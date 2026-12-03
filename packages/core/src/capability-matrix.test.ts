@@ -259,10 +259,14 @@ describe("CapabilityMatrixEngine with SQLite history", () => {
   test("recommends Codex for native image generation using the offline seed and keeps its chat ratings", () => {
     const engine = new CapabilityMatrixEngine(history);
     const withoutImage = engine.snapshot([{ ...codexImage, nativeCapabilities: undefined }]);
-    const snapshot = engine.snapshot([antigravityImage, codexImage]);
+    const snapshot = engine.snapshot([antigravityImage, codexImage, provider("claude", { models: ["claude-opus-4-6"] })]);
     expect(snapshot.recommendations.image).toMatchObject({
       providerId: "codex", model: "gpt-6.2-sol", elo: 1458, arenaModel: "gpt-image-1", arenaRank: 1,
     });
+    expect(snapshot.specialistCandidates.image).toMatchObject([
+      { providerId: "codex", model: "gpt-6.2-sol", elo: 1458, arenaModel: "gpt-image-1" },
+      { providerId: "antigravity", model: "gemini-4-neon", elo: 1441, arenaModel: "imagen-4.0-generate-001" },
+    ]);
     expect(engine.recommend([antigravityImage], "image")).toMatchObject({
       providerId: "antigravity", model: "gemini-4-neon", elo: 1441, arenaModel: "imagen-4.0-generate-001",
     });
@@ -270,6 +274,7 @@ describe("CapabilityMatrixEngine with SQLite history", () => {
       withoutImage.models.map((score) => ({ ...score, domainScores: { ...score.domainScores, image: { elo: 1458, rank: 1 } } })),
     );
     expect(withoutImage.recommendations.image).toBeUndefined();
+    expect(withoutImage.specialistCandidates.image).toBeUndefined();
   });
 
   test("uses the best image model per vendor from a synced board and respects image overrides", async () => {
@@ -315,6 +320,7 @@ describe("CapabilityMatrixEngine with SQLite history", () => {
       { providerId: "ollama", model: "unrated-local", domainScores: {}, compositeScore: 1260, recommendedEffort: "low" },
     ]);
     expect(engine.recommend([codex], "code")).not.toHaveProperty("model");
+    expect(engine.rankSpecialists([runtime], "code")).toEqual([]);
     expect(engine.recommend([unavailable, terminalOnly], "code")).toBeNull();
     expect(engine.recommend([codex], "video")).toBeNull();
     expect(engine.recommend([provider("video-provider", { models: ["sora-2-pro"] })], "video")).toMatchObject({ model: "sora-2-pro", elo: 1445 });
@@ -411,6 +417,50 @@ describe("CapabilityMatrixEngine with SQLite history", () => {
     expect(engine.recommend(installed, "code", { preferWarmProviderId: "far" })?.providerId).toBe("top");
   });
 
+  test("ranks up to five distinct providers, preserving domain scores, scoped outcomes, and input-order ties", () => {
+    history.replaceArenaRatings([
+      benchmark("fixture-top-model", "code", 1450),
+      benchmark("fixture-second-top-model", "code", 1448),
+      benchmark("fixture-tie-model", "code", 1447),
+      benchmark("fixture-fourth-model", "code", 1440),
+      benchmark("fixture-fifth-model", "code", 1435),
+      benchmark("fixture-sixth-model", "code", 1425),
+      benchmark("fixture-unroutable-model", "code", 1460),
+    ], 42, "fixture");
+    const engine = new CapabilityMatrixEngine(history);
+    const installed = [
+      provider("codex", { models: ["fixture-second-top-model", "fixture-top-model"] }),
+      provider("claude", { models: ["fixture-tie-model"] }),
+      provider("gemini", { models: ["fixture-tie-model"] }),
+      provider("antigravity", { models: ["fixture-fourth-model"] }),
+      provider("ollama", { kind: "runtime", models: ["fixture-fifth-model"] }),
+      provider("opencode", { models: ["fixture-sixth-model"] }),
+      provider("local-no-models", { kind: "runtime", models: [], defaultModel: "fixture-unroutable-model" }),
+      provider("offline", { available: false, models: ["fixture-unroutable-model"] }),
+      provider("terminal-only", { structured: false, models: ["fixture-unroutable-model"] }),
+    ];
+    history.recordModelOutcome(project, "opencode", "fixture-sixth-model", { verifyPassed: 2, verifyTotal: 2 });
+
+    const baseline = engine.snapshot(installed, otherProject);
+    expect(baseline.specialistCandidates.code).toMatchObject([
+      { providerId: "codex", model: "fixture-top-model", elo: 1450 },
+      { providerId: "claude", model: "fixture-tie-model", elo: 1447 },
+      { providerId: "gemini", model: "fixture-tie-model", elo: 1447 },
+      { providerId: "antigravity", model: "fixture-fourth-model", elo: 1440 },
+      { providerId: "ollama", model: "fixture-fifth-model", elo: 1435 },
+    ]);
+    expect(baseline.recommendations.code).toEqual(baseline.specialistCandidates.code?.[0]);
+    expect(engine.rankSpecialists(installed, "code", { workspacePath: otherProject })).toEqual(baseline.specialistCandidates.code ?? []);
+    expect(engine.recommend(installed, "code", { workspacePath: otherProject, preferWarmProviderId: "opencode" }))
+      .toMatchObject({ providerId: "opencode", reason: expect.stringContaining("within 25 points") });
+
+    const scoped = engine.snapshot(installed, project);
+    expect(scoped.specialistCandidates.code?.map(({ providerId }) => providerId)).toEqual([
+      "opencode", "codex", "claude", "gemini", "antigravity",
+    ]);
+    expect(scoped.recommendations.code).toMatchObject({ providerId: "opencode", elo: 1425, localWinRate: 1 });
+  });
+
   test("persists and clears user overrides while falling back when a provider is unavailable", () => {
     const engine = new CapabilityMatrixEngine(history);
     const codex = provider("codex", { models: ["gpt-6.2-astra"] });
@@ -421,12 +471,36 @@ describe("CapabilityMatrixEngine with SQLite history", () => {
     expect(history.synapseOverrides().code).toEqual(override);
     expect(saved.overrides.code).toEqual(override);
     expect(saved.recommendations.code).toMatchObject({ ...override, reason: expect.stringContaining("User override") });
+    expect(saved.specialistCandidates.code).toHaveLength(2);
+    expect(saved.specialistCandidates.code?.[0]).toEqual(saved.recommendations.code);
+    expect(saved.specialistCandidates.code?.[1]).toMatchObject({ providerId: codex.id, model: "gpt-6.2-astra" });
     expect(engine.recommend(installed, "code", { preferWarmProviderId: codex.id })).toEqual(saved.recommendations.code ?? null);
     expect(engine.recommend([codex, { ...claude, available: false }], "code")?.providerId).toBe(codex.id);
     expect(engine.recommend([codex, { ...claude, structured: false }], "code")?.providerId).toBe(codex.id);
     const cleared = engine.setOverride(installed, "code", null, project);
     expect(cleared.overrides.code).toBeUndefined();
     expect(cleared.recommendations.code?.providerId).toBe(codex.id);
+  });
+
+  test("keeps a manually entered CLI model and skips a runtime override whose model is no longer advertised", () => {
+    const engine = new CapabilityMatrixEngine(history);
+    const codex = provider("codex", { models: ["gpt-6.2-astra"] });
+    const ollama = provider("ollama", { kind: "runtime", models: ["qwen2.5-coder:7b"] });
+    const installed = [codex, ollama];
+
+    expect(engine.setOverride(installed, "code", { providerId: codex.id, model: "custom-cli-model" }).specialistCandidates.code)
+      .toMatchObject([{ providerId: codex.id, model: "custom-cli-model" }, { providerId: ollama.id }]);
+    expect(engine.setOverride(installed, "code", { providerId: ollama.id, model: "qwen2.5-coder:7b" }).specialistCandidates.code)
+      .toMatchObject([{ providerId: ollama.id, model: "qwen2.5-coder:7b" }, { providerId: codex.id }]);
+
+    const stale = { providerId: ollama.id, model: "qwen2.5-coder:32b" };
+    const snapshot = engine.setOverride(installed, "code", stale);
+    expect(snapshot.overrides.code).toEqual(stale);
+    expect(snapshot.specialistCandidates.code).toMatchObject([
+      { providerId: codex.id, model: "gpt-6.2-astra" },
+      { providerId: ollama.id, model: "qwen2.5-coder:7b" },
+    ]);
+    expect(engine.recommend(installed, "code")).toEqual(snapshot.recommendations.code ?? null);
   });
 
   test("chooses the provider's domain specialist for provider-only overrides", () => {

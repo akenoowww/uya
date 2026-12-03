@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import {
-  Button, Checkbox, Divider, Group, Modal, Select, Stack, Text, UnstyledButton,
+  Alert, Button, Checkbox, Chip, Divider, Group, Modal, Select, Stack, Text, UnstyledButton,
 } from "@mantine/core";
 import { Crown, PlugsConnected, Sparkle } from "@phosphor-icons/react";
 import type { EffortLevel } from "@ide/protocol";
@@ -14,13 +14,14 @@ import {
 
 export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () => void }) {
   const {
-    setLeadProvider, toggleTeamProvider, toggleRaceProvider, openSynapse, openProviders,
+    setLeadProvider, toggleTeamProvider, setRaceProviders, openSynapse, openProviders,
   } = useWorkbench();
 
   const {
-    providers, leadProviderId, leadModel, leadEffort, teamProviderIds, raceProviderIds,
+    providers, providersReady, leadProviderId, leadModel, leadEffort, teamProviderIds, raceProviderIds,
   } = useWorkbenchState(useShallow((state) => ({
     providers: state.providers,
+    providersReady: state.providersReady,
     leadProviderId: state.leadProviderId,
     leadModel: state.leadModel,
     leadEffort: state.leadEffort,
@@ -36,18 +37,24 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
     () => resolveLeadProvider(providers, leadProviderId),
     [providers, leadProviderId],
   );
+  const unavailableLead = providersReady && leadProviderId && !lead
+    ? (providers.find((provider) => provider.id === leadProviderId)?.name ?? leadProviderId)
+    : undefined;
   const activeTeamIds = useMemo(
     () => new Set(resolveTeamProviders(providers, teamProviderIds).map((p) => p.id)),
     [providers, teamProviderIds],
   );
   const activeRaceIds = useMemo(
-    () => new Set(resolveRaceProviders(providers, raceProviderIds).map((p) => p.id)),
+    () => resolveRaceProviders(providers, raceProviderIds).map((p) => p.id),
     [providers, raceProviderIds],
   );
 
   const effectiveLeadModel = resolveModel(lead, lead?.id === leadProviderId ? leadModel : undefined);
   const effortLookupModel = effectiveLeadModel ?? lead?.defaultModel ?? lead?.models?.[0];
-  const leadModels = lead?.models ?? [];
+  const reportedLeadModels = lead?.models ?? [];
+  const leadModels = lead?.kind === "cli" && effectiveLeadModel && !reportedLeadModels.includes(effectiveLeadModel)
+    ? [effectiveLeadModel, ...reportedLeadModels]
+    : reportedLeadModels;
   const leadEfforts = resolveSupportedEfforts(lead, effortLookupModel);
 
   return (
@@ -60,8 +67,16 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
     >
       <Stack gap="md">
         <Text size="xs" c="dimmed" lh={1.5}>
-          Выберите ведущего оркестратора и моделей-участников. В режиме «Команда» лид сам распределяет шаги, зовёт коллег на ревью и проверяет результат.
+          Ведущий распределяет задачи между участниками команды.
         </Text>
+
+        {unavailableLead && (
+          <Alert color="yellow" variant="light" title={`Ведущий провайдер «${unavailableLead}» недоступен`}>
+            {availableStructured.length > 0
+              ? "Назначьте нового ведущего в списке или проверьте подключение текущего."
+              : "Проверьте подключение ведущего или подключите новый провайдер."}
+          </Alert>
+        )}
 
         {availableStructured.length === 0 ? (
           <Stack gap="xs" py="sm" align="center">
@@ -170,25 +185,25 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
 
         {availableStructured.length >= 2 && (
           <Stack gap={6}>
-            <Text size="xs" fw={500} c="dimmed">Участники режима «Сравнить» (2–4 модели)</Text>
-            <Group gap={6} wrap="wrap">
-              {availableStructured.map((provider) => {
-                const selected = activeRaceIds.has(provider.id);
-                return (
-                  <Button
+            <Text component="h3" id="race-participants-label" size="xs" fw={500} c="dimmed">Участники режима «Сравнить» (2–4 модели)</Text>
+            <Chip.Group multiple value={activeRaceIds} onChange={setRaceProviders}>
+              <Group gap={6} wrap="wrap" role="group" aria-labelledby="race-participants-label">
+                {availableStructured.map((provider) => (
+                  <Chip
                     key={provider.id}
-                    size="compact-xs"
+                    value={provider.id}
+                    size="xs"
                     radius="md"
-                    variant={selected ? "light" : "default"}
-                    color={selected ? "ink" : "gray"}
-                    leftSection={<ProviderIcon providerId={provider.id} size={12} framed={false} />}
-                    onClick={() => toggleRaceProvider(provider.id)}
+                    disabled={activeRaceIds.includes(provider.id) ? activeRaceIds.length <= 2 : activeRaceIds.length >= 4}
                   >
-                    {provider.name}
-                  </Button>
-                );
-              })}
-            </Group>
+                    <Group component="span" gap={5} wrap="nowrap">
+                      <ProviderIcon providerId={provider.id} size={12} framed={false} />
+                      {provider.name}
+                    </Group>
+                  </Chip>
+                ))}
+              </Group>
+            </Chip.Group>
           </Stack>
         )}
 

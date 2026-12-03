@@ -96,7 +96,7 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
     () => providers.filter((provider) => provider.available && provider.structured),
     [providers],
   );
-  const [providerId, setProviderId] = useState<string>(() => structured[0]?.id ?? "");
+  const [providerId, setProviderId] = useState<string | null>(null);
   const [model, setModel] = useState<string>("");
   const [effort, setEffort] = useState<string>("auto");
   const [preset, setPreset] = useState<JudgePreset>("review");
@@ -105,7 +105,10 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
   const useArenaPatches = arenaPatchSlots.length >= 2;
   const candidateCount = useArenaPatches ? arenaPatchSlots.length : candidates.length;
 
-  const activeProvider = structured.find((provider) => provider.id === providerId) ?? structured[0];
+  const activeProvider = providerId ? structured.find((provider) => provider.id === providerId) : structured[0];
+  const unavailableProvider = providerId && !activeProvider
+    ? (providers.find((provider) => provider.id === providerId)?.name ?? providerId)
+    : undefined;
   const models = activeProvider?.models ?? [];
   const resolvedModel = model || (activeProvider?.kind === "runtime" ? models[0] : undefined);
   const efforts = resolveSupportedEfforts(activeProvider, resolvedModel);
@@ -159,6 +162,9 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
           label="Модель-арбитр"
           size="xs"
           value={activeProvider?.id ?? null}
+          placeholder="Выберите провайдера"
+          error={unavailableProvider && `Провайдер «${unavailableProvider}» недоступен для чата.`}
+          allowDeselect={false}
           data={structured.map((provider) => ({ value: provider.id, label: provider.name }))}
           onChange={(value) => {
             if (value) {
@@ -177,7 +183,10 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
             clearable={activeProvider?.kind === "cli"}
             value={model || null}
             data={models.map((item) => ({ value: item, label: item }))}
-            onChange={(value) => setModel(value ?? "")}
+            onChange={(value) => {
+              if (activeProvider) setProviderId(activeProvider.id);
+              setModel(value ?? "");
+            }}
           />
         )}
 
@@ -190,7 +199,10 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
               { value: "auto", label: "Авто (по умолчанию)" },
               ...efforts.map((level) => ({ value: level, label: EFFORT_META[level].label })),
             ]}
-            onChange={(value) => setEffort(value ?? "auto")}
+            onChange={(value) => {
+              if (activeProvider) setProviderId(activeProvider.id);
+              setEffort(value ?? "auto");
+            }}
           />
         )}
 

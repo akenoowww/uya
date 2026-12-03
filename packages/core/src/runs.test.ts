@@ -71,6 +71,14 @@ function action(tool: string, args: Record<string, unknown>): string {
   return "```uya-action\n" + JSON.stringify({ tool, arguments: args }) + "\n```";
 }
 
+function toolReply(requests: readonly AdapterRequest[], label: string): unknown {
+  const prefix = `${label}: `;
+  const line = requests.find(({ prompt }) => prompt.startsWith("Subagent / tool replies"))?.prompt
+    .split("\n").find((text) => text.startsWith(prefix));
+  if (!line) throw new Error(`Missing ${label} reply in the synthesis prompt.`);
+  return JSON.parse(line.slice(prefix.length));
+}
+
 function fixtureArena(workspacePath: string, worktreePath: string): ArenaSummary {
   return {
     id: "fixture-arena", workspacePath, baseBranch: "main", baseCommit: "fixture", prompt: "check",
@@ -424,6 +432,186 @@ test("consultations and Red Team reviews only run providers from an explicit tea
       kind: "red_team", status: "error", summary: "No available Red Team reviewers in the selected team.",
     }));
     expect(requests.every((request) => request.provider.id === provider.id)).toBe(true);
+  });
+});
+
+test("an unavailable team specialist falls back to a ranked provider with its own model and effort", async () => {
+  await withRuns(async ({ runs, providers, requests, history, enableSynapse }) => {
+    enableSynapse();
+    const offline: Provider = { ...textProvider, id: "offline", available: false, defaultModel: "offline-model" };
+    const ranked: Provider = {
+      ...textProvider, id: "ranked", models: ["ranked-model", "ranked-default"], defaultModel: "ranked-default",
+      supportedEfforts: ["low", "high"], defaultEffort: "low",
+    };
+    providers.list = async () => [provider, offline, textProvider, ranked];
+    history.setSynapseOverride("webdev", { providerId: ranked.id, model: "ranked-model", effort: "high" });
+    providers.run = async (request) => {
+      requests.push(request);
+      request.output.emit("text", request.prompt.endsWith("Consult the team") ? [
+        action("uya_get_workbench", { domain: "webdev" }),
+        action("uya_consult_specialist", {
+          providerId: offline.id, model: offline.defaultModel, effort: "low",
+          domain: "webdev", task: "Review the fixture", accessMode: "agent",
+        }),
+      ].join("\n") : "Fixture response");
+      return {};
+    };
+    const { run } = await runs.startAndWait({
+      prompt: "Consult the team", accessMode: "read-only", teamProviderIds: [offline.id, textProvider.id, ranked.id],
+    });
+
+    const peers = requests.filter((request) => request.provider.id !== provider.id);
+    expect(peers).toHaveLength(1);
+    expect(peers[0]).toMatchObject({ provider: { id: ranked.id }, model: "ranked-model", effort: "high", accessMode: "read-only" });
+    expect(toolReply(requests, "uya_get_workbench")).toMatchObject({
+      domain: "webdev", specialistCandidates: [{ providerId: ranked.id, model: "ranked-model", effort: "high" }, { providerId: textProvider.id }],
+    });
+    expect(toolReply(requests, "uya_consult_specialist")).toMatchObject({
+      status: "succeeded", providerId: ranked.id, model: "ranked-model", effort: "high", fallbackFromProviderId: offline.id,
+    });
+    expect(history.events(run.id)).toContainEqual(expect.objectContaining({ type: "synapse_call", call: expect.objectContaining({
+      kind: "consult", status: "done", providerId: ranked.id, fallbackFromProviderId: offline.id,
+    }) }));
+  });
+});
+
+test("a model-only consultation routes to a provider that lists the requested model", async () => {
+  await withRuns(async ({ runs, providers, requests, history, enableSynapse }) => {
+    enableSynapse();
+    const modelProvider: Provider = { ...textProvider, id: "model-provider", models: ["only-this-model"] };
+    providers.list = async () => [provider, textProvider, modelProvider];
+    history.setSynapseOverride("code", { providerId: textProvider.id });
+    providers.run = async (request) => {
+      requests.push(request);
+      request.output.emit("text", request.prompt.endsWith("Ask for the model") ? [
+        action("uya_consult_specialist", { domain: "code", task: "Review", model: "only-this-model" }),
+        action("uya_consult_specialist", { domain: "code", task: "Review", model: "missing-model" }),
+      ].join("\n") : "Fixture response");
+      return {};
+    };
+    await runs.startAndWait({
+      prompt: "Ask for the model", accessMode: "read-only", teamProviderIds: [textProvider.id, modelProvider.id],
+    });
+
+    const peers = requests.filter((request) => request.provider.id !== provider.id);
+    expect(peers).toHaveLength(1);
+    expect(peers[0]).toMatchObject({ provider: { id: modelProvider.id }, model: "only-this-model" });
+    expect(toolReply(requests, "uya_consult_specialist error")).toMatchObject({
+      status: "failed", error: expect.stringContaining("model missing-model"),
+      alternatives: [{ providerId: textProvider.id }, { providerId: modelProvider.id, model: "only-this-model" }],
+    });
+  });
+});
+
+test("a continued specialist retains its provider when a caller omits it, requests a different one, or loses access", async () => {
+  await withRuns(async ({ runs, providers, requests, history, enableSynapse }) => {
+    enableSynapse();
+    let assignedAvailable = true;
+    const ranked: Provider = { ...textProvider, id: "higher-rank", models: ["higher-ranked-model"] };
+    const assigned: Provider = {
+      ...textProvider, id: "assigned", models: ["assigned-model"], supportedEfforts: ["low", "high"],
+    };
+    providers.list = async () => [provider, { ...assigned, available: assignedAvailable }, ranked];
+    history.setSynapseOverride("code", { providerId: ranked.id });
+    let options: Record<string, unknown> = { providerId: assigned.id, model: "assigned-model", effort: "low" };
+    providers.run = async (request) => {
+      requests.push(request);
+      request.output.emit("text", request.prompt.endsWith("Consult again") ? action("uya_consult_specialist", {
+        domain: "code", task: "Review", subagentId: "reviewer", ...options,
+      }) : "Fixture response");
+      return {};
+    };
+    const send = () => runs.startAndWait({
+      conversationId: "shared-lead", prompt: "Consult again", accessMode: "read-only", teamProviderIds: [assigned.id, ranked.id],
+    });
+    await send();
+
+    options = {};
+    requests.length = 0;
+    await send();
+    const peer = requests.find((request) => request.provider.id !== provider.id);
+    expect(peer).toMatchObject({ provider: { id: assigned.id }, model: "assigned-model", effort: "low" });
+    expect(peer?.messages).toHaveLength(3);
+
+    options = { providerId: ranked.id };
+    requests.length = 0;
+    await send();
+    expect(requests.every((request) => request.provider.id === provider.id)).toBe(true);
+    expect(toolReply(requests, "uya_consult_specialist error")).toMatchObject({
+      status: "failed", providerId: assigned.id, subagentId: "reviewer", error: expect.stringContaining("assigned to assigned"),
+    });
+
+    assignedAvailable = false;
+    options = {};
+    requests.length = 0;
+    await send();
+    expect(requests.every((request) => request.provider.id === provider.id)).toBe(true);
+    expect(toolReply(requests, "uya_consult_specialist error")).toMatchObject({
+      status: "failed", providerId: assigned.id, subagentId: "reviewer", error: expect.stringContaining("unavailable"),
+      alternatives: [{ providerId: ranked.id, model: "higher-ranked-model" }],
+    });
+  });
+});
+
+test("a failed child reports alternatives without replaying possible work", async () => {
+  await withRuns(async ({ runs, providers, requests, history, enableSynapse }) => {
+    enableSynapse();
+    const alternative: Provider = { ...textProvider, id: "alternative", models: ["alternative-model"], supportedEfforts: ["low"] };
+    providers.list = async () => [provider, textProvider, alternative];
+    providers.run = async (request) => {
+      requests.push(request);
+      if (request.provider.id === textProvider.id) {
+        request.output.emit("text", "Partial work. ".repeat(500));
+        throw new AdapterError("The fixture CLI ended unexpectedly.");
+      }
+      request.output.emit("text", request.prompt.endsWith("Consult to edit") ? action("uya_consult_specialist", {
+        providerId: textProvider.id, domain: "code", task: "Edit the fixture",
+      }) : "Fixture synthesis");
+      return {};
+    };
+    const { run } = await runs.startAndWait({
+      prompt: "Consult to edit", accessMode: "agent", teamProviderIds: [textProvider.id, alternative.id],
+    });
+
+    expect(requests.filter((request) => request.provider.id !== provider.id).map((request) => request.provider.id))
+      .toEqual([textProvider.id]);
+    expect(toolReply(requests, "uya_consult_specialist error")).toMatchObject({
+      status: "failed", error: "The fixture CLI ended unexpectedly.",
+      alternatives: [{ providerId: alternative.id, model: "alternative-model", effort: "low" }],
+    });
+    expect(history.events(run.id)).toContainEqual(expect.objectContaining({ type: "synapse_call", call: expect.objectContaining({
+      kind: "consult", status: "error", providerId: textProvider.id, childRunId: expect.any(String),
+      reply: expect.stringContaining("Partial work."), summary: "The fixture CLI ended unexpectedly.",
+    }) }));
+  });
+});
+
+test("a provider disappearing before child start reports an available alternative", async () => {
+  await withRuns(async ({ runs, providers, requests, enableSynapse }) => {
+    enableSynapse();
+    let available = true;
+    const alternative = { ...textProvider, id: "alternative" };
+    providers.list = async () => [provider, { ...textProvider, available }, alternative];
+    const start = runs.start.bind(runs);
+    spyOn(runs, "start").mockImplementation((input, internal, signal) => {
+      if (input.originActor?.kind === "consult") available = false;
+      return start(input, internal, signal);
+    });
+    providers.run = async (request) => {
+      requests.push(request);
+      request.output.emit("text", request.prompt.endsWith("Consult the fixture") ? action("uya_consult_specialist", {
+        providerId: textProvider.id, domain: "code", task: "Review",
+      }) : "Fixture synthesis");
+      return {};
+    };
+    await runs.startAndWait({
+      prompt: "Consult the fixture", accessMode: "read-only", teamProviderIds: [textProvider.id, alternative.id],
+    });
+    expect(requests.every((request) => request.provider.id === provider.id)).toBe(true);
+    expect(toolReply(requests, "uya_consult_specialist error")).toMatchObject({
+      status: "failed", providerId: textProvider.id, error: "The selected route has no available structured provider.",
+      alternatives: [{ providerId: alternative.id }],
+    });
   });
 });
 

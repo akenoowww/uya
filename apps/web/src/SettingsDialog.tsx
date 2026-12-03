@@ -1,8 +1,8 @@
 import { useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
-  ActionIcon, Alert, Badge, Button, Checkbox, Code, Group, Kbd,
-  Modal, NumberInput, Paper, Progress, SegmentedControl, Select, SimpleGrid, Stack, Tabs, Text, Textarea, TextInput,
+  ActionIcon, Alert, Badge, Button, Checkbox, Code, DataList, Divider, Fieldset, Grid, Group, Kbd,
+  Modal, NumberInput, Paper, Progress, Radio, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack, Tabs, Text, Textarea, TextInput, Title,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import {
@@ -199,37 +199,38 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
       ) : (
         <Stack gap="xs">
           <SimpleGrid type="container" cols={{ base: 2, "32rem": 4 }} spacing="xs">
-            <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
-              <Text size="10px" c="dimmed" tt="uppercase">Запуски</Text>
-              <Text size="md" fw={650} ff="monospace">{stats.totalRuns}</Text>
-            </Paper>
-            <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
-              <Text size="10px" c="dimmed" tt="uppercase">Успешно</Text>
-              <Text size="md" fw={650} ff="monospace" c={overallSuccess >= 90 ? "teal" : "yellow"}>{overallSuccess}%</Text>
-            </Paper>
-            <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
-              <Text size="10px" c="dimmed" tt="uppercase">Сред. TTFT</Text>
-              <Text size="md" fw={650} ff="monospace">
+            <Stack gap={2}>
+              <Text size="xs" c="dimmed">Запуски</Text>
+              <Text size="lg" fw={600}>{stats.totalRuns}</Text>
+            </Stack>
+            <Stack gap={2}>
+              <Text size="xs" c="dimmed">Успешно</Text>
+              <Text size="lg" fw={600} c={overallSuccess >= 90 ? "teal" : "yellow"}>{overallSuccess}%</Text>
+            </Stack>
+            <Stack gap={2}>
+              <Text size="xs" c="dimmed">Сред. TTFT</Text>
+              <Text size="lg" fw={600}>
                 {overallTtft !== undefined
                   ? overallTtft < 1000 ? `${overallTtft} мс` : `${(overallTtft / 1000).toFixed(1)} с`
                   : "—"}
               </Text>
-            </Paper>
-            <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
-              <Text size="10px" c="dimmed" tt="uppercase">
+            </Stack>
+            <Stack gap={2}>
+              <Text size="xs" c="dimmed">
                 {totals && totals.costUsd > 0 ? "Оценка" : "Токены"}
               </Text>
-              <Text size="md" fw={650} ff="monospace">
+              <Text size="lg" fw={600}>
                 {totals && totals.costUsd > 0
                   ? `~$${totals.costUsd < 0.01 ? totals.costUsd.toFixed(4) : totals.costUsd.toFixed(2)}`
                   : totals ? totals.tokens.toLocaleString() : 0}
               </Text>
               {overallCachePct > 0 && (
-                <Text size="10px" c="var(--uya-positive)" ff="monospace">{overallCachePct}% из кэша</Text>
+                <Text size="10px" c="teal" ff="monospace">{overallCachePct}% из кэша</Text>
               )}
-            </Paper>
+            </Stack>
           </SimpleGrid>
 
+          <Divider my="xs" />
           {stats.byProvider.map((row) => {
             const rate = row.runs > 0 ? Math.round((row.succeeded / row.runs) * 100) : 0;
             const share = stats.totalRuns > 0 ? Math.round((row.runs / stats.totalRuns) * 100) : 0;
@@ -238,7 +239,7 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
               : 0;
             const effortEntries = Object.entries(row.efforts);
             return (
-              <Paper key={row.providerId} p="xs" withBorder radius="sm" bg="var(--uya-bg-sidebar)">
+              <Paper key={row.providerId} p="sm" withBorder>
                 <Group justify="space-between" wrap="nowrap" mb={4}>
                   <Group gap={8} wrap="nowrap">
                     <ProviderIcon providerId={row.providerId} size={14} framed={false} />
@@ -258,15 +259,15 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
                 </Group>
                 <Progress value={share} aria-label={`Доля запусков: ${share}%`} size={4} color="brand" mb={6} radius="xl" />
                 <Group gap="md" wrap="wrap">
-                  <Text size="11px" c="dimmed" ff="monospace">
+                  <Text size="xs" c="dimmed" ff="monospace">
                     TTFT: {row.avgTtftMs !== undefined
                       ? row.avgTtftMs < 1000 ? `${row.avgTtftMs} мс` : `${(row.avgTtftMs / 1000).toFixed(1)} с`
                       : "—"}
                   </Text>
-                  <Text size="11px" c="dimmed" ff="monospace">
+                  <Text size="xs" c="dimmed" ff="monospace">
                     Вход: {row.inputTokens.toLocaleString()}{rowCachePct > 0 ? ` (${rowCachePct}% кэш)` : ""}
                   </Text>
-                  <Text size="11px" c="dimmed" ff="monospace">
+                  <Text size="xs" c="dimmed" ff="monospace">
                     Выход: {row.outputTokens.toLocaleString()}
                   </Text>
                 </Group>
@@ -277,13 +278,13 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
                         {level}: {count}
                       </Badge>
                     ))}
-                      </Group>
-                    )}
-                  </Paper>
-                );
-              })}
-            </Stack>
-          ))}
+                  </Group>
+                )}
+              </Paper>
+            );
+          })}
+        </Stack>
+      ))}
     </Stack>
   );
 }
@@ -373,7 +374,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
       closeButtonProps={{ "aria-label": "Закрыть настройки" }}
       size="58rem"
       centered
-      classNames={{ content: "preferences-window", header: "preferences-header", body: "preferences-body", title: "preferences-title" }}
+      classNames={{ content: "preferences-window", body: "preferences-body" }}
     >
       <Tabs
         className="preferences-layout"
@@ -385,193 +386,193 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
         orientation={compact ? "horizontal" : "vertical"}
         variant="pills"
       >
-        <Tabs.List className="preferences-nav" aria-label="Разделы настроек">
+        <Tabs.List className="preferences-nav" p="xs" aria-label="Разделы настроек">
           {sections.map(({ value, label, icon: Icon }) => (
-            <Tabs.Tab key={value} value={value} className="preferences-nav-item" data-autofocus={value === tab || undefined}
+            <Tabs.Tab key={value} value={value} data-autofocus={value === tab || undefined}
+              styles={compact ? undefined : { tabLabel: { textAlign: "start" } }}
               leftSection={<Icon size={16} aria-hidden="true" />}>
               {label}
             </Tabs.Tab>
           ))}
         </Tabs.List>
 
-        <div className="preferences-page" ref={bodyRef} role="region" aria-labelledby="settings-page-heading" tabIndex={0}>
-          <h2 className="preferences-heading" id="settings-page-heading">{heading}</h2>
-          {error?.section === tab && <Alert color="red" role="alert" variant="light" mb="sm">{error.message}</Alert>}
-
-          <Tabs.Panel value="general">
-            <div className="preferences-row">
-              <div className="preferences-row-copy">
-                <strong id="preferences-theme-label">Тема интерфейса</strong>
-              </div>
-              <SegmentedControl size="sm" value={themePreference} aria-labelledby="preferences-theme-label"
-                onChange={(value) => setThemePreference(value as ColorSchemePreference)}
-                data={[{ value: "auto", label: "Системная" }, { value: "light", label: "Светлая" }, { value: "dark", label: "Тёмная" }]}
-              />
-            </div>
-            <div className="preferences-row">
-              <div className="preferences-row-copy">
-                <strong id="preferences-layout-label">Рабочий интерфейс</strong>
-                <p>{uiMode === "agent" ? "Чат с панелью файлов и изменений." : "Редактор с отдельными панелями чатов и терминала."}</p>
-              </div>
-              <SegmentedControl size="sm" value={uiMode} aria-labelledby="preferences-layout-label"
-                onChange={(value) => setUiMode(value === "classic" ? "classic" : "agent")}
-                data={[{ value: "agent", label: "Агент" }, { value: "classic", label: "Классический" }]}
-              />
-            </div>
-          </Tabs.Panel>
-
-          <Tabs.Panel value="providers">
-            {action?.kind === "remove" ? (
-              <Stack gap="sm">
-                <Text fw={600}>Удалить {action.provider.name}?</Text>
-                <Text size="sm" c="dimmed">Также будут удалены правила маршрутизации для этого подключения.</Text>
-                <Group justify="flex-end">
-                  <Button variant="default" disabled={busy} onClick={() => setAction(null)}>Отмена</Button>
-                  <Button color="red" loading={busy} onClick={() => removeProvider(action.provider)}>Удалить</Button>
-                </Group>
+        <ScrollArea
+          className="preferences-scroll"
+          type="auto"
+          scrollbars="y"
+          offsetScrollbars="present"
+          overscrollBehavior="contain"
+          viewportRef={bodyRef}
+          classNames={{ viewport: "mantine-focus-auto" }}
+          viewportProps={{ role: "region", tabIndex: 0, "aria-labelledby": "settings-page-heading" }}
+        >
+          <Stack gap="lg" p={compact ? "md" : "lg"}>
+            <Title order={2} size="h3" id="settings-page-heading">{heading}</Title>
+            {error?.section === tab && <Alert color="red" role="alert" variant="light">{error.message}</Alert>}
+            <Tabs.Panel value="general">
+              <Stack gap="md">
+                <Fieldset legend="Тема интерфейса" radius="md">
+                  <SegmentedControl
+                    fullWidth
+                    size="sm"
+                    value={themePreference}
+                    aria-label="Тема интерфейса"
+                    onChange={(value) => setThemePreference(value as ColorSchemePreference)}
+                    data={[{ value: "auto", label: "Системная" }, { value: "light", label: "Светлая" }, { value: "dark", label: "Тёмная" }]}
+                  />
+                </Fieldset>
+                <Fieldset legend="Рабочий интерфейс" radius="md">
+                  <Radio.Group value={uiMode} aria-label="Рабочий интерфейс"
+                    onChange={(value) => setUiMode(value === "classic" ? "classic" : "agent")}>
+                    <Stack gap="md">
+                      <Radio value="agent" label="Агент" description="Чат с панелью файлов и изменений." />
+                      <Radio value="classic" label="Классический" description="Редактор с отдельными панелями чатов и терминала." />
+                    </Stack>
+                  </Radio.Group>
+                </Fieldset>
               </Stack>
-            ) : action ? (
-              <>
-                <h3 className="preferences-subheading">{action.kind === "create" ? "Добавить свой CLI" : "Изменить подключение"}</h3>
-                <CustomProviderForm key={action.kind === "edit" ? action.provider.id : "create"}
-                  provider={action.kind === "edit" ? action.provider : undefined}
-                  onSave={saveProvider} onCancel={() => setAction(null)} busy={busy} />
-              </>
-            ) : (
-              <ProviderConnections providers={providers} rpcAvailable={Boolean(rpc)} busy={busy}
-                onRefresh={() => { if (rpc && !busy) void perform(onRefresh); }}
-                onCreate={() => setAction({ kind: "create" })}
-                onEdit={(provider) => setAction({ kind: "edit", provider })}
-                onRemove={(provider) => setAction({ kind: "remove", provider })}
-                onClose={() => setOpened(false)} />
-            )}
-          </Tabs.Panel>
+            </Tabs.Panel>
 
-          <Tabs.Panel value="project">
-            <ProjectAccessSettings onClose={() => setOpened(false)} />
-          </Tabs.Panel>
+            <Tabs.Panel value="providers">
+              {action?.kind === "remove" ? (
+                <Stack gap="sm">
+                  <Text fw={600}>Удалить {action.provider.name}?</Text>
+                  <Text size="sm" c="dimmed">Также будут удалены правила маршрутизации для этого подключения.</Text>
+                  <Group justify="flex-end">
+                    <Button variant="default" disabled={busy} onClick={() => setAction(null)}>Отмена</Button>
+                    <Button color="red" loading={busy} onClick={() => removeProvider(action.provider)}>Удалить</Button>
+                  </Group>
+                </Stack>
+              ) : action ? (
+                <>
+                  <Title order={3} size="h5" mb="md">{action.kind === "create" ? "Добавить свой CLI" : "Изменить подключение"}</Title>
+                  <CustomProviderForm key={action.kind === "edit" ? action.provider.id : "create"}
+                    provider={action.kind === "edit" ? action.provider : undefined}
+                    onSave={saveProvider} onCancel={() => setAction(null)} busy={busy} />
+                </>
+              ) : (
+                <ProviderConnections providers={providers} rpcAvailable={Boolean(rpc)} busy={busy}
+                  onRefresh={() => { if (rpc && !busy) void perform(onRefresh); }}
+                  onCreate={() => setAction({ kind: "create" })}
+                  onEdit={(provider) => setAction({ kind: "edit", provider })}
+                  onRemove={(provider) => setAction({ kind: "remove", provider })}
+                  onClose={() => setOpened(false)} />
+              )}
+            </Tabs.Panel>
 
-          <Tabs.Panel value="rules">
-            <Text size="xs" c="dimmed" mb="xs">
-              Первое подходящее правило выбирает провайдер при маршрутизации по правилам.
-            </Text>
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (rpc) void perform(async () => {
-                  const saved = await rpc("runs.setRules", { rules: draft });
-                  onRules(saved);
-                  setOpened(false);
-                });
-              }}
-            >
-              <Stack gap="sm">
-                {!draft.length && (
-                  <Text size="xs" c="dimmed" py="sm">Правил пока нет — используется выбранный провайдер.</Text>
-                )}
-                {draft.map((rule, index) => {
-                  const providerOptions = [
-                    ...(!candidates.some((item) => item.id === rule.providerId)
-                      ? [{ value: rule.providerId, label: rule.providerId }]
-                      : []),
-                    ...candidates.map((provider) => ({ value: provider.id, label: provider.name })),
-                  ];
-                  return (
-                    <Paper key={index} p="xs" withBorder radius="sm" bg="var(--uya-bg-sidebar)">
-                      <div className="rule-row-mantine">
-                        <TextInput
-                          label="Тег"
-                          size="xs"
-                          value={rule.tag ?? ""}
-                          onChange={(event) => updateRule(index, { tag: event.currentTarget.value || undefined })}
-                        />
-                        <TextInput
-                          label="Расширение"
-                          size="xs"
-                          placeholder=".ts"
-                          value={rule.extension ?? ""}
-                          onChange={(event) => updateRule(index, { extension: event.currentTarget.value || undefined })}
-                        />
-                        <NumberInput
-                          label="Мин. символов"
-                          size="xs"
-                          min={0}
-                          hideControls
-                          value={rule.minContextChars ?? ""}
-                          onChange={(value) => updateRule(index, {
-                            minContextChars: value === "" ? undefined : Number(value),
-                          })}
-                          />
-                          <Select
-                            className="preferences-rule-provider"
-                            label="Провайдер"
-                            size="xs"
-                            value={rule.providerId}
-                            data={providerOptions}
-                            onChange={(value) => { if (value) updateRule(index, { providerId: value }); }}
-                          />
-                          <ActionIcon
-                            color="red"
-                            className="preferences-rule-remove"
-                            aria-label={`Удалить правило ${index + 1}`}
-                            onClick={() => setDraft((current) => current.filter((_, i) => i !== index))}
-                          >
-                            <Trash size={14} />
-                          </ActionIcon>
-                        </div>
-                      </Paper>
+            <Tabs.Panel value="project">
+              <ProjectAccessSettings onClose={() => setOpened(false)} />
+            </Tabs.Panel>
+
+            <Tabs.Panel value="rules">
+              <Text size="xs" c="dimmed" mb="xs">
+                Первое подходящее правило выбирает провайдер при маршрутизации по правилам.
+              </Text>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (rpc) void perform(async () => {
+                    const saved = await rpc("runs.setRules", { rules: draft });
+                    onRules(saved);
+                    setOpened(false);
+                  });
+                }}
+              >
+                <Stack gap="sm">
+                  {!draft.length && (
+                    <Text size="xs" c="dimmed" py="sm">Правил пока нет — используется выбранный провайдер.</Text>
+                  )}
+                  {draft.map((rule, index) => {
+                    const providerOptions = [
+                      ...(!candidates.some((item) => item.id === rule.providerId)
+                        ? [{ value: rule.providerId, label: rule.providerId }]
+                        : []),
+                      ...candidates.map((provider) => ({ value: provider.id, label: provider.name })),
+                    ];
+                    return (
+                      <Fieldset key={index} legend={`Правило ${index + 1}`} radius="md">
+                        <Grid align="flex-end" gap="sm">
+                          <Grid.Col span={{ base: 12, sm: 4 }}>
+                            <TextInput label="Тег" value={rule.tag ?? ""}
+                              onChange={(event) => updateRule(index, { tag: event.currentTarget.value || undefined })} />
+                          </Grid.Col>
+                          <Grid.Col span={{ base: 12, sm: 4 }}>
+                            <TextInput label="Расширение" placeholder=".ts" value={rule.extension ?? ""}
+                              onChange={(event) => updateRule(index, { extension: event.currentTarget.value || undefined })} />
+                          </Grid.Col>
+                          <Grid.Col span={{ base: 12, sm: 4 }}>
+                            <NumberInput label="Мин. символов" min={0} value={rule.minContextChars ?? ""}
+                              onChange={(value) => updateRule(index, { minContextChars: value === "" ? undefined : Number(value) })} />
+                          </Grid.Col>
+                          <Grid.Col span="auto">
+                            <Select label="Провайдер" data={providerOptions} value={rule.providerId}
+                              searchable={providerOptions.length > 5} nothingFoundMessage="Нет совпадений"
+                              allowDeselect={false} onChange={(value) => { if (value) updateRule(index, { providerId: value }); }} />
+                          </Grid.Col>
+                          <Grid.Col span="content">
+                            <ActionIcon color="red" variant="subtle" size="lg" aria-label={`Удалить правило ${index + 1}`}
+                              onClick={() => setDraft((current) => current.filter((_, i) => i !== index))}>
+                              <Trash size={16} />
+                            </ActionIcon>
+                          </Grid.Col>
+                        </Grid>
+                      </Fieldset>
                     );
                   })}
-              </Stack>
-              <Group justify="flex-end" gap="xs" pt="md" mt="xs" style={{ borderTop: "1px solid var(--uya-border-subtle)" }}>
-                <Button
-                  variant="default"
-                  leftSection={<Plus size={14} weight="bold" />}
-                  disabled={!candidates.length}
-                  onClick={() => setDraft((current) => [...current, { providerId: candidates[0].id }])}
-                >
-                  Добавить правило
-                </Button>
-                <Button type="submit" color="brand" loading={busy} disabled={!rpc}>
-                  Сохранить
-                </Button>
-              </Group>
-            </form>
-          </Tabs.Panel>
+                </Stack>
+                <Divider my="md" />
+                <Group justify="flex-end" gap="xs">
+                  <Button
+                    variant="default"
+                    leftSection={<Plus size={14} weight="bold" />}
+                    disabled={!candidates.length}
+                    onClick={() => setDraft((current) => [...current, { providerId: candidates[0].id }])}
+                  >
+                    Добавить правило
+                  </Button>
+                  <Button type="submit" color="brand" loading={busy} disabled={!rpc}>
+                    Сохранить
+                  </Button>
+                </Group>
+              </form>
+            </Tabs.Panel>
 
-          <Tabs.Panel value="usage">
-            <UsagePanel rpc={rpc} active={opened && tab === "usage"} />
-          </Tabs.Panel>
+            <Tabs.Panel value="usage">
+              <UsagePanel rpc={rpc} active={opened && tab === "usage"} />
+            </Tabs.Panel>
 
-          <Tabs.Panel value="shortcuts">
-            <Stack gap="lg">
-              {shortcutCategories.map((category) => (
-                <section className="shortcut-section" key={category}>
-                  <h3>{category}</h3>
-                  {SHORTCUTS.filter((item) => item.category === category).map((item) => (
-                    <div className="shortcut-row" key={item.id}>
-                      <span>{item.label}</span>
-                      <Group gap={4} wrap="nowrap">
-                        {(isMac ? item.mac : item.other).map((keycap) => (
-                          <Kbd key={keycap}>{keycap}</Kbd>
-                        ))}
-                      </Group>
-                    </div>
-                  ))}
-                </section>
-              ))}
-              <section className="shortcut-section">
-                <h3>Команды в поле ввода (/)</h3>
-                {SLASH_COMMANDS.map((cmd) => (
-                  <div className="shortcut-row" key={cmd.name}>
-                    <span>{cmd.description}</span>
-                    <Code>{cmd.usage}</Code>
-                  </div>
+            <Tabs.Panel value="shortcuts">
+              <Stack gap="lg">
+                {shortcutCategories.map((category) => (
+                  <Stack component="section" gap="xs" key={category}>
+                    <Title order={3} size="h5">{category}</Title>
+                    <DataList size="sm" gap="xs" withDivider labelWidth="55%">
+                      {SHORTCUTS.filter((item) => item.category === category).map((item) => (
+                        <DataList.Item key={item.id}>
+                          <DataList.ItemLabel>{item.label}</DataList.ItemLabel>
+                          <DataList.ItemValue>
+                            <Group gap={4}>{(isMac ? item.mac : item.other).map((keycap) => <Kbd key={keycap}>{keycap}</Kbd>)}</Group>
+                          </DataList.ItemValue>
+                        </DataList.Item>
+                      ))}
+                    </DataList>
+                  </Stack>
                 ))}
-              </section>
-            </Stack>
-          </Tabs.Panel>
-        </div>
+                <Stack component="section" gap="xs">
+                  <Title order={3} size="h5">Команды в поле ввода (/)</Title>
+                  <DataList size="sm" gap="xs" withDivider labelWidth="55%">
+                    {SLASH_COMMANDS.map((cmd) => (
+                      <DataList.Item key={cmd.name}>
+                        <DataList.ItemLabel>{cmd.description}</DataList.ItemLabel>
+                        <DataList.ItemValue><Code style={{ overflowWrap: "anywhere" }}>{cmd.usage}</Code></DataList.ItemValue>
+                      </DataList.Item>
+                    ))}
+                  </DataList>
+                </Stack>
+              </Stack>
+            </Tabs.Panel>
+          </Stack>
+        </ScrollArea>
       </Tabs>
     </Modal>
   );

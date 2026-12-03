@@ -27,6 +27,7 @@ export interface SynapseRunSessionContext {
   getWorkbench: () => Promise<{
     snapshot: WorkbenchSnapshot;
     recommendations: Partial<Record<CapabilityDomain, SpecialistRecommendation>>;
+    specialistCandidates: Partial<Record<CapabilityDomain, SpecialistRecommendation[]>>;
     teamCapabilities: TeamCapabilityEntry[];
     arenaSource?: string;
     capabilities: CapabilityPack[];
@@ -59,8 +60,12 @@ export interface SynapseRunSessionContext {
     subagentId?: string;
     title?: string;
     reply: string;
-    childRunId: string;
+    childRunId?: string;
     artifacts?: ArtifactItem[];
+    status?: "succeeded" | "failed" | "cancelled";
+    error?: string;
+    fallbackFromProviderId?: string;
+    alternatives?: SpecialistRecommendation[];
   }>;
   runRedTeam: (input: {
     subject: string;
@@ -166,6 +171,7 @@ interface ToolOutcome {
   providerId?: string;
   providerName?: string;
   model?: string;
+  fallbackFromProviderId?: string;
   effort?: EffortLevel;
   accessMode?: ExecutionMode;
   critiques?: SynapseCallInfo["critiques"];
@@ -224,17 +230,60 @@ function capabilityMetadata(pack: CapabilityPack) {
   };
 }
 
+/** Keep the text-action reply valid JSON when a full workbench snapshot is large. */
+export function compactWorkbenchToolReplyForPrompt(text: string): string {
+  const limit = 6_000;
+  if (text.length <= limit) return text;
+  type Ranking = SpecialistRecommendation[];
+  const { domain, arenaSource, specialistCandidates, ...context } = JSON.parse(text) as {
+    domain?: CapabilityDomain;
+    arenaSource?: string;
+    specialistCandidates: Ranking | Partial<Record<CapabilityDomain, Ranking>>;
+  };
+  const compact = (candidates: Ranking, count: number) => candidates.slice(0, count)
+    .map(({ providerId, model, effort, elo }) => ({ providerId, model, effort, elo }));
+  const rankingsAt = (count: number) => Array.isArray(specialistCandidates)
+    ? compact(specialistCandidates, count)
+    : Object.fromEntries(Object.entries(specialistCandidates)
+      .map(([name, candidates]) => [name, compact(candidates, count)]));
+  const condensed = JSON.stringify({
+    ...context, domain, arenaSource, specialistCandidates: rankingsAt(5), compact: true,
+  });
+  if (condensed.length <= limit) return condensed;
+  for (let count = 5; count > 0; count--) {
+    const rankings = rankingsAt(count);
+    const summary = JSON.stringify({ domain, arenaSource, specialistCandidates: rankings, compact: true });
+    if (summary.length <= limit) return summary;
+  }
+  return JSON.stringify({ compact: true, message: "Call uya_get_workbench with one domain to see available specialists." });
+}
+
+export function compactFailedConsultationForPrompt(text: string): string {
+  if (text.length <= 6_000 || !text.startsWith("{")) return text.slice(0, 6_000);
+  const { status, providerId, model, error, alternatives } =
+    JSON.parse(text) as Awaited<ReturnType<SynapseRunSessionContext["consultSpecialist"]>>;
+  return JSON.stringify({
+    status, providerId, model, error: compactDialogueText(error, 500),
+    alternatives: alternatives?.slice(0, 5).map(({ providerId, model, effort }) => ({ providerId, model, effort })),
+  });
+}
+
 const tools = [
   defineTool({
     name: "uya_get_workbench",
-    description: "List the workspace context, open splits, Arena specialist recommendations, native provider tools, verification presets, and enabled capability packs.",
+    description: "Inspect the workbench and ranked specialists. Pass a domain such as webdev to list the available team candidates for that task, including alternatives from different providers.",
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-    input: z.strictObject({}),
+    input: z.strictObject({ domain: domain.optional() }),
     activity: () => ({ kind: "handoff", target: "Workbench" }),
-    async run({ context }) {
-      const { snapshot, recommendations, teamCapabilities, arenaSource, capabilities, verifyPresets } = await context.getWorkbench();
+    async run({ context }, { domain }) {
+      const { snapshot, recommendations, specialistCandidates, teamCapabilities, arenaSource, capabilities, verifyPresets } = await context.getWorkbench();
+      if (domain) {
+        return { text: JSON.stringify({
+          domain, arenaSource, specialistCandidates: specialistCandidates[domain] ?? [],
+        }) };
+      }
       return { text: JSON.stringify({
-        teamCapabilities, recommendations, arenaSource, snapshot, verifyPresets,
+        teamCapabilities, recommendations, specialistCandidates, arenaSource, snapshot, verifyPresets,
         capabilities: capabilities.filter((pack) => pack.enabled).map(capabilityMetadata),
       }) };
     },
@@ -275,7 +324,7 @@ const tools = [
   }),
   defineTool({
     name: "uya_consult_specialist",
-    description: "Spawn or message a specialist subagent with your chosen provider, model, reasoning effort, and access mode. Use the image domain for native image generation. Pass subagentId to continue with the same subagent.",
+    description: "Spawn or continue a specialist. Omit provider and model for automatic domain routing, or choose an available pair from uya_get_workbench. Use image for native image generation. Pass subagentId to continue that specialist.",
     input: z.strictObject({
       domain,
       task: nonemptyText(256_000),
@@ -301,17 +350,24 @@ const tools = [
     }),
     async run({ context, run }, args) {
       const result = await context.consultSpecialist({ ...args, depth: run.depth + 1 });
+      const failed = result.status === "failed" || result.status === "cancelled";
       return {
         text: JSON.stringify(result),
         childRunId: result.childRunId,
-        summary: `Consulted ${result.providerName}.`,
+        isError: failed,
+        summary: failed
+          ? result.error || `${result.providerName}: ${result.status}.`
+          : result.fallbackFromProviderId
+            ? `Consulted ${result.providerName} because ${result.fallbackFromProviderId} was unavailable.`
+            : `Consulted ${result.providerName}.`,
         title: result.title ?? args.title,
         subagentId: result.subagentId ?? args.subagentId,
-        reply: compactDialogueText(result.reply, 12_000),
+        reply: failed && result.reply === result.error ? undefined : compactDialogueText(result.reply, 12_000),
         providerId: result.providerId,
         providerName: result.providerName,
         model: result.model,
-        effort: result.effort ?? args.effort,
+        fallbackFromProviderId: result.fallbackFromProviderId,
+        effort: result.effort ?? (result.fallbackFromProviderId ? undefined : args.effort),
         accessMode: result.accessMode ?? args.accessMode,
       };
     },
@@ -484,6 +540,7 @@ export class SynapseBroker {
       ...(result.providerId !== undefined && { providerId: result.providerId }),
       ...(result.providerName !== undefined && { providerName: result.providerName }),
       ...(result.model !== undefined && { model: result.model }),
+      ...(result.fallbackFromProviderId !== undefined && { fallbackFromProviderId: result.fallbackFromProviderId }),
       ...(result.effort !== undefined && { effort: result.effort }),
       ...(result.accessMode !== undefined && { accessMode: result.accessMode }),
       ...(result.critiques !== undefined && { critiques: result.critiques }),
@@ -590,9 +647,10 @@ export function buildSynapseAwarenessPrompt(info: {
   const names = tools.map(({ definition }) => definition.name).join(", ");
   const domains = domain.options.map((item) => JSON.stringify(item)).join("|");
   const invocation = info.hasNativeMcp
-    ? `Call these MCP tools as needed. ${names}.`
+    ? `Call these MCP tools as needed. ${names}. Use uya_get_workbench({domain:"webdev"}) (or the actual task domain) to see ranked alternatives.`
     : info.orchestratorMode === "team"
       ? `To spawn or message a subagent, emit one fenced \`uya-action\` JSON block per call. Exact arguments:\n` +
+        `- uya_get_workbench: {"domain":${domains}} lists ranked alternatives.\n` +
         `- uya_consult_specialist: {"title":"Short label","domain":${domains},"providerId":"...","model":"...","effort":"low"|"medium"|"high"|"xhigh"|"max","accessMode":"read-only"|"agent","subagentId":"optional-id-to-continue","task":"..."}\n` +
         `- uya_red_team: {"subject":"...","includeGitDiff":true}\n` +
         `- uya_run_verify: {"command":"..."}\n` +

@@ -16,11 +16,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Model, effort, access, and terminal-session pickers use the desktop app’s Mantine controls and keyboard navigation.
 - Updated the app icon, light and dark themes, and command palette for both workspace layouts.
 - On a fresh installation, opening a project selects Agent access for providers that can edit files. Choose Explore for read-only work. Chats without an open folder start in Isolated mode.
 
 ### Fixed
 
+- Synapse shows ranked alternatives from different team providers. An unavailable CLI can be replaced before a new specialist starts, and a failed specialist reports its actual error with available alternatives.
 - Starting a new specialist keeps its conversation separate from earlier specialists. Continuing an existing specialist restores its own history.
 - An isolated lead keeps its child runs isolated, and attaching an external file no longer grants CLI tools access to its entire parent directory.
 

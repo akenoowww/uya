@@ -1,5 +1,5 @@
 import { Badge, Combobox, Group, InputBase, ScrollArea, Text, useCombobox } from "@mantine/core";
-import { CaretDown, Check } from "@phosphor-icons/react";
+import { Check } from "@phosphor-icons/react";
 import type { Provider } from "@ide/protocol";
 import { ProviderIcon } from "./ProviderIcon";
 
@@ -27,18 +27,17 @@ export function ProviderPicker({ value, providers, onChange }: Props) {
         combobox.closeDropdown();
       }}
     >
-      <Combobox.Target>
+      <Combobox.Target targetType="button" withExpandedAttribute>
         <InputBase
           component="button"
           type="button"
           size="xs"
-          variant="unstyled"
           className="mantine-provider-trigger"
           disabled={!available.length}
-          aria-label="Provider for split"
+          aria-label={`Provider for split: ${current?.name ?? "Choose provider"}`}
           pointer
           onClick={() => combobox.toggleDropdown()}
-          rightSection={<CaretDown size={11} weight="bold" />}
+          rightSection={<Combobox.Chevron size="xs" />}
           rightSectionPointerEvents="none"
           rightSectionWidth={20}
         >
@@ -51,14 +50,14 @@ export function ProviderPicker({ value, providers, onChange }: Props) {
         </InputBase>
       </Combobox.Target>
 
-      <Combobox.Dropdown className="mantine-dropdown">
-        <Combobox.Options>
+      <Combobox.Dropdown>
+        <Combobox.Options aria-label="Providers">
           <ScrollArea.Autosize mah={280} type="auto">
             {available.map((entry) => {
               const selected = entry.id === value;
               const badgeLabel = entry.structured ? (entry.kind === "runtime" ? "Local" : "CLI") : "TUI";
               return (
-                <Combobox.Option value={entry.id} key={entry.id} active={selected} className="mantine-option">
+                <Combobox.Option value={entry.id} key={entry.id} active={selected} aria-selected={selected}>
                   <Group gap={8} wrap="nowrap" justify="space-between">
                     <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
                       <ProviderIcon providerId={entry.id} size={13} />

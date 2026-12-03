@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActionIcon, Collapse, Group, Loader, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
+import { ActionIcon, Button, CloseButton, Group, Loader, NavLink, ScrollArea, Stack, Tabs, Text } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
 import {
-  ArrowLeft, ArrowsOutSimple, CaretDown, CaretRight, Check, Copy, FileCode, FilePdf, Files,
+  ArrowLeft, ArrowsOutSimple, CaretRight, Check, Copy, FileCode, FilePdf, Files,
   FolderOpen, GitBranch, Image, MagnifyingGlass, PencilSimple, Robot, Scroll, Terminal,
   Warning, Wrench, X,
 } from "@phosphor-icons/react";
@@ -100,7 +100,6 @@ function SubagentToolsDisclosure({
   events: readonly RunEvent[];
   onOpenFile: (path: string, line?: number) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const tools = useMemo(() => {
     const byId = new Map<string, ToolMeta>();
     const list: ToolMeta[] = [];
@@ -123,20 +122,13 @@ function SubagentToolsDisclosure({
 
   return (
     <div className="subagent-activity-block">
-      <UnstyledButton className="subagent-activity-trigger" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <Group gap={8} wrap="nowrap">
-          {hasEdits ? (
-            <PencilSimple size={14} color="var(--uya-text-muted)" />
-          ) : hasShell ? (
-            <Terminal size={14} color="var(--uya-text-muted)" />
-          ) : (
-            <Wrench size={14} color="var(--uya-text-muted)" />
-          )}
-          <Text size="sm" c="dimmed">{summarizeToolsRu(tools)}</Text>
-          {open ? <CaretDown size={11} color="var(--uya-text-subtle)" /> : <CaretRight size={11} color="var(--uya-text-subtle)" />}
-        </Group>
-      </UnstyledButton>
-      <Collapse expanded={open}>
+      <NavLink
+        component="button"
+        type="button"
+        label={summarizeToolsRu(tools)}
+        leftSection={hasEdits ? <PencilSimple size={14} /> : hasShell ? <Terminal size={14} /> : <Wrench size={14} />}
+        childrenOffset="sm"
+      >
         <Stack gap={4} mt={6} pl={22}>
           {tools.map((tool, i) => (
             <Group key={tool.id ?? i} gap={8} wrap="nowrap" justify="space-between" className="subagent-tool-line">
@@ -145,9 +137,9 @@ function SubagentToolsDisclosure({
               </Text>
               <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
                 {tool.path && (
-                  <UnstyledButton className="quiet-file-link" onClick={() => onOpenFile(tool.path!)}>
+                  <Button size="compact-xs" variant="subtle" color="gray" onClick={() => onOpenFile(tool.path!)}>
                     {workspaceLabel(tool.path)}
-                  </UnstyledButton>
+                  </Button>
                 )}
                 {tool.status === "done" && <Check size={11} color="var(--uya-positive)" />}
                 {tool.status === "running" && <Loader size={10} />}
@@ -156,7 +148,7 @@ function SubagentToolsDisclosure({
             </Group>
           ))}
         </Stack>
-      </Collapse>
+      </NavLink>
     </div>
   );
 }
@@ -166,26 +158,22 @@ function SubagentTaskDisclosure({ task, callerName, roundLabel }: { task: string
   const singleLine = task.replace(/\s+/g, " ").trim();
   return (
     <div className="subagent-task-disclosure">
-      <UnstyledButton className="subagent-activity-trigger" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <Group gap={7} wrap="nowrap" style={{ minWidth: 0 }}>
-          {open ? <CaretDown size={11} color="var(--uya-text-subtle)" /> : <CaretRight size={11} color="var(--uya-text-subtle)" />}
-          <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
-            {roundLabel ? `${roundLabel} · от ${callerName}` : `Задание от ${callerName}`}
-          </Text>
-          {!open && (
-            <Text size="xs" c="dimmed" truncate="end" style={{ opacity: 0.65 }}>
-              — {singleLine}
-            </Text>
-          )}
-        </Group>
-      </UnstyledButton>
-      <Collapse expanded={open}>
+      <NavLink
+        component="button"
+        type="button"
+        label={roundLabel ? `${roundLabel} · от ${callerName}` : `Задание от ${callerName}`}
+        description={!open ? singleLine : undefined}
+        opened={open}
+        onChange={setOpen}
+        noWrap
+        childrenOffset="sm"
+      >
         <div className="subagent-task-expanded">
           <Text size="sm" c="var(--uya-text-secondary)" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.55 }}>
             {task}
           </Text>
         </div>
-      </Collapse>
+      </NavLink>
     </div>
   );
 }
@@ -335,16 +323,17 @@ function SubagentTranscriptView({
                   {call.status !== "running" && (
                     <Group gap={10} mt={12} className="subagent-round-foot">
                       {childReply && (
-                        <UnstyledButton className="turn-icon-action" onClick={() => clipboard.copy(childReply)}>
-                          <Group gap={5} wrap="nowrap">
-                            {clipboard.copied ? <Check size={13} color="var(--uya-positive)" /> : <Copy size={13} />}
-                            <Text size="xs">{clipboard.copied ? "Скопировано" : "Копировать"}</Text>
-                          </Group>
-                        </UnstyledButton>
+                        <Button
+                          size="compact-xs" variant="subtle" color="gray"
+                          leftSection={clipboard.copied ? <Check size={13} /> : <Copy size={13} />}
+                          onClick={() => clipboard.copy(childReply)}
+                        >
+                          {clipboard.copied ? "Скопировано" : "Копировать"}
+                        </Button>
                       )}
-                      <UnstyledButton className="turn-icon-action" onClick={() => onJumpToCall(call.id)}>
-                        <Text size="xs">Показать в главном чате →</Text>
-                      </UnstyledButton>
+                      <Button size="compact-xs" variant="subtle" color="gray" onClick={() => onJumpToCall(call.id)}>
+                        Показать в главном чате
+                      </Button>
                     </Group>
                   )}
                 </section>
@@ -617,7 +606,15 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
         />
       )}
 
-      <div className="inspector-surface">
+      <Tabs
+        className="inspector-surface"
+        keepMounted={false}
+        value={rightPanelView === "subagent" ? activeSubagentTabId : null}
+        onChange={(id) => {
+          const tab = openSubagentTabs.find((item) => item.id === id);
+          if (tab) openSubagentTab(tab);
+        }}
+      >
         <header className="right-tabs-bar">
           <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
             {rightPanelView !== "overview" && (
@@ -662,39 +659,26 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
         </header>
 
         {openSubagentTabs.length > 0 && (
-          <nav className="right-tabs-scroll" aria-label="Переписки субагентов">
-            {openSubagentTabs.map((tab) => {
-              const isSelected = rightPanelView === "subagent" && activeSubagentTabId === tab.id;
-              const live = subagentGroups.find((g) => g.id === tab.id)?.status === "running";
-              return (
-                <div key={tab.id} className="right-tab-group">
-                  <div className={`right-tab-pill closable${isSelected ? " active" : ""}`}>
-                    <UnstyledButton
-                      className="right-tab-inner"
-                      onClick={() => openSubagentTab(tab)}
-                      aria-current={isSelected ? "page" : undefined}
-                      title={tab.title}
-                    >
-                      <Group gap={7} wrap="nowrap">
-                        {live ? <Loader size={11} /> : <ProviderIcon providerId={tab.providerId} size={14} framed={false} />}
-                        <Text size="sm" truncate="end" maw={140} className="safe-truncate">{tab.title}</Text>
-                      </Group>
-                    </UnstyledButton>
-                    <UnstyledButton
-                      className="right-tab-close"
-                      aria-label={`Закрыть вкладку ${tab.title}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closeSubagentTab(tab.id);
-                      }}
-                    >
-                      <X size={11} />
-                    </UnstyledButton>
-                  </div>
-                </div>
-              );
-            })}
-          </nav>
+          <Tabs.List className="inspector-thread-tabs" aria-label="Переписки субагентов">
+            {openSubagentTabs.map((tab) => (
+              <Group key={tab.id} gap={0} wrap="nowrap" role="presentation">
+                <Tabs.Tab
+                  value={tab.id}
+                  title={tab.title}
+                  leftSection={subagentGroups.find((group) => group.id === tab.id)?.status === "running"
+                    ? <Loader size={11} />
+                    : <ProviderIcon providerId={tab.providerId} size={14} framed={false} />}
+                >
+                  <Text component="span" size="xs" truncate="end" maw={140} display="block">{tab.title}</Text>
+                </Tabs.Tab>
+                <CloseButton
+                  size="sm"
+                  aria-label={`Закрыть вкладку ${tab.title}`}
+                  onClick={() => closeSubagentTab(tab.id)}
+                />
+              </Group>
+            ))}
+          </Tabs.List>
         )}
 
         {rightPanelView === "subagents" ? (
@@ -703,7 +687,7 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
               {subagentGroups.length === 0 && (
                 <Stack gap={6} align="flex-start">
                   <Text size="sm" c="dimmed">В этом чате пока нет субагентов.</Text>
-                  <UnstyledButton className="right-quiet-link" onClick={openTeamModal}>Настроить команду</UnstyledButton>
+                  <Button size="compact-xs" variant="subtle" color="gray" onClick={openTeamModal}>Настроить команду</Button>
                 </Stack>
               )}
               {[
@@ -715,44 +699,43 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
                   <ul className="subagents-ul">
                     {groups.map((group) => (
                       <li key={group.id}>
-                        <UnstyledButton className="subagent-list-row" onClick={() => openGroup(group)} title={group.title}>
-                          <Group gap={8} wrap="nowrap" style={{ minWidth: 0 }}>
-                            <ProviderIcon providerId={group.providerId} size={16} framed={false} />
-                            <Text size="sm" truncate="end">{group.title}</Text>
-                          </Group>
-                          <Group gap={8} wrap="nowrap" style={{ flexShrink: 0 }}>
-                            <Text size="xs" c="dimmed" className="subagent-row-model">
-                              {group.model ? shortModelName(group.model) : group.providerName}
-                              {group.effort && ` · ${EFFORT_META[group.effort].short}`}
-                            </Text>
-                            {group.status === "running" ? <Loader size={12} aria-label="В работе" />
-                              : group.status === "error" ? <Warning size={13} color="var(--uya-danger)" aria-label="Ошибка" />
-                              : <Text size="xs" c="dimmed" className="subagent-row-age">{formatRelativeAge(group.lastAt)}</Text>}
-                          </Group>
-                        </UnstyledButton>
+                        <NavLink
+                          component="button" type="button" noWrap
+                          label={group.title} title={group.title}
+                          leftSection={<ProviderIcon providerId={group.providerId} size={16} framed={false} />}
+                          description={[group.model ? shortModelName(group.model) : group.providerName, group.effort && EFFORT_META[group.effort].short].filter(Boolean).join(" · ")}
+                          rightSection={group.status === "running" ? <Loader size={12} aria-label="В работе" />
+                            : group.status === "error" ? <Warning size={13} color="var(--uya-danger)" aria-label="Ошибка" />
+                            : <Text size="xs" c="dimmed">{formatRelativeAge(group.lastAt)}</Text>}
+                          onClick={() => openGroup(group)}
+                        />
                       </li>
                     ))}
                   </ul>
                 </section>
               ))}
               {hiddenFinishedCount > 0 && (
-                <UnstyledButton className="subagents-show-more" onClick={() => setShowAllCompleted(true)}>
+                <Button size="compact-sm" variant="subtle" color="gray" onClick={() => setShowAllCompleted(true)}>
                   Показать ещё {hiddenFinishedCount}
-                </UnstyledButton>
+                </Button>
               )}
             </div>
           </ScrollArea>
         ) : rightPanelView === "subagent" ? (
-          <SubagentTranscriptView
-            group={activeTabGroup}
-            details={details}
-            onBack={() => setRightPanelView("subagents")}
-            onOpenFile={(path, line) => openFileInApp(path, line)}
-            onOpenUrl={(url) => void openExternalUrl(url)}
-            onPreviewDiff={previewDiffFromCode}
-            onRunCommand={runInTerminal}
-            onJumpToCall={focusDialogueCall}
-          />
+          openSubagentTabs.map((tab) => (
+            <Tabs.Panel key={tab.id} value={tab.id} className="inspector-thread-panel">
+              <SubagentTranscriptView
+                group={activeTabGroup}
+                details={details}
+                onBack={() => setRightPanelView("subagents")}
+                onOpenFile={(path, line) => openFileInApp(path, line)}
+                onOpenUrl={(url) => void openExternalUrl(url)}
+                onPreviewDiff={previewDiffFromCode}
+                onRunCommand={runInTerminal}
+                onJumpToCall={focusDialogueCall}
+              />
+            </Tabs.Panel>
+          ))
         ) : rightPanelView !== "overview" ? (
           <div className="right-subview-body">
             {rightPanelView === "diff" && inspectorDiffTarget ? (
@@ -811,12 +794,11 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
             <Stack gap={0} className="inspector-overview">
               {workspace ? (
                 <>
-                  <UnstyledButton className="inspector-tool" aria-expanded={showFilesBrowse} onClick={() => setShowFilesBrowse((show) => !show)}>
-                    <Files size={16} />
-                    <span>Файлы проекта</span>
-                    {showFilesBrowse ? <CaretDown size={12} /> : <CaretRight size={12} />}
-                  </UnstyledButton>
-                  {showFilesBrowse && (
+                  <NavLink
+                    component="button" type="button"
+                    label="Файлы проекта" leftSection={<Files size={16} />}
+                    opened={showFilesBrowse} onChange={setShowFilesBrowse} keepMounted={false} childrenOffset={0}
+                  >
                     <div className="right-inline-explorer">
                       <ProjectExplorer
                         root={root} api={rpc} onOpen={(path) => openFileInApp(path)}
@@ -824,52 +806,65 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
                         onChooseProject={() => void pickProject()} refreshKey={refreshKey}
                       />
                     </div>
-                  )}
-                  <UnstyledButton className="inspector-tool" onClick={() => setRightPanelView("search")}>
-                    <MagnifyingGlass size={16} /><span>Поиск по коду</span><CaretRight size={12} />
-                  </UnstyledButton>
-                  <UnstyledButton className="inspector-tool" onClick={() => setRightPanelView("git")}>
-                    <GitBranch size={16} /><span>Git и изменения</span>
-                    {gitChanges.length > 0 && <small>{gitChanges.length}</small>}
-                    <CaretRight size={12} />
-                  </UnstyledButton>
+                  </NavLink>
+                  <NavLink
+                    component="button" type="button"
+                    label="Поиск по коду" leftSection={<MagnifyingGlass size={16} />} rightSection={<CaretRight size={12} />}
+                    onClick={() => setRightPanelView("search")}
+                  />
+                  <NavLink
+                    component="button" type="button" label="Git и изменения" leftSection={<GitBranch size={16} />}
+                    rightSection={<Group gap={6} wrap="nowrap">
+                      {gitChanges.length > 0 && <Text size="xs" c="dimmed">{gitChanges.length}</Text>}
+                      <CaretRight size={12} />
+                    </Group>}
+                    onClick={() => setRightPanelView("git")}
+                  />
                   {gitChanges.length > 0 && (
                     <ul className="inspector-preview-list" aria-label="Изменённые файлы">
                       {gitChanges.slice(0, 4).map((change) => (
                         <li key={`${change.staged ? "s" : "w"}:${change.path}`}>
-                          <UnstyledButton className="right-row-item"
+                          <NavLink
+                            component="button" type="button" noWrap
+                            label={<Text component="span" size="xs" ff="monospace">{change.path}</Text>}
+                            title={`${change.path}${change.staged ? " · В индексе" : ""}`}
+                            rightSection={<span className="inspector-file-status" data-status={change.status}>{change.status[0].toUpperCase()}</span>}
                             onClick={() => openDiffInApp({ mode: "git", path: change.path, staged: change.staged })}
-                            title={`${change.path}${change.staged ? " · В индексе" : ""}`}>
-                            <Text size="xs" ff="monospace" truncate="end">{change.path}</Text>
-                            <span className="inspector-file-status" data-status={change.status}>{change.status[0].toUpperCase()}</span>
-                          </UnstyledButton>
+                          />
                         </li>
                       ))}
                     </ul>
                   )}
                 </>
               ) : (
-                <UnstyledButton className="inspector-tool" disabled={!bridge || choosingProject} onClick={() => void pickProject()}>
-                  <FolderOpen size={16} /><span>Открыть папку проекта</span><CaretRight size={12} />
-                </UnstyledButton>
+                <Button
+                  variant="subtle" color="gray" justify="start" fullWidth leftSection={<FolderOpen size={16} />}
+                  disabled={!bridge || choosingProject} onClick={() => void pickProject()}
+                >
+                  Открыть папку проекта
+                </Button>
               )}
 
-              <UnstyledButton className="inspector-tool" onClick={() => setRightPanelView("subagents")}>
-                <Robot size={16} /><span>Субагенты</span>
-                {activeSubagents.length > 0 && <Loader size={12} aria-label="Субагенты работают" />}
-                {subagentGroups.length > 0 && <small>{subagentGroups.length}</small>}
-                <CaretRight size={12} />
-              </UnstyledButton>
+              <NavLink
+                component="button" type="button" label="Субагенты" leftSection={<Robot size={16} />}
+                rightSection={<Group gap={6} wrap="nowrap">
+                  {activeSubagents.length > 0 && <Loader size={12} aria-label="Субагенты работают" />}
+                  {subagentGroups.length > 0 && <Text size="xs" c="dimmed">{subagentGroups.length}</Text>}
+                  <CaretRight size={12} />
+                </Group>}
+                onClick={() => setRightPanelView("subagents")}
+              />
               {subagentGroups.length > 0 && (
                 <ul className="inspector-preview-list" aria-label="Субагенты текущего чата">
                   {subagentGroups.slice(0, 4).map((group) => (
                     <li key={group.id}>
-                      <UnstyledButton className="right-row-item" onClick={() => openGroup(group)} title={group.title}>
-                        {group.status === "running" ? <Loader size={12} aria-label="В работе" />
+                      <NavLink
+                        component="button" type="button" noWrap label={group.title} title={group.title}
+                        leftSection={group.status === "running" ? <Loader size={12} aria-label="В работе" />
                           : group.status === "error" ? <Warning size={14} aria-label="Ошибка" color="var(--uya-danger)" />
                           : <ProviderIcon providerId={group.providerId} size={14} framed={false} />}
-                        <Text size="xs" truncate="end">{group.title}</Text>
-                      </UnstyledButton>
+                        onClick={() => openGroup(group)}
+                      />
                     </li>
                   ))}
                 </ul>
@@ -879,21 +874,16 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
                 <section className="inspector-sources">
                   <h3 className="right-section-heading">Контекст запроса</h3>
                   {projectRules.map((rule) => (
-                    <UnstyledButton key={rule.path} className="right-row-item" onClick={() => openFileInApp(rule.path)}>
-                      <Group gap={7} wrap="nowrap">
-                        <Scroll size={13} color="var(--uya-text-muted)" />
-                        <Text size="xs" ff="monospace" c="dimmed" truncate="end">{rule.path}</Text>
-                      </Group>
-                    </UnstyledButton>
+                    <NavLink
+                      key={rule.path} component="button" type="button" noWrap
+                      leftSection={<Scroll size={13} />} label={rule.path} title={rule.path} onClick={() => openFileInApp(rule.path)}
+                    />
                   ))}
-
                   {contextPaths.map((path) => (
-                    <UnstyledButton key={path} className="right-row-item" onClick={() => openFileInApp(path)}>
-                      <Group gap={7} wrap="nowrap">
-                        <FileCode size={13} color="var(--uya-accent-text)" />
-                        <Text size="xs" ff="monospace" c="var(--uya-text-secondary)" truncate="end">{path}</Text>
-                      </Group>
-                    </UnstyledButton>
+                    <NavLink
+                      key={path} component="button" type="button" noWrap
+                      leftSection={<FileCode size={13} />} label={path} title={path} onClick={() => openFileInApp(path)}
+                    />
                   ))}
 
                   {mediaAttachments.map((item) => (
@@ -923,7 +913,7 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
             </Stack>
           </ScrollArea>
         )}
-      </div>
+      </Tabs>
     </aside>
   );
 }

@@ -798,14 +798,12 @@ mod tests {
         let fixture = Fixture::new();
         let path = fixture.write("project/docs/notes.txt", "Сәлем\n".as_bytes());
         let workspace = fixture.0.join("project");
-        let files = read_attachments(
-            vec![path.clone()],
-            Some(workspace.to_string_lossy().into_owned()),
-        )
-        .unwrap();
+        let workspace_path = workspace.to_string_lossy().into_owned();
+        let files = read_attachments(vec![path], Some(workspace_path)).unwrap();
         let picked = &files[0];
         assert_eq!(picked.kind, "text");
-        assert_eq!(picked.path, path.to_string_lossy());
+        let expected_path = workspace.join("docs").join("notes.txt");
+        assert_eq!(picked.path, expected_path.to_string_lossy());
         assert_eq!(picked.text.as_deref(), Some("Сәлем\n"));
         let json = serde_json::to_value(picked).unwrap();
         assert_eq!(json["name"], "notes.txt");
@@ -825,7 +823,8 @@ mod tests {
         let workspace = fixture.0.join("project");
         let external = read_attachment(&path, None);
         assert_eq!(external.kind, "file");
-        assert_eq!(external.path, path.to_string_lossy());
+        let expected_path = workspace.join("larger.txt");
+        assert_eq!(external.path, expected_path.to_string_lossy());
         assert_eq!(external.mime_type, "text/plain");
         assert_eq!(external.bytes, MAX_INLINE_TEXT_BYTES + 1);
         assert!(external.error.is_none() && external.text.is_none());

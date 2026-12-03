@@ -65,6 +65,7 @@ export interface SynapseCallInfo {
   reply?: string;
   providerId?: string;
   providerName?: string;
+  fallbackFromProviderId?: string;
   model?: string;
   effort?: EffortLevel;
   accessMode?: ExecutionMode;
@@ -588,6 +589,8 @@ export interface CapabilityMatrixSnapshot {
   entriesCount: number;
   models: ModelCapabilityScore[];
   recommendations: Partial<Record<CapabilityDomain, SpecialistRecommendation>>;
+  /** Up to five available structured providers per domain, in recommendation order. */
+  specialistCandidates: Partial<Record<CapabilityDomain, SpecialistRecommendation[]>>;
   overrides: Partial<Record<CapabilityDomain, DomainPreferenceOverride>>;
 }
 

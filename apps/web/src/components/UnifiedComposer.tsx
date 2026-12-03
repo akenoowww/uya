@@ -4,8 +4,8 @@ import {
   ActionIcon, Alert, Button, Code, Group, Menu, Popover, Select, Stack, Text,
 } from "@mantine/core";
 import {
-  ArrowUp, At, ChatCircle, Check, Eye, GitDiff, GitFork, Lock, Paperclip,
-  PencilSimple, PlugsConnected, Plus, Scroll, ShieldCheck, SlidersHorizontal, Stop, TerminalWindow, TreeStructure,
+  ArrowUp, At, CaretDown, ChatCircle, Check, Eye, GitDiff, GitFork, Lock, Paperclip,
+  PencilSimple, PlugsConnected, Plus, Scroll, ShieldCheck, Stop, TerminalWindow, TreeStructure,
   UploadSimple, UsersThree,
 } from "@phosphor-icons/react";
 import type { EffortLevel, ExecutionMode, SynapseCallInfo } from "@ide/protocol";
@@ -598,9 +598,15 @@ export function UnifiedComposer() {
 
                 <Select<WorkMode>
                   className="composer-mode-select"
+                  classNames={{ input: "composer-select-trigger" }}
+                  variant="unstyled"
+                  size="xs"
                   aria-label="Режим работы"
                   title={selectedMode.description}
                   leftSection={<selectedMode.Icon size={14} aria-hidden="true" />}
+                  rightSection={<CaretDown size={11} aria-hidden="true" />}
+                  leftSectionWidth={27}
+                  rightSectionWidth={22}
                   data={WORK_MODES.map(({ id, label }) => ({ value: id, label }))}
                   value={workMode}
                   onChange={(mode) => { if (mode) setWorkMode(mode); }}
@@ -623,9 +629,10 @@ export function UnifiedComposer() {
                         data-agent-model-trigger="true"
                         className="composer-model-settings"
                         size="xs"
-                        variant="default"
+                        variant="subtle"
+                        color="gray"
                         leftSection={<ProviderIcon providerId={lead?.id ?? unavailableLeadId ?? undefined} size={14} framed={false} />}
-                        rightSection={<SlidersHorizontal size={14} aria-hidden="true" />}
+                        rightSection={<CaretDown size={11} aria-hidden="true" />}
                         onClick={() => toggleModelPanel(!modelEffortOpen)}
                         aria-label={lead ? `Параметры модели — ${lead.name}${displayLeadModel ? `, ${displayLeadModel}` : ""}` : "Выбрать провайдера"}
                         title="Провайдер, модель и глубина рассуждений"
@@ -705,9 +712,15 @@ export function UnifiedComposer() {
                 <Select<ExecutionMode | "auto">
                   data-agent-perm-trigger="true"
                   className="composer-permission-select"
+                  classNames={{ input: "composer-select-trigger" }}
+                  variant="unstyled"
+                  size="xs"
                   aria-label="Разрешённый доступ"
                   title={`Фактический доступ: ${permissionLabel}. ${permissionDescription}`}
                   leftSection={<PermissionIcon size={14} aria-hidden="true" />}
+                  rightSection={<CaretDown size={11} aria-hidden="true" />}
+                  leftSectionWidth={27}
+                  rightSectionWidth={22}
                   value={permissionChoice}
                   data={accessChoices}
                   comboboxProps={{ position: "top-end", width: 238 }}

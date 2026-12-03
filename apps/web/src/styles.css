@@ -1930,8 +1930,9 @@
   }
 
   .unified-composer-card {
+    --composer-radius: 1.375rem;
     position: relative;
-    border-radius: var(--uya-radius-xl);
+    border-radius: var(--composer-radius);
     border: 1px solid var(--uya-border-default);
     background: var(--uya-bg-elevated);
     padding: 14px 12px 10px;
@@ -1958,7 +1959,7 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    border-radius: calc(var(--uya-radius-xl) - 4px);
+    border-radius: calc(var(--composer-radius, var(--uya-radius-xl)) - 4px);
     border: 1.5px dashed var(--uya-accent);
     background: color-mix(in oklab, var(--uya-bg-elevated) 92%, var(--uya-accent) 8%);
     color: var(--uya-accent-text);
@@ -2198,9 +2199,41 @@
     inline-size: 11.75rem;
   }
 
+  .composer-select-trigger,
+  .composer-model-settings {
+    min-block-size: 2rem;
+    border-radius: var(--uya-radius-md);
+    color: var(--uya-text-secondary);
+  }
+
+  .composer-select-trigger {
+    text-overflow: ellipsis;
+  }
+
+  .composer-select-trigger[aria-expanded="true"],
+  .composer-model-settings[aria-expanded="true"] {
+    background: var(--uya-bg-control);
+    color: var(--uya-text-primary);
+  }
+
+  @media (hover: hover) {
+    .composer-select-trigger:hover,
+    .composer-model-settings:hover {
+      background: var(--uya-bg-hover);
+      color: var(--uya-text-primary);
+    }
+  }
+
+  .composer-select-trigger:focus-visible,
+  .composer-model-settings:focus-visible {
+    outline: 2px solid var(--uya-focus-ring);
+    outline-offset: -2px;
+  }
+
   .composer-model-settings {
     min-inline-size: 0;
     max-inline-size: min(100%, 14rem);
+    padding-inline: 8px;
   }
 
   .composer-setup {
@@ -2238,7 +2271,7 @@
   }
 
   @media (pointer: coarse) {
-    .unified-composer-bar :is(button, [role="button"]) {
+    .unified-composer-bar :is(button, [role="button"], .composer-select-trigger) {
       min-inline-size: 44px;
       min-block-size: 44px;
     }

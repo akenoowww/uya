@@ -36,6 +36,7 @@ export interface AcpSession {
   effort?: string;
   configOptions: AcpOptionMeta[];
   availableModelIds: Set<string>;
+  promptCapabilities?: Readonly<Record<string, unknown>>;
   busy: boolean;
   lastUsedAt: number;
   idleTimer?: ReturnType<typeof setTimeout>;
@@ -100,7 +101,7 @@ export class AcpSessionPool {
 
   acquire(scope: SessionScope, spawnChild: SpawnSession): AcpSession {
     const cwd = scope.cwd ? resolve(scope.cwd) : undefined;
-    const location = { ...scope, cwd, accessMode: cwd ? scope.accessMode : "isolated" as const };
+    const location = { ...scope, cwd };
     const session = this.find(location);
     if (session) {
       if (session.busy) throw new AdapterError("This ACP conversation already has an active run.");
@@ -172,9 +173,9 @@ export class AcpSessionPool {
   private find(scope: SessionScope): AcpSession | undefined {
     if (scope.conversationKey === undefined) return;
     if (scope.accessMode !== "isolated" && scope.cwd) return this.pooled.get(sessionKey(scope, scope.cwd));
-    // The scratch directory is allocated once per session. Find it by the original workspace scope.
+    // The scratch directory is allocated once per session. Find it by workspace scope and access mode.
     return [...this.pooled.values()].find((session) =>
-      session.accessMode === "isolated" && session.workspaceCwd === scope.cwd
+      session.accessMode === scope.accessMode && session.workspaceCwd === scope.cwd
       && session.providerId === scope.providerId && session.conversationKey === scope.conversationKey,
     );
   }

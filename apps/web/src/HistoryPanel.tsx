@@ -59,7 +59,7 @@ export function HistoryPanel() {
           <Button
             size="compact-xs"
             variant={scope === "project" ? "light" : "subtle"}
-            color={scope === "project" ? "iris" : "gray"}
+            color={scope === "project" ? "brand" : "gray"}
             onClick={() => setScope((current) => current === "project" ? "all" : "project")}
           >
             {scope === "project" ? "This project" : "All"}
@@ -102,7 +102,7 @@ export function HistoryPanel() {
                   key={`${conv.workspacePath ?? ""}:${conv.id}`}
                   p={8}
                   withBorder
-                  bg="dark.8"
+                  bg="var(--uya-bg-sidebar)"
                   className="history-card"
                 >
                   <Group align="flex-start" gap={6} wrap="nowrap">
@@ -114,7 +114,7 @@ export function HistoryPanel() {
                       <Text size="xs" fw={550} truncate="end">{conv.title}</Text>
                       <Group gap={5} mt={4} wrap="nowrap">
                         <ProviderIcon providerId={conv.providerId} size={11} framed={false} />
-                        <Text size="11px" c="iris.3" truncate="end">
+                        <Text size="11px" c="var(--uya-accent-text)" truncate="end">
                           {provider}{conv.model ? ` · ${shortModelName(conv.model)}` : ""}
                         </Text>
                       </Group>
@@ -132,7 +132,7 @@ export function HistoryPanel() {
                       <ActionIcon
                         size="xs"
                         variant="subtle"
-                        color="iris"
+                        color="brand"
                         disabled={!sameWorkspace}
                         aria-label="Fork conversation into new split"
                         title={otherWorkspaceHint ?? "Fork to new split"}
@@ -175,13 +175,13 @@ export function HistoryPanel() {
             history.length ? history.map((run) => {
               const provider = run.providerName ?? providers.find((entry) => entry.id === run.providerId)?.name ?? run.providerId;
               return (
-                <Paper key={run.id} p={8} withBorder bg="dark.8" className="history-card">
+                <Paper key={run.id} p={8} withBorder bg="var(--uya-bg-sidebar)" className="history-card">
                   <Group align="flex-start" gap={6} wrap="nowrap">
                     <UnstyledButton style={{ flex: 1, minWidth: 0 }} onClick={() => void openHistory(run.id)}>
                       <Text size="xs" fw={520} truncate="end">{run.prompt}</Text>
                       <Group gap={5} mt={4} wrap="nowrap">
                         <ProviderIcon providerId={run.providerId} size={11} framed={false} />
-                        <Text size="11px" c="iris.3" truncate="end">
+                        <Text size="11px" c="var(--uya-accent-text)" truncate="end">
                           {provider}{run.model ? ` · ${shortModelName(run.model)}` : ""}
                         </Text>
                       </Group>

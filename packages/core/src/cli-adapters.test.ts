@@ -43,6 +43,20 @@ function argValue(args: readonly string[], flag: string): string | undefined {
   return index === -1 ? undefined : args[index + 1];
 }
 
+function argValues(args: readonly string[], flag: string): string[] {
+  return args.flatMap((arg, index) => arg === flag ? [args[index + 1]] : []);
+}
+
+const fixtureImage = { name: "screen @one,.png", mimeType: "image/png", base64: "aW1hZ2U=", bytes: 5 };
+const fixturePdf = { name: "report.pdf", mimeType: "application/pdf", base64: "JVBERi0=", bytes: 5 };
+const referenceDir = join(tmpdir(), "uya fixture references");
+const otherReferenceDir = join(tmpdir(), "uya fixture references 2");
+const fixtureFiles = [
+  { name: "frontend-kit.zip", path: join(referenceDir, "frontend-kit.zip"), mimeType: "application/zip" },
+  { name: "build.log", path: join(referenceDir, "build.log"), bytes: 5 * 1024 * 1024 },
+  { name: "recording.mp4", path: join(otherReferenceDir, "recording.mp4"), bytes: 50 * 1024 * 1024 },
+];
+
 async function withFixture<T>(use: (directory: string) => Promise<T>): Promise<T> {
   const directory = await mkdtemp(join(tmpdir(), "uya-cli-test-"));
   try {
@@ -51,6 +65,134 @@ async function withFixture<T>(use: (directory: string) => Promise<T>): Promise<T
     await rm(directory, { recursive: true, force: true });
   }
 }
+
+test.each([undefined, providerSessionId])("Codex passes each staged image to the appropriate exec subcommand (%p)", async (sessionId) => {
+  await withFixture(async (scratch) => {
+    const { request, usage } = cliFixture("codex", {
+      workspacePath, accessMode: "read-only", providerSessionId: sessionId, conversationKey: "thread",
+      mediaAttachments: [fixtureImage, { ...fixtureImage, name: "next.png" }],
+    });
+    const { args } = await prepareCodex(request, scratch, usage);
+    const paths = [join(scratch, "attachments", "0-screen__one_.png"), join(scratch, "attachments", "1-next.png")];
+    const firstImage = args.indexOf("-i");
+    expect(firstImage).toBeGreaterThan(args.indexOf(sessionId ? "resume" : "exec"));
+    expect(args.slice(firstImage, firstImage + 5)).toEqual(["-i", paths[0], "-i", paths[1], "--skip-git-repo-check"]);
+    expect(args.at(-1)).toBe("-");
+    for (const path of paths) {
+      expect(await readFile(path, "utf8")).toBe("image");
+      if (process.platform !== "win32") expect((await stat(path)).mode & 0o777).toBe(0o600);
+    }
+    await expect(prepareCodex({ ...request, mediaAttachments: [fixturePdf] }, scratch, usage))
+      .rejects.toThrow("Codex only supports image attachments.");
+  });
+});
+
+test.each(["agent", "read-only", "isolated"] as const)("Codex keeps its existing roots on new and resumed %s turns with attached files", async (accessMode) => {
+  const { request, usage } = cliFixture("codex", { workspacePath, accessMode, fileAttachments: fixtureFiles });
+  for (const sessionId of [undefined, providerSessionId]) {
+    const { args } = await prepareCodex({ ...request, providerSessionId: sessionId }, "", usage);
+    expect(args).not.toContain("--add-dir");
+    expect(args.includes("resume")).toBe(accessMode !== "isolated" && Boolean(sessionId));
+    expect(args.at(-1)).toBe("-");
+  }
+});
+
+test("Claude uses one stream-json user line with images, PDFs, and the current text", async () => {
+  await withFixture(async (scratch) => {
+    const { request, usage } = cliFixture("claude", { mediaAttachments: [fixtureImage, fixturePdf] });
+    const invocation = await prepareClaude(request, scratch, usage);
+    expect(argValue(invocation.args, "--input-format")).toBe("stream-json");
+    const payload = invocation.encode!("line one\nline two");
+    expect(payload.split("\n")).toHaveLength(2);
+    expect(payload.endsWith("\n")).toBe(true);
+    expect(JSON.parse(payload)).toEqual({
+      type: "user", session_id: "", parent_tool_use_id: null, message: { role: "user", content: [
+        { type: "image", source: { type: "base64", media_type: "image/png", data: fixtureImage.base64 } },
+        { type: "document", source: { type: "base64", media_type: "application/pdf", data: fixturePdf.base64 } },
+        { type: "text", text: "line one\nline two" },
+      ] },
+    });
+  });
+});
+
+test.each(["agent", "read-only", "isolated"] as const)("Claude keeps its existing roots for attached files in %s mode", async (accessMode) => {
+  await withFixture(async (scratch) => {
+    const { request, usage } = cliFixture("claude", {
+      workspacePath, accessMode, conversationKey: "conversation", providerSessionId, fileAttachments: fixtureFiles,
+    });
+    const { args } = await prepareClaude(request, scratch, usage);
+    expect(args).not.toContain("--add-dir");
+    expect(argValue(args, "--resume")).toBe(accessMode === "isolated" ? undefined : providerSessionId);
+  });
+});
+
+test("Gemini CLI adds native references to staged files and keeps user @ paths literal", async () => {
+  await withFixture(async (scratch) => {
+    const { request, usage } = cliFixture("gemini", {
+      workspacePath, accessMode: "read-only", mediaAttachments: [fixtureImage, fixturePdf],
+    });
+    await expect(prepareGeminiCli({ ...request, accessMode: "isolated" }, scratch, usage)).rejects.toThrow(/file reading/);
+    const invocation = await prepareGeminiCli(request, scratch, usage);
+    const attachDir = join(scratch, "attachments");
+    const settings = JSON.parse(await readFile(join(scratch, "settings.json"), "utf8"));
+    expect(settings.context.includeDirectories).toEqual([attachDir]);
+    const prompt = invocation.encode!("@ignored.txt");
+    const [imageLine, pdfLine] = prompt.split("\n");
+    expect(imageLine).toStartWith("@");
+    expect(imageLine).toContain("0-screen__one_.png");
+    expect(pdfLine).toStartWith("@");
+    expect(pdfLine).toContain("1-report.pdf");
+    expect(prompt).toContain("\\u0040ignored.txt");
+    expect(await readFile(join(attachDir, "1-report.pdf"), "utf8")).toBe("%PDF-");
+  });
+});
+
+test("Gemini CLI includes only its private staged media directory, preserving commas in its path", async () => {
+  await withFixture(async (scratch) => {
+    const commaDir = join(scratch, "one,two");
+    const attachDir = join(commaDir, "attachments");
+    const { request, usage } = cliFixture("gemini", {
+      workspacePath, accessMode: "read-only", mediaAttachments: [fixtureImage],
+      fileAttachments: fixtureFiles,
+    });
+    const { args, env, encode } = await prepareGeminiCli(request, commaDir, usage);
+    expect(args).not.toContain("--include-directories");
+    expect(JSON.parse(await readFile(env!.GEMINI_CLI_SYSTEM_SETTINGS_PATH!, "utf8")))
+      .toMatchObject({ context: { includeDirectories: [attachDir] } });
+    expect(encode!(request.prompt)).toContain("0-screen__one_.png");
+    expect(encode!(request.prompt)).not.toContain("frontend-kit.zip");
+    const isolated = await prepareGeminiCli({ ...request, accessMode: "isolated", mediaAttachments: undefined }, scratch, usage);
+    expect(argValues(isolated.args, "--include-directories")).toEqual([]);
+    expect(JSON.parse(await readFile(isolated.env!.GEMINI_CLI_SYSTEM_SETTINGS_PATH!, "utf8")).context)
+      .not.toHaveProperty("includeDirectories");
+  });
+});
+
+test("OpenCode passes images and PDFs as repeated --file options", async () => {
+  await withFixture(async (scratch) => {
+    const { request, usage } = cliFixture("opencode", { mediaAttachments: [fixtureImage, fixturePdf] });
+    const { args } = await prepareOpenCode(request, scratch, usage);
+    const paths = [join(scratch, "attachments", "0-screen__one_.png"), join(scratch, "attachments", "1-report.pdf")];
+    expect(args.slice(-4)).toEqual(["--file", paths[0], "--file", paths[1]]);
+    expect(await Promise.all(paths.map((path) => readFile(path, "utf8")))).toEqual(["image", "%PDF-"]);
+  });
+});
+
+test("OpenCode keeps general file paths in the prompt without invoking its inline reader", async () => {
+  const prompt = `<attached_files>\n${JSON.stringify(fixtureFiles[0])}\n</attached_files>`;
+  const { request, events } = cliFixture("opencode", { accessMode: "agent", prompt, fileAttachments: fixtureFiles });
+  await runCli(request, async (input, scratch, usage) => {
+    const invocation = await prepareOpenCode(input, scratch, usage);
+    expect(argValues(invocation.args, "--file")).toEqual([]);
+    const script = `
+      if (await Bun.stdin.text() !== ${JSON.stringify(prompt)}) process.exit(2);
+      console.log(JSON.stringify({ type: "text", part: { text: "Received the local file path" } }));
+      console.log(JSON.stringify({ type: "step_finish" }));
+    `;
+    return { ...invocation, args: ["--no-env-file", "-e", script], replaceEnv: true, env: {} };
+  });
+  expect(events).toMatchObject([{ type: "text", text: "Received the local file path" }]);
+});
 
 test("Codex separates new text items, preserves streamed chunks, and records session and cache usage", async () => {
   const { request, events, usage } = cliFixture("codex");
@@ -113,9 +255,46 @@ test("Codex emits structured command, file change, MCP, and generic tool events"
   expect(events[1].meta?.output).toBe(`${"x".repeat(1_999)}…`);
 });
 
-test("Codex keeps the original isolation flags by default and when a workspace mode has no target", async () => {
-  const cases: Partial<AdapterRequest>[] = [{ workspacePath }, { accessMode: "isolated", workingDirectory: worktreePath }, { accessMode: "agent" }];
-  for (const options of cases) {
+test("Codex reports image tool prompts, saved paths, and errors without emitting image bytes", async () => {
+  const { request, events, usage } = cliFixture("codex");
+  const raw: string[] = [];
+  request.output.raw = (line) => raw.push(line);
+  const invocation = await prepareCodex(request, "", usage);
+  const encodedImage = "Zml4dHVyZSBpbWFnZSBieXRlcw==";
+  const call = { id: "image-1", type: "image_generation_call" };
+  parseEvents(invocation,
+    { type: "item.started", item: { ...call, arguments: { prompt: "A blue icon" } } },
+    { type: "item.completed", item: {
+      ...call, revised_prompt: "A blue square icon", saved_path: "icons/blue.png", result: encodedImage, status: "completed",
+    } },
+    { type: "image_generation_end", call_id: "image-2", status: "failed", error: { message: "Generation unavailable" } },
+    { type: "item.completed", item: { id: "image-3", type: "image_generation", result: encodedImage, status: "completed" } },
+  );
+  expect(events.map(({ meta }) => meta)).toMatchObject([
+    { id: "image-1", name: "image_generation", status: "running", summary: "A blue icon" },
+    { id: "image-1", name: "image_generation", status: "done", summary: "A blue square icon",
+      path: "icons/blue.png", output: "Saved image to icons/blue.png" },
+    { id: "image-2", name: "image_generation", status: "error", output: "Generation unavailable" },
+    { id: "image-3", name: "image_generation", status: "done", summary: "Generate image" },
+  ]);
+  expect(JSON.stringify(events)).not.toContain(encodedImage);
+  expect(raw).toEqual([]);
+});
+
+test("Codex enables native image generation for both new and resumed workspace-write runs", async () => {
+  const { request, usage } = cliFixture("codex", { accessMode: "agent", workspacePath, conversationKey: "image-consult" });
+  request.provider.nativeCapabilities = ["image"];
+  for (const session of [undefined, providerSessionId]) {
+    const { args } = await prepareCodex({ ...request, providerSessionId: session }, "", usage);
+    expect(argValue(args, "--enable")).toBe("image_generation");
+    expect(args.indexOf("--enable")).toBeLessThan(args.indexOf("exec"));
+    expect(argValue(args, "--sandbox")).toBe("workspace-write");
+  }
+});
+
+test("Codex keeps the original isolation flags in isolated mode and inherits user config in agent mode without a workspace", async () => {
+  const isolatedCases: Partial<AdapterRequest>[] = [{ workspacePath }, { accessMode: "isolated", workingDirectory: worktreePath }];
+  for (const options of isolatedCases) {
     const { request, usage } = cliFixture("codex", { ...options, providerSessionId, conversationKey: "conversation" });
     const invocation = await prepareCodex(request, "", usage);
     expect(invocation.cwd).toBeUndefined();
@@ -126,9 +305,16 @@ test("Codex keeps the original isolation flags by default and when a workspace m
       "exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "-",
     ]);
   }
+  const { request, usage } = cliFixture("codex", { accessMode: "agent", providerSessionId, conversationKey: "conversation" });
+  const workspaceLess = await prepareCodex(request, "", usage);
+  expect(workspaceLess.cwd).toBeUndefined();
+  expect(workspaceLess.useSingleTurnPrompt).toBe(false);
+  expect(workspaceLess.args).toEqual([
+    "--ask-for-approval", "never", "exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", "--ephemeral", "-",
+  ]);
 });
 
-test.each(["read-only", "agent"] as const)("Codex uses the workspace sandbox and resumes in %s mode", async (accessMode) => {
+test.each(["read-only", "agent"] as const)("Codex inherits user config, uses the workspace sandbox, and resumes in %s mode", async (accessMode) => {
   const workingDirectory = accessMode === "read-only" ? worktreePath : undefined;
   const cwd = workingDirectory ?? workspacePath;
   const { request, usage } = cliFixture("codex", { accessMode, workingDirectory, workspacePath });
@@ -137,10 +323,14 @@ test.each(["read-only", "agent"] as const)("Codex uses the workspace sandbox and
   expect(argValue(fresh.args, "-C")).toBe(cwd);
   expect(argValue(fresh.args, "--sandbox")).toBe(accessMode === "agent" ? "workspace-write" : "read-only");
   expect(fresh.args).toEqual(expect.arrayContaining([
-    "--ask-for-approval", "never", "features.hooks=false", "features.apps=false", "features.plugins=false",
-    'web_search="disabled"', "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--ephemeral",
+    "--ask-for-approval", "never", "--skip-git-repo-check", "--ephemeral",
   ]));
   expect(fresh.args).not.toContain("shell_tool");
+  expect(fresh.args).not.toContain("--ignore-user-config");
+  expect(fresh.args).not.toContain("--ignore-rules");
+  expect(fresh.args).not.toContain("features.plugins=false");
+  expect(fresh.args).not.toContain("features.apps=false");
+  expect(fresh.args).not.toContain('web_search="disabled"');
 
   const conversation = { ...request, conversationKey: "conversation" };
   const persistent = await prepareCodex(conversation, "", usage);
@@ -187,48 +377,66 @@ test.each(["read-only", "agent", "isolated"] as const)("Codex MCP overrides resp
 });
 
 const claudeModes = [
-  ["isolated", "", undefined],
-  ["read-only", "Read,Glob,Grep,LS", "plan"],
-  ["agent", "Read,Edit,Write,Glob,Grep,Bash", "acceptEdits"],
-] as const satisfies readonly (readonly [ExecutionMode, string, string | undefined])[];
+  ["isolated", undefined],
+  ["read-only", "plan"],
+  ["agent", "acceptEdits"],
+] as const satisfies readonly (readonly [ExecutionMode, string | undefined])[];
 
-test.each(claudeModes)("Claude applies %s tools and settings without writing into the workspace", async (accessMode, tools, permission) => {
+test.each(claudeModes)("Claude applies %s settings without writing into the workspace", async (accessMode, permission) => {
   await withFixture(async (scratch) => {
     const { request, usage } = cliFixture("claude", { accessMode, workspacePath, conversationKey: "conversation", providerSessionId });
     const invocation = await prepareClaude(request, scratch, usage);
     const isolated = accessMode === "isolated";
-    const settingsName = "uya-claude-settings.json";
-    const mcpName = "uya-empty-mcp.json";
     expect(invocation.cwd).toBe(isolated ? undefined : workspacePath);
     expect(invocation.configDir).toBe(scratch);
-    expect(argValue(invocation.args, "--tools")).toBe(tools);
     expect(argValue(invocation.args, "--permission-mode")).toBe(permission);
-    expect(invocation.args).toEqual(expect.arrayContaining(["--strict-mcp-config", "--no-chrome"]));
-    expect(argValue(invocation.args, "--disallowedTools")).toBe("mcp__*");
-    expect(argValue(invocation.args, "--settings")).toBe(isolated ? settingsName : join(scratch, settingsName));
-    expect(argValue(invocation.args, "--mcp-config")).toBe(isolated ? mcpName : join(scratch, mcpName));
-    expect(JSON.parse(await readFile(join(scratch, settingsName), "utf8"))).toEqual({ disableAllHooks: true });
-    expect(JSON.parse(await readFile(join(scratch, mcpName), "utf8"))).toEqual({ mcpServers: {} });
     expect(invocation.args.includes("--no-session-persistence")).toBe(isolated);
     expect(argValue(invocation.args, "--resume")).toBe(isolated ? undefined : providerSessionId);
     expect(invocation.useSingleTurnPrompt).toBe(!isolated);
+    if (isolated) {
+      expect(argValue(invocation.args, "--tools")).toBe("");
+      expect(invocation.args).toEqual(expect.arrayContaining(["--strict-mcp-config", "--no-chrome"]));
+      expect(argValue(invocation.args, "--disallowedTools")).toBe("mcp__*");
+      expect(argValue(invocation.args, "--settings")).toBe("uya-claude-settings.json");
+      expect(argValue(invocation.args, "--mcp-config")).toBe("uya-empty-mcp.json");
+      expect(JSON.parse(await readFile(join(scratch, "uya-claude-settings.json"), "utf8"))).toEqual({ disableAllHooks: true });
+      expect(JSON.parse(await readFile(join(scratch, "uya-empty-mcp.json"), "utf8"))).toEqual({ mcpServers: {} });
+      expect(invocation.env).toEqual({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
+    } else {
+      expect(invocation.args).not.toContain("--strict-mcp-config");
+      expect(invocation.args).not.toContain("--no-chrome");
+      expect(invocation.args).not.toContain("--disable-slash-commands");
+      expect(invocation.args).not.toContain("--disallowedTools");
+      expect(invocation.args).not.toContain("--tools");
+      expect(invocation.args).not.toContain("--mcp-config");
+      if (accessMode === "read-only") {
+        const settings = join(scratch, "uya-claude-settings.json");
+        expect(argValue(invocation.args, "--settings")).toBe(settings);
+        expect(JSON.parse(await readFile(settings, "utf8"))).toEqual({ disableAllHooks: true });
+        if (process.platform !== "win32") expect((await stat(settings)).mode & 0o777).toBe(0o600);
+      } else {
+        expect(invocation.args).not.toContain("--settings");
+      }
+      expect(invocation.env).toBeUndefined();
+    }
   });
 });
 
-test.each(claudeModes)("Claude MCP config respects %s mode", async (accessMode, tools) => {
+test.each(claudeModes)("Claude MCP config respects %s mode", async (accessMode) => {
   await withFixture(async (scratch) => {
     const { request, usage } = cliFixture("claude", { accessMode, workspacePath, mcpServers: fixtureMcpServers });
     const invocation = await prepareClaude(request, scratch, usage);
     const configPath = argValue(invocation.args, "--mcp-config");
     if (!configPath) throw new Error("Expected a Claude MCP config.");
     const config = await readFile(resolve(scratch, configPath), "utf8");
-    expect(invocation.args).toContain("--strict-mcp-config");
-    expect(argValue(invocation.args, "--tools")).toBe(tools);
     if (accessMode === "isolated") {
+      expect(invocation.args).toContain("--strict-mcp-config");
       expect(config).toBe('{"mcpServers":{}}');
       expect(argValue(invocation.args, "--disallowedTools")).toBe("mcp__*");
       expect(invocation.args).not.toContain("--allowedTools");
     } else {
+      // Layers Uya's MCP bridge alongside the user's own MCP servers without --strict-mcp-config.
+      expect(invocation.args).not.toContain("--strict-mcp-config");
       expect(JSON.parse(config)).toEqual({
         mcpServers: Object.fromEntries(fixtureMcpServers.map(({ name, ...spec }) => [name, spec])),
       });
@@ -263,67 +471,53 @@ test("Claude captures init and result sessions, cached usage, and distinct tool 
   });
 });
 
-const geminiReadTools = ["read_file", "list_directory", "glob", "grep_search", "search_file_content"];
 const geminiModes = [
-  ["isolated", []],
-  ["read-only", geminiReadTools],
-  ["agent", [...geminiReadTools, "replace", "write_file"]],
-] as const satisfies readonly (readonly [ExecutionMode, readonly string[]])[];
+  ["isolated", "default"],
+  ["read-only", "plan"],
+  ["agent", "yolo"],
+] as const satisfies readonly (readonly [ExecutionMode, string])[];
 
-test.each(geminiModes)("Gemini CLI generates the %s tool policy", async (accessMode, allowedTools) => {
+test.each(geminiModes)("Gemini CLI configures %s mode and inherits user setup outside isolated", async (accessMode, approvalMode) => {
   await withFixture(async (scratch) => {
     const { args, settingsPath } = accessMode === "isolated"
       ? await geminiCliInvocation(scratch)
       : await geminiCliInvocation(scratch, "stream-json", "low", accessMode);
-    const policyPath = argValue(args, "--policy");
-    expect(policyPath).toBe(join(scratch, "uya-read-only.toml"));
-    const policy = await readFile(join(scratch, "uya-read-only.toml"), "utf8");
-    if (!allowedTools.length) {
+    expect(argValue(args, "--approval-mode")).toBe(approvalMode);
+    const settings = JSON.parse(await readFile(settingsPath, "utf8")) as Record<string, unknown>;
+    if (accessMode === "isolated") {
+      const policyPath = argValue(args, "--policy");
+      expect(policyPath).toBe(join(scratch, "uya-read-only.toml"));
+      const policy = await readFile(join(scratch, "uya-read-only.toml"), "utf8");
       expect(policy).toBe('[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n');
+      expect(args).toEqual(expect.arrayContaining(["--extensions", "none"]));
     } else {
-      expect(Bun.TOML.parse(policy)).toEqual({ rule: [
-        { toolName: allowedTools, decision: "allow", priority: 999 },
-        { toolName: "*", decision: "deny", priority: 998 },
-      ] });
-      expect(JSON.parse(await readFile(settingsPath, "utf8"))).toMatchObject({ tools: { core: allowedTools } });
+      expect(args).not.toContain("--extensions");
+      expect(args).not.toContain("--allowed-mcp-server-names");
+      expect(args).not.toContain("--policy");
+      expect(settings).not.toHaveProperty("tools");
+      expect(settings).not.toHaveProperty("skills");
+      expect(settings).toHaveProperty("modelConfigs");
     }
   });
 });
 
-test.each(geminiModes)("Gemini CLI MCP settings and policy respect %s mode", async (accessMode, allowedTools) => {
+test.each(geminiModes)("Gemini CLI MCP settings respect %s mode", async (accessMode) => {
   await withFixture(async (scratch) => {
     const { request, usage } = cliFixture("gemini", { accessMode, workspacePath, mcpServers: fixtureMcpServers });
     const invocation = await prepareGeminiCli(request, scratch, usage);
     const settings: unknown = JSON.parse(await readFile(join(scratch, "settings.json"), "utf8"));
-    const policy = Bun.TOML.parse(await readFile(join(scratch, "uya-read-only.toml"), "utf8"));
-    const allowedNames = argValue(invocation.args, "--allowed-mcp-server-names");
     if (accessMode === "isolated") {
       expect(settings).not.toHaveProperty("mcpServers");
-      expect(allowedNames).toStartWith("uya-disabled-");
+      expect(argValue(invocation.args, "--allowed-mcp-server-names")).toStartWith("uya-disabled-");
+      const policy = Bun.TOML.parse(await readFile(join(scratch, "uya-read-only.toml"), "utf8"));
       expect(policy).toEqual({ rule: [{ toolName: "*", decision: "deny", priority: 999 }] });
     } else {
-      expect(settings).toMatchObject({
+      expect(settings).toEqual({
         mcpServers: Object.fromEntries(fixtureMcpServers.map(({ name, ...spec }) => [name, { ...spec, trust: true }])),
-        tools: { core: allowedTools },
       });
-      expect(allowedNames).toBe("uya,fixture-2");
-      expect(policy).toEqual({ rule: [
-        { toolName: allowedTools, decision: "allow", priority: 999 },
-        { mcpName: "uya", toolName: "*", decision: "allow", priority: 999 },
-        { mcpName: "fixture-2", toolName: "*", decision: "allow", priority: 999 },
-        { toolName: "*", decision: "deny", priority: 998 },
-      ] });
+      expect(invocation.args).not.toContain("--allowed-mcp-server-names");
+      expect(invocation.args).not.toContain("--extensions");
     }
-  });
-});
-
-test("Gemini CLI treats a leading hyphen in a valid MCP name as part of the flag value", async () => {
-  await withFixture(async (scratch) => {
-    const { args } = await geminiCliInvocation(scratch, "stream-json", undefined, "agent", [
-      { name: "--fixture", command: "fixture-server", args: [] },
-    ]);
-    expect(args).toContain("--allowed-mcp-server-names=--fixture");
-    expect(args).not.toContain("--fixture");
   });
 });
 
@@ -396,8 +590,8 @@ test.each([
         accessMode: "agent", workspacePath, mcpServers: [{ ...fixtureMcpServers[0], name }],
       });
       await expect(Promise.resolve().then(() => prepare(request, scratch, usage))).rejects.toThrow("Invalid MCP server name.");
+      await expect(Promise.resolve().then(() => prepare({ ...request, workspacePath: undefined }, scratch, usage))).rejects.toThrow("Invalid MCP server name.");
       await prepare({ ...request, accessMode: "isolated" }, scratch, usage);
-      await prepare({ ...request, workspacePath: undefined }, scratch, usage);
     }
   });
 });
@@ -435,10 +629,8 @@ test.each(["success", "authentication error"])("runCli keeps workspace cwd and c
     const run = runCli(request, async (input, scratch, usage) => {
       scratchDirs.push(scratch);
       const invocation = await prepareClaude(input, scratch, usage);
-      const settingsPath = argValue(invocation.args, "--settings");
       const script = `
         if (await Bun.file("sentinel.txt").text() !== "workspace fixture") process.exit(2);
-        if (!(await Bun.file(${JSON.stringify(settingsPath)}).json()).disableAllHooks) process.exit(3);
         if (await Bun.stdin.text() !== ${JSON.stringify(input.prompt)}) process.exit(4);
         console.log(JSON.stringify(${JSON.stringify(result)}));
         process.exit(${failure ? 1 : 0});

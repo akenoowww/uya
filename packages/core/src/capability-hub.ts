@@ -11,6 +11,7 @@ import type {
   ApprovalDecision, CapabilityInvokeResult, CapabilityMcpSpec, CapabilityOutputKind, CapabilityPack, CapabilityPollSpec,
   CapabilityRestSpec,
 } from "@ide/protocol";
+import { version as uyaVersion } from "../package.json";
 import type { History } from "./history";
 import type { AdapterApprovalPrompt } from "./provider-adapter";
 import { parseRpcParams, RpcError } from "./validation";
@@ -697,7 +698,7 @@ function rpcCall(id: number, method: string, params: object) {
 const mcpInitialize = rpcCall(1, "initialize", {
   protocolVersion: MCP_VERSIONS[0],
   capabilities: {},
-  clientInfo: { name: "Uya", version: "0.5.0" },
+  clientInfo: { name: "Uya", version: uyaVersion },
 });
 const mcpInitialized = { jsonrpc: "2.0", method: "notifications/initialized" };
 

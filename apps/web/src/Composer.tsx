@@ -1,14 +1,16 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ClipboardEvent, DragEvent } from "react";
 import {
-  ActionIcon, Alert, Badge, Button, Checkbox, Code, Group, Kbd, Menu, Paper, Pill, Progress, Select, Text, TextInput,
+  ActionIcon, Alert, Badge, Button, Checkbox, Code, Group, Kbd, Menu, Paper, Select, Text, TextInput,
 } from "@mantine/core";
 import {
-  ArrowUp, BookOpen, Broadcast, CaretDown, CaretUp, Files, GitBranch, GitDiff, GitFork, Paperclip,
-  Scales, Scroll, TerminalWindow, TreeStructure,
+  ArrowUp, At, Broadcast, CaretDown, CaretUp, GitBranch, GitDiff, GitFork, Paperclip,
+  Scales, Scroll, TerminalWindow, TreeStructure, UploadSimple,
 } from "@phosphor-icons/react";
 import type { RoutingMode } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
 import { ArenaBar } from "./components/ArenaBar";
+import { AttachmentStrip } from "./components/AttachmentStrip";
 import { MentionMenu } from "./components/MentionMenu";
 import { ProviderIcon } from "./components/ProviderIcon";
 import { SlashMenu } from "./components/SlashMenu";
@@ -18,29 +20,33 @@ import { formatShortcut } from "./shortcuts";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
 import {
   estimateContextBudget, formatDurationCompact, hasBusyDestination, resolveModel, routingTargets,
-  shortModelName, workspaceLabel,
+  shortModelName,
 } from "./workbenchStore";
 
-function formatKiB(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(bytes >= 10_240 ? 0 : 1)} KiB`;
-}
+const CLASSIC_SLASH_LISTBOX_ID = "classic-slash-listbox";
+const CLASSIC_MENTION_LISTBOX_ID = "classic-mention-listbox";
 
 export function Composer() {
   const workbench = useWorkbench();
   const {
-    store, dock: dockLayout, sendPrompt, toggleContext, attachFile, attachGitDiff, attachTerminal,
-    removeAttachment, toggleProjectRules, toggleWorkspaceMap, toggleArena, retryConnection, core,
-    toggleBroadcastCollapsed, toggleBroadcastTarget, selectAllBroadcastTargets, judgeDialog,
+    store, dock: dockLayout, filePickerFallback, sendPrompt, toggleContext, attachFile, attachGitDiff,
+    attachTerminal, removeAttachment, attachNativeFiles, attachBrowserFiles, attachDroppedPaths,
+    removeMediaAttachment, removeFileAttachment, toggleProjectRules, toggleWorkspaceMap, toggleArena,
+    retryConnection, core, toggleBroadcastCollapsed, toggleBroadcastTarget, selectAllBroadcastTargets,
+    judgeDialog, openFileInApp,
   } = workbench;
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
   const [cursor, setCursor] = useState(0);
+  const [dragActive, setDragActive] = useState(false);
 
   const {
     bridge, workspace, gitBranch, providers, dock, broadcast, broadcastCollapsed, broadcastTargets,
     lastBroadcastRunIds, details, routing, tags, fallbackIds, contextPaths, contextSizes,
-    attachments, selection, projectRules, includeProjectRules, includeWorkspaceMap, arenaEnabled,
-    activeArena, verifyPresets, template, composer, choosing, submitting, connectionError, error,
+    attachments, mediaAttachments, fileAttachments, selection, projectRules, includeProjectRules,
+    includeWorkspaceMap, arenaEnabled, activeArena, verifyPresets, template, composer, choosing,
+    submitting, connectionError, error,
   } = useWorkbenchState(useShallow((state) => ({
     bridge: state.bridge,
     workspace: state.workspace,
@@ -58,6 +64,8 @@ export function Composer() {
     contextPaths: state.contextPaths,
     contextSizes: state.contextSizes,
     attachments: state.attachments,
+    mediaAttachments: state.mediaAttachments,
+    fileAttachments: state.fileAttachments,
     selection: state.selection,
     projectRules: state.projectRules,
     includeProjectRules: state.includeProjectRules,
@@ -72,6 +80,36 @@ export function Composer() {
     connectionError: state.connectionError,
     error: state.error,
   })));
+
+  useEffect(() => {
+    filePickerFallback.current = () => fileInputRef.current?.click();
+    return () => {
+      filePickerFallback.current = null;
+    };
+  }, [filePickerFallback]);
+
+  useEffect(() => {
+    if (!bridge) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void bridge.watchFileDrop((event) => {
+      if (event.kind === "enter" || event.kind === "over") {
+        setDragActive(true);
+        return;
+      }
+      setDragActive(false);
+      if (event.kind === "drop" && event.paths && event.paths.length > 0) {
+        void attachDroppedPaths(event.paths);
+      }
+    }).then((dispose) => {
+      if (cancelled) dispose();
+      else unlisten = dispose;
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [bridge, attachDroppedPaths]);
 
   const { targets, useBroadcast, selected, destinations } = useMemo(
     () => routingTargets(providers, dock, broadcast, broadcastTargets),
@@ -112,55 +150,136 @@ export function Composer() {
   );
 
   const allSelected = broadcastTargets.length === 0 || broadcastTargets.length >= targets.length;
+  const hasSendableAttachments = contextPaths.length > 0
+    || attachments.length > 0
+    || mediaAttachments.length > 0
+    || fileAttachments.length > 0
+    || Boolean(selection);
   const canSend = Boolean(
-    composer.trim() && (
-      composer.trim().startsWith("/")
-      || (bridge && destinations.length > 0 && !choosing && !submitting && !destinationBusy)
-    ),
+    composer.trim().startsWith("/")
+    || ((composer.trim() || hasSendableAttachments) && bridge && destinations.length > 0 && !choosing && !submitting && !destinationBusy),
   );
-  const budgetColor = budget.ratio > 0.95 ? "red" : budget.ratio > 0.7 ? "yellow" : "iris";
-  const budgetPercent = Math.min(100, Math.round(budget.ratio * 100));
+
+  function triggerWorkspaceMention() {
+    if (broadcastCollapsed) toggleBroadcastCollapsed();
+    const current = store.getState().composer;
+    const prefix = current && !/\s$/.test(current) ? `${current} @` : `${current}@`;
+    store.setState({ composer: prefix });
+    setCursor(prefix.length);
+    requestAnimationFrame(() => {
+      if (!inputRef.current) return;
+      inputRef.current.focus();
+      inputRef.current.setSelectionRange(prefix.length, prefix.length);
+    });
+  }
+
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = event.clipboardData?.items;
+    const files: File[] = [];
+    if (items) {
+      for (const item of Array.from(items)) {
+        if (item.kind === "file") {
+          const file = item.getAsFile();
+          if (file) files.push(file);
+        }
+      }
+    }
+    if (!files.length && event.clipboardData?.files?.length) {
+      files.push(...Array.from(event.clipboardData.files));
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      void attachBrowserFiles(files, { fromClipboard: true });
+    }
+  }
+
+  function handleDragEnter(event: DragEvent<HTMLElement>) {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragActive(true);
+  }
+
+  function handleDragOver(event: DragEvent<HTMLElement>) {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    if (!dragActive) setDragActive(true);
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLElement>) {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragActive(false);
+  }
+
+  function handleDrop(event: DragEvent<HTMLElement>) {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setDragActive(false);
+    const files = Array.from(event.dataTransfer.files ?? []);
+    if (files.length > 0) void attachBrowserFiles(files);
+  }
 
   const contextMenu = (
-    <Menu position="top-start" width={275}>
+    <Menu position="top-start" width={300}>
       <Menu.Target>
         <Button size="compact-xs" variant="subtle" color="gray" leftSection={<Paperclip size={12} />}>
-          Context
+          Файлы и контекст
         </Button>
       </Menu.Target>
       <Menu.Dropdown>
-        <Menu.Label>Attach to next prompt</Menu.Label>
+        <Menu.Label>Файлы и вложения</Menu.Label>
         <Menu.Item
-          leftSection={<GitDiff size={13} color="var(--accent)" />}
-          rightSection={<Code bg="dark.8" c="iris.2" fz="10px">@git-diff</Code>}
+          leftSection={<Paperclip size={13} />}
+          rightSection={<Code fz="10px">/attach</Code>}
+          onClick={() => void attachNativeFiles()}
+        >
+          Прикрепить файлы и фото…
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<At size={13} />}
+          rightSection={<Code fz="10px">@</Code>}
+          disabled={!workspace}
+          onClick={triggerWorkspaceMention}
+        >
+          Выбрать файл из проекта…
+        </Menu.Item>
+        <Menu.Divider />
+        <Menu.Label>Контекст IDE</Menu.Label>
+        <Menu.Item
+          leftSection={<GitDiff size={13} color="var(--uya-accent-text)" />}
+          rightSection={<Code fz="10px">@git-diff</Code>}
           disabled={!workspace}
           onClick={() => void attachGitDiff(false)}
         >
-          Unstaged Git diff
+          Текущие правки Git
         </Menu.Item>
         <Menu.Item
-          leftSection={<GitDiff size={13} color="var(--positive)" />}
-          rightSection={<Code bg="dark.8" c="iris.2" fz="10px">@git-staged</Code>}
+          leftSection={<GitDiff size={13} color="var(--uya-positive)" />}
+          rightSection={<Code fz="10px">@git-staged</Code>}
           disabled={!workspace}
           onClick={() => void attachGitDiff(true)}
         >
-          Staged Git diff
+          Staged-правки Git
         </Menu.Item>
         <Menu.Item
-          leftSection={<TerminalWindow size={13} color="var(--positive)" />}
-          rightSection={<Code bg="dark.8" c="iris.2" fz="10px">@terminal</Code>}
+          leftSection={<TerminalWindow size={13} color="var(--uya-positive)" />}
+          rightSection={<Code fz="10px">@terminal</Code>}
           onClick={attachTerminal}
         >
-          Latest terminal output
+          Вывод терминала
         </Menu.Item>
         {workspace && (
           <>
             <Menu.Divider />
             <Menu.Item
-              leftSection={<TreeStructure size={13} color={includeWorkspaceMap ? "var(--positive)" : "var(--muted)"} />}
+              leftSection={<TreeStructure size={13} color={includeWorkspaceMap ? "var(--uya-positive)" : "var(--uya-text-muted)"} />}
               onClick={toggleWorkspaceMap}
             >
-              {includeWorkspaceMap ? "Disable" : "Enable"} workspace file map
+              {includeWorkspaceMap ? "Отключить" : "Включить"} карту файлов проекта
             </Menu.Item>
           </>
         )}
@@ -171,7 +290,7 @@ export function Composer() {
               leftSection={<Scroll size={13} />}
               onClick={toggleProjectRules}
             >
-              {includeProjectRules ? "Disable" : "Enable"} {projectRules[0].path}
+              {includeProjectRules ? "Отключить" : "Включить"} {projectRules[0].path}
             </Menu.Item>
           </>
         )}
@@ -188,84 +307,59 @@ export function Composer() {
           variant={includeProjectRules ? "light" : "default"}
           color={includeProjectRules ? "teal" : "gray"}
           leftSection={<Scroll size={11} weight="duotone" />}
-          title={`Project instructions: ${projectRules.map((rule) => rule.path).join(", ")}`}
+          title={`Правила проекта: ${projectRules.map((rule) => rule.path).join(", ")}`}
           onClick={toggleProjectRules}
         >
           {projectRules[0].path}{projectRules.length > 1 ? ` +${projectRules.length - 1}` : ""}
         </Button>
       )}
-      <Pill.Group gap={5}>
-        {contextPaths.map((path) => (
-          <Pill
-            key={path}
-            size="xs"
-            withRemoveButton
-            className="context-pill"
-            title={path}
-            removeButtonProps={{ "aria-label": `Remove ${path} from prompt context` }}
-            onRemove={() => toggleContext(path)}
-          >
-            <span className="pill-inner"><Files size={11} weight="duotone" />{workspaceLabel(path)}</span>
-          </Pill>
-        ))}
-        {attachments.map((item) => (
-          <Pill
-            key={item.path}
-            size="xs"
-            withRemoveButton
-            className="context-pill"
-            title={item.path}
-            removeButtonProps={{ "aria-label": `Remove ${item.path} from prompt context` }}
-            onRemove={() => removeAttachment(item.path)}
-          >
-            <span className="pill-inner">
-              {item.path.startsWith("@terminal") ? <TerminalWindow size={11} weight="duotone" /> : <GitDiff size={11} weight="duotone" />}
-              {item.path}
-            </span>
-          </Pill>
-        ))}
-        {selection && (
-          <Pill
-            size="xs"
-            withRemoveButton
-            className="context-pill"
-            removeButtonProps={{ "aria-label": "Remove code selection from prompt" }}
-            onRemove={() => store.setState({ selection: null })}
-          >
-            <span className="pill-inner"><Files size={11} weight="duotone" />Selected code</span>
-          </Pill>
-        )}
-        {template && (
-          <Pill
-            size="xs"
-            withRemoveButton
-            className="context-pill"
-            removeButtonProps={{ "aria-label": "Remove prompt template revision" }}
-            onRemove={() => store.setState({ template: null })}
-          >
-            <span className="pill-inner"><BookOpen size={11} weight="duotone" />Prompt template</span>
-          </Pill>
-        )}
-      </Pill.Group>
-      {budget.bytes > 0 && (
-        <Group gap={6} wrap="nowrap" title={`Context budget: ${formatKiB(budget.bytes)} / 256 KiB (~${budget.approxTokens.toLocaleString()} tokens)`}>
-          <Progress value={budgetPercent} size={4} w={44} color={budgetColor} radius="xl" />
-          <Text size="10px" ff="monospace" c={budgetColor === "iris" ? "dimmed" : budgetColor}>
-            {formatKiB(budget.bytes)} · ~{budget.approxTokens >= 1000 ? `${(budget.approxTokens / 1000).toFixed(1)}k` : budget.approxTokens}t
-          </Text>
-        </Group>
-      )}
+      <AttachmentStrip
+        contextPaths={contextPaths}
+        attachments={attachments}
+        mediaAttachments={mediaAttachments}
+        fileAttachments={fileAttachments}
+        selection={selection}
+        template={template}
+        budget={budget}
+        onRemoveContext={toggleContext}
+        onRemoveAttachment={removeAttachment}
+        onRemoveMedia={removeMediaAttachment}
+        onRemoveFile={removeFileAttachment}
+        onClearSelection={() => store.setState({ selection: null })}
+        onClearTemplate={() => store.setState({ template: null })}
+        onOpenFile={(path) => openFileInApp(path)}
+      />
     </>
   );
 
   return (
-    <div className={`composer-area ${broadcastCollapsed ? "collapsed" : ""}`}>
+    <div
+      className={`composer-area ${broadcastCollapsed ? "collapsed" : ""}`}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        hidden
+        aria-hidden="true"
+        tabIndex={-1}
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = "";
+          if (files.length > 0) void attachBrowserFiles(files);
+        }}
+      />
+
       {connectionError && (
         <Alert color="red" variant="light" className="workbench-alert" py={6} px={10} mb={6} radius="sm">
           <Group justify="space-between" wrap="nowrap" gap="xs">
-            <Text size="xs" c="red.2">{connectionError}</Text>
-            <Button size="compact-xs" variant="subtle" color="iris" onClick={retryConnection}>
-              Retry connection
+            <Text size="xs" c="var(--uya-danger)">{connectionError}</Text>
+            <Button size="compact-xs" variant="subtle" color="brand" onClick={retryConnection}>
+              Повторить
             </Button>
           </Group>
         </Alert>
@@ -280,10 +374,10 @@ export function Composer() {
           mb={6}
           radius="sm"
           withCloseButton
-          closeButtonLabel="Dismiss error"
+          closeButtonLabel="Закрыть ошибку"
           onClose={() => core.reportError("")}
         >
-          <Text size="xs" c="red.2">{error}</Text>
+          <Text size="xs" c="var(--uya-danger)">{error}</Text>
         </Alert>
       )}
 
@@ -307,7 +401,7 @@ export function Composer() {
         <Paper p="5px 8px" mb={6} withBorder radius="sm" className="broadcast-summary-bar">
           <Group justify="space-between" gap="xs" wrap="wrap">
             <Group gap={6} wrap="wrap" style={{ minWidth: 0, flex: 1 }}>
-              <Badge size="xs" variant="light" color="iris">Broadcast ({completedBroadcast.length})</Badge>
+              <Badge size="xs" variant="light" color="brand">Рассылка ({completedBroadcast.length})</Badge>
               {completedBroadcast.map((detail) => {
                 const ms = detail.run.finishedAt ? detail.run.finishedAt - detail.run.startedAt : 0;
                 return (
@@ -329,18 +423,18 @@ export function Composer() {
             <Button
               size="compact-xs"
               variant="light"
-              color="iris"
+              color="brand"
               leftSection={<Scales size={12} weight="duotone" />}
               onClick={() => judgeDialog.current?.()}
             >
-              Cross-review / Synthesize
+              Сравнить / Синтез
             </Button>
           </Group>
         </Paper>
       )}
 
       {broadcastCollapsed ? (
-        <Paper px={8} py={4} withBorder radius="sm" bg="dark.7">
+        <Paper px={8} py={4} withBorder radius="sm" bg="var(--uya-bg-elevated)">
           <Group justify="space-between" gap="xs" wrap="wrap">
             <Group gap={6} wrap="wrap" style={{ minWidth: 0, flex: 1 }}>
               {contextMenu}
@@ -349,12 +443,12 @@ export function Composer() {
             <Button
               size="compact-xs"
               variant="subtle"
-              color="iris"
+              color="brand"
               leftSection={<Broadcast size={13} weight="duotone" />}
               rightSection={<Group gap={5}><Kbd>{formatShortcut("toggle-broadcast")}</Kbd><CaretUp size={10} weight="bold" /></Group>}
               onClick={toggleBroadcastCollapsed}
             >
-              Broadcast ({targets.length})
+              Рассылка ({targets.length})
             </Button>
           </Group>
         </Paper>
@@ -364,27 +458,35 @@ export function Composer() {
             commands={slashInput.slashMatches}
             selectedIndex={slashInput.activeSlashIndex}
             onSelect={slashInput.applySlashCommand}
+            listboxId={CLASSIC_SLASH_LISTBOX_ID}
           />
           {!slashInput.slashMatches.length && (
             <MentionMenu
               items={mentionInput.mentionItems}
               selectedIndex={mentionInput.activeMentionIndex}
               onSelect={mentionInput.applyMention}
+              listboxId={CLASSIC_MENTION_LISTBOX_ID}
             />
           )}
-          <Paper withBorder radius="md" p="7px 8px" bg="dark.7" className="composer">
+          <Paper withBorder radius="md" p="7px 8px" bg="var(--uya-bg-elevated)" className={`composer${dragActive ? " is-drag-over" : ""}`} style={{ position: "relative" }}>
+            {dragActive && (
+              <div className="composer-drop-overlay" aria-hidden="true">
+                <UploadSimple size={18} weight="bold" />
+                <span>Отпустите файлы или изображения, чтобы прикрепить</span>
+              </div>
+            )}
             <form onSubmit={(event) => { event.preventDefault(); void sendPrompt(); }}>
-              <Group gap={5} wrap="wrap" pb={6} mb={4} style={{ borderBottom: "1px solid var(--line)" }}>
+              <Group gap={5} wrap="wrap" pb={6} mb={4} style={{ borderBottom: "1px solid var(--uya-border-subtle)" }}>
                 <Button
                   size="compact-xs"
                   radius="xl"
                   variant={useBroadcast && allSelected ? "light" : "default"}
-                  color={useBroadcast && allSelected ? "iris" : "gray"}
+                  color={useBroadcast && allSelected ? "brand" : "gray"}
                   disabled={targets.length < 2}
                   leftSection={<Broadcast size={13} weight="duotone" />}
                   onClick={selectAllBroadcastTargets}
                 >
-                  All ({targets.length})
+                  Все ({targets.length})
                 </Button>
                 {targets.length > 1 && targets.map((pane) => {
                   const isSelected = useBroadcast && !allSelected && broadcastTargets.includes(pane.id);
@@ -395,7 +497,7 @@ export function Composer() {
                       size="compact-xs"
                       radius="xl"
                       variant={isSelected ? "light" : "default"}
-                      color={isSelected ? "iris" : "gray"}
+                      color={isSelected ? "brand" : "gray"}
                       leftSection={<ProviderIcon providerId={pane.provider.id} size={12} framed={false} />}
                       onClick={() => toggleBroadcastTarget(pane.id)}
                     >
@@ -407,11 +509,11 @@ export function Composer() {
                   size="compact-xs"
                   radius="xl"
                   variant={!useBroadcast ? "light" : "default"}
-                  color={!useBroadcast ? "iris" : "gray"}
+                  color={!useBroadcast ? "brand" : "gray"}
                   leftSection={<GitFork size={12} weight="duotone" />}
                   onClick={() => store.setState({ broadcast: false })}
                 >
-                  Routed
+                  По правилам
                 </Button>
                 {useBroadcast && targets.length >= 2 && (
                   <Button
@@ -423,19 +525,19 @@ export function Composer() {
                     leftSection={<GitBranch size={12} weight="duotone" />}
                     title={
                       workspace && gitBranch
-                        ? "Worktree Arena: run each model in its own isolated git worktree, verify diffs, and apply the winner"
-                        : "Open a Git repository to enable Worktree Arena"
+                        ? "Worktree Арена: запустить модели в изолированных git worktree, сравнить diff и применить победителя"
+                        : "Откройте Git-репозиторий для включения Worktree Арены"
                     }
                     onClick={toggleArena}
                   >
-                    Worktree Arena
+                    Арена worktree
                   </Button>
                 )}
                 <span className="toolbar-spacer" />
                 <ActionIcon
                   size="xs"
-                  aria-label="Collapse broadcast bar"
-                  title="Collapse broadcast bar"
+                  aria-label="Свернуть панель рассылки"
+                  title="Свернуть панель рассылки"
                   onClick={toggleBroadcastCollapsed}
                 >
                   <CaretDown size={13} weight="bold" />
@@ -452,8 +554,9 @@ export function Composer() {
                   ref={inputRef}
                   id="prompt-input"
                   rows={2}
-                  aria-label="Multi-model prompt"
+                  aria-label="Мультимодельный запрос"
                   value={composer}
+                  onPaste={handlePaste}
                   onChange={(event) => {
                     setCursor(event.target.selectionStart ?? event.target.value.length);
                     slashInput.handleChange(event.target.value);
@@ -462,10 +565,10 @@ export function Composer() {
                   onKeyUp={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
                   placeholder={
                     useBroadcast && arenaEnabled && workspace && gitBranch && destinations.length >= 2
-                      ? `Launch Worktree Arena across ${destinations.length} isolated branches… (@ context, ↵ send)`
+                      ? `Запустить Арену в ${destinations.length} изолированных ветках… (@ файлы, ⌘V скриншот)`
                       : useBroadcast
-                        ? `Broadcast to ${destinations.length} splits… (@ context, / commands, ↵ send)`
-                        : `Send routed prompt to ${selected?.provider.name ?? "selected split"}… (@ context, ↵ send)`
+                        ? `Отправить в ${destinations.length} сплитов… (@ файлы, / команды, ⌘V скриншот)`
+                        : `Отправить в ${selected?.provider.name ?? "выбранный сплит"}… (@ файлы, ⌘V скриншот)`
                   }
                   onKeyDown={(event) => {
                     if (mentionInput.handleMentionKeyDown(event)) return;
@@ -478,8 +581,8 @@ export function Composer() {
                 <Group gap={6} mb={6}>
                   <TextInput
                     size="xs"
-                    placeholder="Tags (e.g. review, tests)"
-                    aria-label="Routing tags"
+                    placeholder="Теги (напр. review, tests)"
+                    aria-label="Теги маршрутизации"
                     value={tags}
                     onChange={(event) => store.setState({ tags: event.currentTarget.value })}
                     w={220}
@@ -488,8 +591,8 @@ export function Composer() {
               )}
 
               {!useBroadcast && routing === "fallback" && (
-                <Paper p="6px 8px" mb={6} withBorder bg="dark.8">
-                  <Text size="10px" c="dimmed" mb={4}>Fallback providers in selection order</Text>
+                <Paper p="6px 8px" mb={6} withBorder bg="var(--uya-bg-sidebar)">
+                  <Text size="10px" c="dimmed" mb={4}>Резервные провайдеры по порядку</Text>
                   <Group gap="sm" wrap="wrap">
                     {structured.filter((provider) => provider.id !== selected?.provider.id).map((provider) => (
                       <Checkbox
@@ -504,7 +607,7 @@ export function Composer() {
                         }))}
                       />
                     ))}
-                    {structured.length < 2 && <Text size="xs" c="dimmed">Connect a second structured provider.</Text>}
+                    {structured.length < 2 && <Text size="xs" c="dimmed">Подключите второй структурированный провайдер.</Text>}
                   </Group>
                 </Paper>
               )}
@@ -512,15 +615,15 @@ export function Composer() {
               <Group gap={7} pt={4} wrap="nowrap">
                 {!useBroadcast && (
                   <Select
-                    aria-label="Routing mode"
+                    aria-label="Режим маршрутизации"
                     size="xs"
-                    w={136}
+                    w={146}
                     leftSection={<GitFork size={13} weight="duotone" />}
                     value={routing}
                     data={[
-                      { value: "manual", label: "Manual" },
-                      { value: "rule", label: "Rule-based" },
-                      { value: "fallback", label: "Fallback" },
+                      { value: "manual", label: "Вручную" },
+                      { value: "rule", label: "По правилам" },
+                      { value: "fallback", label: "Резервный" },
                     ]}
                     onChange={(value) => { if (value) store.setState({ routing: value as RoutingMode }); }}
                   />
@@ -528,27 +631,27 @@ export function Composer() {
                 <span className="toolbar-spacer" />
                 <Text size="11px" c="dimmed" truncate="end" className="composer-target">
                   {destinationBusy
-                    ? "Waiting for current turn"
+                    ? "Ожидание текущего хода"
                     : useBroadcast && arenaEnabled && workspace && gitBranch && destinations.length >= 2
-                      ? `${destinations.length} isolated git worktrees`
+                      ? `${destinations.length} изолированных git worktree`
                       : useBroadcast
-                        ? `${destinations.length} structured ${destinations.length === 1 ? "split" : "splits"}`
-                        : selected?.provider.name ?? "No structured provider"}
+                        ? `${destinations.length} активных сплитов`
+                        : selected?.provider.name ?? "Нет структурированного провайдера"}
                 </Text>
                 <Button
                   type="submit"
                   size="compact-xs"
-                  color={useBroadcast && arenaEnabled && workspace && gitBranch && destinations.length >= 2 ? "teal" : "iris"}
+                  color={useBroadcast && arenaEnabled && workspace && gitBranch && destinations.length >= 2 ? "teal" : "brand"}
                   variant="filled"
                   className="send-primary-btn"
                   leftSection={<ArrowUp size={13} weight="bold" />}
                   disabled={!canSend}
                 >
                   {useBroadcast && arenaEnabled && workspace && gitBranch && destinations.length >= 2
-                    ? `Arena (${destinations.length})`
+                    ? `Арена (${destinations.length})`
                     : useBroadcast
-                      ? `Broadcast (${destinations.length})`
-                      : "Send"}
+                      ? `Рассылка (${destinations.length})`
+                      : "Отправить"}
                 </Button>
               </Group>
             </form>

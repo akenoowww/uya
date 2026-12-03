@@ -1,9 +1,27 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { RpcCall, RunEvent } from "@ide/protocol";
 
 type CoreConnection = { port: number; token: string };
 type PtyEvent = { type: "data"; data: string } | { type: "exit"; code: number | null };
+
+export interface NativePickedFile {
+  name: string;
+  path: string;
+  workspaceRelativePath?: string;
+  mimeType: string;
+  kind: "text" | "image" | "document" | "file" | "error";
+  bytes: number;
+  text?: string;
+  base64?: string;
+  error?: string;
+}
+
+export interface FileDropEventPayload {
+  kind: "enter" | "over" | "leave" | "drop";
+  paths?: string[];
+}
 
 export interface Bridge {
   rpc: RpcCall;
@@ -13,6 +31,9 @@ export interface Bridge {
   prepareRecentFolder: (path: string) => Promise<string>;
   activateFolder: (path: string) => Promise<void>;
   watchFolder: (notify: (path: string) => void) => Promise<() => void>;
+  pickAttachments: (workspacePath?: string | null) => Promise<NativePickedFile[]>;
+  readDroppedAttachments: (paths: string[], workspacePath?: string | null) => Promise<NativePickedFile[]>;
+  watchFileDrop: (handler: (event: FileDropEventPayload) => void) => Promise<() => void>;
   openExternalUrl: (url: string) => Promise<void>;
   openTerminal: (options: {
     cwd?: string;
@@ -67,6 +88,23 @@ export async function connect(): Promise<Bridge> {
     prepareRecentFolder: (path) => invoke<string>("prepare_recent_workspace", { path }),
     activateFolder: (path) => invoke("activate_workspace", { path }),
     watchFolder: (notify) => listen<string>("workspace-changed", ({ payload }) => notify(payload)),
+    pickAttachments: (workspacePath) => invoke<NativePickedFile[]>("select_attachments", { workspacePath: workspacePath ?? null }),
+    readDroppedAttachments: (paths, workspacePath) => invoke<NativePickedFile[]>("read_dropped_attachments", {
+      paths,
+      workspacePath: workspacePath ?? null,
+    }),
+    watchFileDrop: (handler) => getCurrentWindow().onDragDropEvent((event) => {
+      const payload = event.payload;
+      if (payload.type === "enter") {
+        handler({ kind: "enter", paths: payload.paths });
+      } else if (payload.type === "over") {
+        handler({ kind: "over" });
+      } else if (payload.type === "drop") {
+        handler({ kind: "drop", paths: payload.paths });
+      } else {
+        handler({ kind: "leave" });
+      }
+    }),
     openExternalUrl: (url) => invoke("open_external_url", { url }),
     openTerminal(options, onEvent) {
       const channel = new Channel<PtyEvent>();

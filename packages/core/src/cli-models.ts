@@ -1,4 +1,4 @@
-import type { EffortLevel } from "@ide/protocol";
+import type { EffortLevel, Provider } from "@ide/protocol";
 import { execFile, spawn } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -22,7 +22,7 @@ import { effortLevels, normalizeEffortLevel } from "./provider-adapter";
 
 export { normalizeEffortLevel } from "./provider-adapter";
 
-export interface CliModelDiscovery {
+export interface CliModelDiscovery extends Pick<Provider, "nativeCapabilities" | "nativeTools"> {
   models: string[];
   defaultModel?: string;
   supportedEfforts?: EffortLevel[];
@@ -46,6 +46,7 @@ export type CliModelDiscoverer = (
 const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
 const MAX_PROBE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_PROBE_TIMEOUT_MS = 8_000;
+const NATIVE_CAPABILITY_PROBE_TIMEOUT_MS = 1_500;
 const MAX_MODEL_PAGES = 5;
 
 export function fallbackCliEfforts(id: string): EffortLevel[] | undefined {
@@ -385,6 +386,11 @@ function readCodexLocalCache(codexHome: string): CodexModel[] {
   return entries.map(parseCodexModel).filter((model) => model !== undefined);
 }
 
+export function parseCodexFeaturesOutput(output: string): boolean | undefined {
+  const match = /^[ \t]*image_generation[ \t]+\S+[ \t]+(true|false)[ \t\r]*$/mu.exec(output);
+  return match ? match[1] === "true" : undefined;
+}
+
 async function discoverCodexModels(
   command: string,
   home: string,
@@ -400,7 +406,7 @@ async function discoverCodexModels(
   let listRequestId = 2;
   let pages = 0;
 
-  await withTempDir((cwd) => runCliProbe({
+  const modelProbe = withTempDir((cwd) => runCliProbe({
     command,
     args: CODEX_DISCOVERY_ARGS,
     cwd,
@@ -458,6 +464,13 @@ async function discoverCodexModels(
       }
     },
   }));
+  const [imageGeneration] = await Promise.all([
+    withTempDir((cwd) => captureProbeStdout(
+      command, ["features", "list"], cwd, baseEnv, Math.min(timeoutMs, NATIVE_CAPABILITY_PROBE_TIMEOUT_MS),
+      { CODEX_HOME: codexHome, NO_COLOR: "1" },
+    )).then(parseCodexFeaturesOutput).catch(() => undefined),
+    modelProbe,
+  ]);
 
   const catalog = discovered.length ? discovered : readCodexLocalCache(codexHome);
   const defaultModel = configuredModel ?? catalog.find((model) => model.isDefault && normalizeDefaultModel(model.slug))?.slug;
@@ -471,6 +484,7 @@ async function discoverCodexModels(
     supportedEfforts: supportedEfforts.length ? supportedEfforts : fallbackCliEfforts("codex"),
     defaultEffort: configuredEffort ?? catalog.find((model) => model.slug === defaultModel)?.defaultEffort,
     modelEfforts: supportedEfforts.length ? modelEfforts : undefined,
+    ...(imageGeneration ? { nativeCapabilities: ["image"], nativeTools: ["image_generation"] } : {}),
   };
 }
 
@@ -673,6 +687,9 @@ async function discoverAntigravityModels(
 ): Promise<CliModelDiscovery> {
   return withTempDir(async (cwd) => {
     const startedAt = Date.now();
+    const versionProbe = captureProbeStdout(
+      command, ["--version"], cwd, baseEnv, Math.min(timeoutMs, NATIVE_CAPABILITY_PROBE_TIMEOUT_MS),
+    ).catch(() => "");
     const acp = await discoverAcpModels(
       command,
       ["acp", "--sandbox", "--disable-telemetry"],
@@ -682,12 +699,18 @@ async function discoverAntigravityModels(
       timeoutMs,
       extractAntigravityAcpModels,
     );
-    if (acp.models.length > 0) return acp;
-
-    const remaining = timeoutMs - (Date.now() - startedAt);
-    if (remaining <= 100) return { models: [] };
-    const raw = await captureProbeStdout(command, ["models"], cwd, baseEnv, remaining);
-    return parseAntigravityModelsOutput(raw);
+    let discovery = acp;
+    if (!acp.models.length) {
+      const remaining = timeoutMs - (Date.now() - startedAt);
+      discovery = remaining > 100
+        ? parseAntigravityModelsOutput(await captureProbeStdout(command, ["models"], cwd, baseEnv, remaining))
+        : { models: [] };
+    }
+    const version = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+]\S+)?$/u.exec(await versionProbe);
+    // The named image-generator subagent was introduced in Antigravity CLI 1.2.16.
+    const [, major, minor, patch] = version?.map(Number) ?? [];
+    const imageGenerator = major > 1 || (major === 1 && (minor > 2 || (minor === 2 && patch >= 16)));
+    return imageGenerator ? { ...discovery, nativeCapabilities: ["image"], nativeTools: ["image-generator"] } : discovery;
   });
 }
 

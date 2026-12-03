@@ -4,7 +4,8 @@ import { join } from "node:path";
 import type {
   ApprovalDecision, ApprovalRequest, ArenaBenchmarkEntry, ArenaSummary, ArtifactItem, CapabilityDomain,
   CapabilityPack, CheckpointSummary, ConversationSummary, DomainPreferenceOverride, ExecutionMode,
-  MissionPlan, Provider, ProviderUsageStats, RoutingRule, RunDetail, RunEvent, RunInput, RunSummary,
+  MediaAttachment, MissionPlan, Provider, ProviderUsageStats, RoutingRule, RunAttachmentSummary, RunDetail,
+  RunEvent, RunInput, RunSummary,
   SynapseCallInfo, ToolMeta, UiCommand, UsageStats,
 } from "@ide/protocol";
 import { migrateHistory } from "./history-migrations";
@@ -37,7 +38,12 @@ type StoredConversation = StoredValue & {
   conversation_id: string;
   workspace: string;
   first_prompt: string;
+  first_attachment: string | null;
+  custom_title: string | null;
   turn_count: number;
+};
+type StoredRunInput = Omit<RunInput, "mediaAttachments"> & {
+  mediaAttachments?: Omit<MediaAttachment, "base64">[];
 };
 export type StoredCheckpoint = { summary: CheckpointSummary; metadata: string };
 type CheckpointSummaryRow = {
@@ -178,7 +184,11 @@ function runSearch(query: string | undefined) {
   };
 }
 
-function conversationTitle(prompt: string): string {
+function conversationTitle(prompt: string, attachment?: RunAttachmentSummary): string {
+  if (!prompt.trim() && attachment) {
+    const { kind, name } = attachment;
+    prompt = kind === "image" || kind === "document" ? `[${kind}] ${name}` : name;
+  }
   const title = prompt.trim().replace(/\s+/gu, " ");
   if (title.length <= CONVERSATION_TITLE_LIMIT) return title;
   const clipped = title.slice(0, CONVERSATION_TITLE_LIMIT - 1).replace(/[\uD800-\uDBFF]$/u, "").trimEnd();
@@ -300,11 +310,13 @@ export class History {
         )` : ""}
         WINDOW chronological AS (PARTITION BY c.workspace, c.conversation_id ORDER BY r.started_at, r.rowid)
       )
-      SELECT t.conversation_id, t.workspace, t.turn_count, latest.value,
-        COALESCE(json_extract(first.value, '$.prompt'), '') AS first_prompt
+      SELECT t.conversation_id, t.workspace, t.turn_count, latest.value, titles.title AS custom_title,
+        COALESCE(json_extract(first.value, '$.prompt'), '') AS first_prompt,
+        json_extract(first.value, '$.attachments[0]') AS first_attachment
       FROM turns AS t
       JOIN runs AS first ON first.rowid = t.first_run_rowid
       JOIN runs AS latest ON latest.rowid = t.run_rowid
+      LEFT JOIN conversation_titles AS titles ON titles.workspace = t.workspace AND titles.conversation_id = t.conversation_id
       WHERE t.turn = t.turn_count
       ORDER BY t.started_at DESC, t.run_rowid DESC LIMIT ?
     `).all(...(scoped ? [workspace ?? ""] : []), ...(search?.bindings ?? []), limit);
@@ -314,7 +326,9 @@ export class History {
       return {
         id: row.conversation_id,
         workspacePath: row.workspace || null,
-        title: conversationTitle(row.first_prompt),
+        title: row.custom_title ?? conversationTitle(
+          row.first_prompt, row.first_attachment === null ? undefined : JSON.parse(row.first_attachment),
+        ),
         providerId: run.providerId,
         providerName: run.providerName,
         model: run.model,
@@ -324,6 +338,19 @@ export class History {
         lastStatus: run.status,
       };
     });
+  }
+
+  renameConversation(id: string, workspace: string | undefined, title: string): { id: string; title: string } {
+    const trimmed = title.trim();
+    const { changes } = this.db.run(`
+      INSERT INTO conversation_titles (workspace, conversation_id, title, updated_at)
+      SELECT workspace, conversation_id, ?, ? FROM conversation_runs
+      WHERE workspace = ? AND conversation_id = ? LIMIT 1
+      ON CONFLICT (workspace, conversation_id) DO UPDATE SET
+        title = excluded.title, updated_at = excluded.updated_at
+    `, [trimmed, Date.now(), workspace ?? "", id]);
+    if (!changes) throw new RpcError(-32004, "Conversation not found.");
+    return { id, title: trimmed };
   }
 
   hasActiveConversation(id: string, workspace: string | undefined): boolean {
@@ -361,7 +388,7 @@ export class History {
       const conversationId = crypto.randomUUID().replaceAll("-", "");
       const runs = rows.slice(0, end).map(({ id, input, value }) => {
         const source = JSON.parse(value) as RunSummary;
-        const sourceInput = JSON.parse(input) as RunInput;
+        const sourceInput = JSON.parse(input) as StoredRunInput;
         const run: RunSummary = { ...source, id: crypto.randomUUID(), conversationId };
         this.insertRun(run, { ...sourceInput, conversationId }, workspace);
         const events = this.events(id).map((event): RunEvent => event.type === "status"
@@ -721,10 +748,16 @@ export class History {
     this.db.close();
   }
 
-  private insertRun(run: RunSummary, input: RunInput, workspace: string | undefined) {
+  private insertRun(run: RunSummary, input: StoredRunInput, workspace: string | undefined) {
+    const { mediaAttachments, fileAttachments, ...fields } = input;
+    const storedInput: StoredRunInput = {
+      ...fields,
+      mediaAttachments: mediaAttachments?.map(({ name, mimeType, bytes, kind }) => ({ name, mimeType, bytes, kind })),
+      fileAttachments: fileAttachments?.map(({ name, path, bytes, mimeType }) => ({ name, path, bytes, mimeType })),
+    };
     this.db.run(
       "INSERT INTO runs (id, started_at, status, input, value) VALUES (?, ?, ?, ?, ?)",
-      [run.id, run.startedAt, run.status, JSON.stringify(input), JSON.stringify(run)],
+      [run.id, run.startedAt, run.status, JSON.stringify(storedInput), JSON.stringify(run)],
     );
     if (run.conversationId) {
       this.db.run("INSERT INTO conversation_runs (run_id, workspace, conversation_id) VALUES (?, ?, ?)",

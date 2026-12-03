@@ -5,7 +5,7 @@ import type { editor } from "monaco-editor";
 import type { EditorSelection, RpcCall } from "@ide/protocol";
 import type { Draft, EditorDrafts } from "./editorDrafts";
 import "./editor.css";
-import { themeTokens } from "./theme";
+import { monacoThemeName, resolveColorScheme, themeTokens } from "./theme";
 
 interface EditorProps {
   root: string | null;
@@ -112,7 +112,7 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
       model = textModel;
       const codeEditor = monaco.editor.create(container, {
         model: textModel,
-        theme: "workbench-dark",
+        theme: monacoThemeName(resolveColorScheme()),
         ariaLabel: `Edit ${path}`,
         readOnly: isReadOnly.current,
         automaticLayout: true,
@@ -208,7 +208,7 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
           <ActionIcon size="sm" onClick={() => dirty ? setReloading(true) : reload()} disabled={readOnly || saving} aria-label="Reload file from disk" title="Reload file from disk">
             <ArrowClockwise size={13} />
           </ActionIcon>
-          <ActionIcon size="sm" color={dirty ? "iris" : "gray"} variant={dirty ? "light" : "subtle"} onClick={() => save.current?.()} disabled={readOnly || !loaded || !dirty || saving} aria-label="Save file" title="Save file (⌘S / Ctrl+S)">
+          <ActionIcon size="sm" color={dirty ? "brand" : "gray"} variant={dirty ? "light" : "subtle"} onClick={() => save.current?.()} disabled={readOnly || !loaded || !dirty || saving} aria-label="Save file" title="Save file (⌘S / Ctrl+S)">
             <FloppyDisk size={14} weight="duotone" />
           </ActionIcon>
         </div>
@@ -216,7 +216,7 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
       {diskChanged && !reloading && (
         <div className="editor-notice" role="status">
           <span>This file changed on disk while you have unsaved edits.</span>
-          <Button size="compact-xs" variant="subtle" color="iris" onClick={reload} disabled={readOnly || saving}>Reload from disk</Button>
+          <Button size="compact-xs" variant="subtle" color="brand" onClick={reload} disabled={readOnly || saving}>Reload from disk</Button>
           <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setDiskChanged(false)}>Keep local</Button>
         </div>
       )}

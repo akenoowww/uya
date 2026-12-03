@@ -22,6 +22,11 @@ function provider(id: string, fields: Partial<Provider> = {}): Provider {
   return { id, name: id, kind: "cli", structured: true, available: true, terminal: true, ...fields };
 }
 
+const codexImage = provider("codex", {
+  models: ["gpt-6.2-astra", "gpt-6.2-sol"], defaultModel: "gpt-6.2-sol", nativeCapabilities: ["image"],
+});
+const antigravityImage = provider("antigravity", { defaultModel: "gemini-4-neon", nativeCapabilities: ["image"] });
+
 function addRun(history: History, providerId: string, fields: Partial<RunSummary> = {}, workspace = project): void {
   const run: RunSummary = {
     id: crypto.randomUUID(), providerId, prompt: "Synthetic request", status: "succeeded", startedAt: Date.now(), ...fields,
@@ -249,6 +254,54 @@ describe("CapabilityMatrixEngine with SQLite history", () => {
     const cache = history.listArenaRatings();
     new CapabilityMatrixEngine(history, fetcher);
     expect(history.listArenaRatings()).toEqual(cache);
+  });
+
+  test("recommends Codex for native image generation using the offline seed and keeps its chat ratings", () => {
+    const engine = new CapabilityMatrixEngine(history);
+    const withoutImage = engine.snapshot([{ ...codexImage, nativeCapabilities: undefined }]);
+    const snapshot = engine.snapshot([antigravityImage, codexImage]);
+    expect(snapshot.recommendations.image).toMatchObject({
+      providerId: "codex", model: "gpt-6.2-sol", elo: 1458, arenaModel: "gpt-image-1", arenaRank: 1,
+    });
+    expect(engine.recommend([antigravityImage], "image")).toMatchObject({
+      providerId: "antigravity", model: "gemini-4-neon", elo: 1441, arenaModel: "imagen-4.0-generate-001",
+    });
+    expect(snapshot.models.filter(({ providerId }) => providerId === "codex")).toEqual(
+      withoutImage.models.map((score) => ({ ...score, domainScores: { ...score.domainScores, image: { elo: 1458, rank: 1 } } })),
+    );
+    expect(withoutImage.recommendations.image).toBeUndefined();
+  });
+
+  test("uses the best image model per vendor from a synced board and respects image overrides", async () => {
+    const fetcher = mockFeed({
+      "text-to-image.json": { models: [
+        { model: "gpt-image-compatible", vendor: "Other", score: 1500, rank: 1 },
+        { model: "gemini-3.1-flash-image", score: 1430, rank: 2 },
+        { model: "gpt-image-2.5-sunburst", vendor: "OpenAI", score: 1410, rank: 3 },
+        { model: "imagen-4.0-generate-001", vendor: "Google", score: 1390, rank: 4 },
+        { model: "gpt-image-1", vendor: "OpenAI", score: 1370, rank: 5 },
+      ] },
+    });
+    const engine = new CapabilityMatrixEngine(history, fetcher);
+    const gemini = provider("gemini", { defaultModel: "gemini-2.5-flash", nativeCapabilities: ["image"] });
+    const installed = [codexImage, gemini];
+    expect((await engine.sync(installed)).recommendations.image).toMatchObject({
+      providerId: "gemini", model: "gemini-2.5-flash", elo: 1430, arenaModel: "gemini-3.1-flash-image", arenaRank: 2,
+    });
+    const override = { providerId: "codex", model: "gpt-6.2-astra", effort: "xhigh" } as const;
+    expect(engine.setOverride(installed, "image", override).recommendations.image).toMatchObject({
+      ...override, elo: 1410, arenaModel: "gpt-image-2.5-sunburst", arenaRank: 3,
+    });
+    expect(engine.recommend(installed, "image")?.providerId).toBe("codex");
+    expect(engine.setOverride(installed, "image", null).recommendations.image?.providerId).toBe("gemini");
+  });
+
+  test("keeps a native image specialist discoverable when its image benchmark is missing", () => {
+    history.replaceArenaRatings([benchmark("gpt-6.2-sol", "code", 1400)], 42, "fixture-feed");
+    const snapshot = new CapabilityMatrixEngine(history).snapshot([codexImage]);
+    expect(snapshot.recommendations.image).toMatchObject({ providerId: "codex", model: "gpt-6.2-sol" });
+    expect(snapshot.recommendations.image?.elo).toBeUndefined();
+    expect(snapshot.recommendations.code?.elo).toBe(1400);
   });
 
   test("filters unavailable and terminal-only providers, with usable default selections", () => {

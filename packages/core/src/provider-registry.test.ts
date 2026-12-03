@@ -57,6 +57,12 @@ test("registry advertises HTTP runtime capability separately from installed term
     });
   }
   expect(sources.find((source) => source.id === "kimi")?.structured).toBe(false);
+  expect(sources.filter((source) => source.supportsImageInput).map(({ id }) => id).sort()).toEqual(
+    ["antigravity", "claude", "codex", "gemini", "gemini-api", "llamacpp", "lmstudio", "ollama", "opencode"],
+  );
+  expect(sources.filter((source) => source.supportsDocumentInput).map(({ id }) => id).sort()).toEqual(
+    ["claude", "gemini", "gemini-api", "opencode"],
+  );
 });
 
 test("registry forwards the requested effort to every local runtime", async () => {
@@ -310,6 +316,29 @@ test("Gemini API request body maps effort dynamically and omits thinking config 
   });
 });
 
+test("Gemini API sends the current user turn once and attaches media only to it", async () => {
+  const provider = (await registry.discover()).find(({ id }) => id === "gemini-api")!;
+  const prompt = "Current turn";
+  const messages = [
+    { role: "user", content: "Earlier turn" }, { role: "assistant", content: "Reply" }, { role: "user", content: prompt },
+  ] as const;
+  const request = { provider, prompt, messages, mediaAttachments: [
+    { name: "image.png", mimeType: "image/png", base64: "aW1hZ2U=", bytes: 5 },
+    { name: "report.pdf", mimeType: "application/pdf", base64: "JVBERi0=", bytes: 5 },
+  ] };
+  const body = buildGeminiInteractionBody(request);
+  expect(body.input).toEqual([
+    { type: "user_input", content: [{ type: "text", text: "Earlier turn" }] },
+    { type: "model_output", content: [{ type: "text", text: "Reply" }] },
+    { type: "user_input", content: [
+      { type: "text", text: prompt },
+      { type: "image", data: "aW1hZ2U=", mime_type: "image/png" },
+      { type: "document", data: "JVBERi0=", mime_type: "application/pdf" },
+    ] },
+  ]);
+  expect(buildGeminiInteractionBody({ ...request, messages: messages.slice(0, -1) })).toEqual(body);
+});
+
 test("OpenCode adapter uses the isolated tool-denying agent and parses normalized usage", async () => {
   const result = await runFixture("opencode", `
 case " $* " in *" --pure run --format json --thinking --agent uya-structured-"*" --title Uya run "*) ;; *) exit 2;; esac
@@ -418,11 +447,11 @@ test("Codex omits the effort override for unset or unrecognized values", async (
   }
 });
 
-test("registry reports discovered CLI effort metadata and built-in fallbacks", async () => {
+test("registry reports discovered CLI efforts and native tools for available providers", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "uya-registry-efforts-"));
   const previousPath = process.env.PATH;
   try {
-    for (const id of ["codex", "claude", "qwen"]) {
+    for (const id of ["codex", "claude", "qwen", "agy"]) {
       await writeFile(join(fixture, id), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     }
     process.env.PATH = fixture;
@@ -430,16 +459,22 @@ test("registry reports discovered CLI effort metadata and built-in fallbacks", a
       ? {
         models: ["codex-fixture"], defaultModel: "codex-fixture", defaultEffort: "xhigh",
         supportedEfforts: ["medium", "xhigh"], modelEfforts: { "codex-fixture": ["medium", "xhigh"] },
+        nativeCapabilities: ["image"], nativeTools: ["image_generation"],
       }
-      : { models: [] }).discover();
+      : id === "antigravity" ? { models: [], nativeCapabilities: ["image"], nativeTools: ["image-generator"] } : { models: [] }).discover();
     expect(sources.find((source) => source.id === "codex")).toMatchObject({
       defaultModel: "codex-fixture", defaultEffort: "xhigh",
       supportedEfforts: ["medium", "xhigh"], modelEfforts: { "codex-fixture": ["medium", "xhigh"] },
+      nativeCapabilities: ["image"], nativeTools: ["image_generation"],
     });
     expect(sources.find((source) => source.id === "claude")?.supportedEfforts).toEqual(["low", "medium", "high", "max"]);
     expect(sources.find((source) => source.id === "qwen")?.supportedEfforts).toBeUndefined();
+    expect(sources.find((source) => source.id === "antigravity")).toMatchObject({
+      nativeCapabilities: ["image"], nativeTools: ["image-generator"],
+    });
     expect(sources.find((source) => source.id === "antigravity")?.supportedEfforts).toBeUndefined();
     expect(sources.find((source) => source.id === "gemini")?.supportedEfforts).toBeUndefined();
+    expect(sources.find((source) => source.id === "gemini")?.nativeCapabilities).toBeUndefined();
     expect(sources.find((source) => source.id === "gemini-api")?.supportedEfforts).toBeUndefined();
     for (const source of sources.filter((source) => source.kind === "runtime")) {
       expect(source.structured).toBe(false);

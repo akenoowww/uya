@@ -1,6 +1,6 @@
-import type { ConversationMessage, EffortLevel } from "@ide/protocol";
+import type { ConversationMessage, EffortLevel, MediaAttachment } from "@ide/protocol";
 import { fetchLoopback, type LoopbackFetch } from "./loopback-http";
-import { normalizeEffortLevel } from "./provider-adapter";
+import { AdapterError, normalizeEffortLevel } from "./provider-adapter";
 
 const OLLAMA_URL = "http://127.0.0.1:11434";
 const DISCOVERY_TIMEOUT_MS = 2_000;
@@ -154,9 +154,21 @@ export async function runOllama(
   fetchOllama: LoopbackFetch = fetchLoopback,
   onThinking?: (delta: string) => void,
   effort?: EffortLevel,
+  mediaAttachments?: readonly MediaAttachment[],
 ): Promise<Usage> {
   const runSignal = AbortSignal.any([signal, AbortSignal.timeout(GENERATION_TIMEOUT_MS)]);
   runSignal.throwIfAborted();
+  let messages: readonly (ConversationMessage & { images?: string[] })[] = typeof prompt === "string"
+    ? [{ role: "user", content: prompt }] : prompt;
+  if (mediaAttachments?.length) {
+    if (mediaAttachments.some(({ mimeType }) => !mimeType.startsWith("image/"))) {
+      throw new AdapterError("Ollama only supports image attachments.");
+    }
+    const lastUser = messages.findLastIndex(({ role }) => role === "user");
+    if (lastUser === -1) throw new AdapterError("Ollama requires a user message for image attachments.");
+    const images = mediaAttachments.map(({ base64 }) => base64);
+    messages = messages.map((message, index) => index === lastUser ? { ...message, images } : message);
+  }
 
   // Ollama's loopback API can also serve cloud-backed tags.
   const discoverySignal = AbortSignal.any([runSignal, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)]);
@@ -171,7 +183,6 @@ export async function runOllama(
 
   const level = normalizeEffortLevel(effort);
   const think = level ? thinkingLevels[level] : undefined;
-  const messages = typeof prompt === "string" ? [{ role: "user", content: prompt }] : prompt;
   const postChat = (thinking?: typeof think) => {
     runSignal.throwIfAborted();
     return fetchOllama(`${OLLAMA_URL}/api/chat`, {

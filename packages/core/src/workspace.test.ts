@@ -3,6 +3,7 @@ import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Workspace } from "./workspace";
+import { canonicalAttachmentPath } from "./workspace-files";
 
 let fixture: string;
 let project: string;
@@ -21,6 +22,14 @@ afterEach(async () => {
 });
 
 describe("workspace files", () => {
+  test("requires the submitted local attachment path to identify the selected file", async () => {
+    const path = join(project, "notes.txt");
+    await writeFile(path, "fixture");
+    expect(await canonicalAttachmentPath(path)).toBe(path);
+    await expect(canonicalAttachmentPath(`${project}/missing/../notes.txt`))
+      .rejects.toMatchObject({ code: "INVALID_INPUT" });
+  });
+
   test("opens files and retains permissions when saving", async () => {
     await mkdir(join(project, "src"));
     const sourcePath = join(project, "src/main.ts");

@@ -7,7 +7,7 @@ Uya is engineered as a local-first workbench with explicit, auditable trust boun
 ## 1. Localhost Sidecar & Transport Hardening
 
 - **Loopback-only binding**: `uya-core` binds strictly to `127.0.0.1` on an ephemeral port (`port: 0`). It never listens on `0.0.0.0` or LAN interfaces.
-- **Per-session authentication**: On startup, `uya-core` generates a cryptographic random bearer token passed once over stdout to the Tauri host. Every HTTP JSON-RPC (`POST /rpc`) and WebSocket (`GET /events`) request must present this token.
+- **Per-session authentication.** The Tauri host generates a random token and passes it to `uya-core` at startup. The sidecar reports its listening port on stdout. The UI obtains the port and token through Tauri IPC. It sends the token in the bearer header for `POST /rpc` and in the first subscription message for WebSocket `/stream`.
 - **Origin & redirect protection**: Non-local `Origin` headers are rejected; internal local runtime probes enforce loopback-only targets without following cross-origin redirects or inheriting malicious proxy overrides.
 - **Strict schema validation**: Every RPC payload passes through Zod schemas (`packages/core/src/validation.ts`) that strip unknown keys and return fixed, static error messages — never echoing untrusted input or internal stack traces.
 

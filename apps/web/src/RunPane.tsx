@@ -117,7 +117,7 @@ function ToolKindIcon({ kind }: { kind: ToolKind }) {
 function DisclosureBlock({ type, text }: { type: "thinking" | "tool"; text: string }) {
   const [opened, setOpened] = useState(false);
   return (
-    <Paper withBorder bg="dark.9" radius="sm" my={6} className="disclosure-card">
+    <Paper withBorder bg="var(--uya-bg-code)" radius="sm" my={6} className="disclosure-card">
       <UnstyledButton
         w="100%"
         px={8}
@@ -158,10 +158,10 @@ function ToolCard({
   const detailText = (meta.output ?? (text !== meta.summary && text !== meta.name ? text : "")).trim();
   const hasDetail = detailText.length > 0;
   const label = meta.summary?.trim() || meta.command?.trim() || meta.name;
-  const statusColor = meta.status === "error" ? "red" : meta.status === "done" ? "teal" : "iris";
+  const statusColor = meta.status === "error" ? "red" : meta.status === "done" ? "teal" : "brand";
 
   return (
-    <Paper withBorder bg="dark.9" radius="sm" my={5} className="tool-card">
+    <Paper withBorder bg="var(--uya-bg-code)" radius="sm" my={5} className="tool-card">
       <Group gap={6} px={8} py={5} wrap="nowrap" justify="space-between">
         <UnstyledButton
           style={{ flex: 1, minWidth: 0, cursor: hasDetail ? "pointer" : "default" }}
@@ -175,7 +175,7 @@ function ToolCard({
               <span style={{ width: 10 }} />
             )}
             <ToolKindIcon kind={meta.kind} />
-            <Text size="11px" fw={550} c="gray.2" truncate="end" title={label}>
+            <Text size="11px" fw={550} c="var(--uya-text-secondary)" truncate="end" title={label}>
               {label}
             </Text>
           </Group>
@@ -258,7 +258,7 @@ function ApprovalCard({
         </Button>
         <Button
           size="compact-xs"
-          color="iris"
+          color="brand"
           variant="light"
           loading={submitting === "allow_session"}
           disabled={submitting !== null}
@@ -406,18 +406,29 @@ export function Transcript({
     <article className="transcript">
       <Paper p="8px 11px" withBorder radius="md" className="prompt-turn">
         <Group gap={6} mb={3} wrap="nowrap">
-          <Text size="11px" fw={630} c="iris.3">
+          <Text size="11px" fw={630} c="var(--uya-accent-text)">
             {run.originActor ? `From @${run.originActor.alias}` : "You"}
           </Text>
           {run.originActor && (
-            <Badge size="xs" variant="light" color="iris">
+            <Badge size="xs" variant="light" color="brand">
               {run.originActor.kind.replaceAll("_", " ")}
             </Badge>
           )}
         </Group>
-        <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.55 }}>
-          {run.prompt}
-        </Text>
+        {run.attachments && run.attachments.length > 0 && (
+          <Group gap={5} wrap="wrap" mb={run.prompt ? 6 : 0}>
+            {run.attachments.map((item, idx) => (
+              <Badge key={`${item.name}-${idx}`} size="xs" variant="default" ff="monospace">
+                {item.name}
+              </Badge>
+            ))}
+          </Group>
+        )}
+        {run.prompt && (
+          <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.55 }}>
+            {run.prompt}
+          </Text>
+        )}
       </Paper>
       <div className="response-turn">
         {attempts.map(({ run: attempt, events: output }, index) => {
@@ -438,7 +449,7 @@ export function Transcript({
                   </Badge>
                 )}
                 {displayEffort && (
-                  <Badge size="xs" variant="light" color="iris">
+                  <Badge size="xs" variant="light" color="brand">
                     {EFFORT_META[displayEffort].short}
                   </Badge>
                 )}
@@ -492,14 +503,14 @@ export function Transcript({
               )}
               {!hasText && pendingApprovals.length === 0 && run.status === "running" && (
                 <Group gap={8} mt={10} mb={4}>
-                  <Loader size="xs" type="dots" color="iris" />
+                  <Loader size="xs" type="dots" color="brand" />
                   <Text size="xs" c="dimmed">{groups.length ? "Working…" : "Waiting for response…"}</Text>
                 </Group>
               )}
             </section>
           );
         })}
-        {run.error && <Text size="xs" c="red.3" mt={8} role="status">{run.error}</Text>}
+        {run.error && <Text size="xs" c="var(--uya-danger)" mt={8} role="status">{run.error}</Text>}
         {run.checkpointId && run.status !== "running" && onRestoreCheckpoint && (
           <Group gap={6} mt={6} px={8} py={4} className="checkpoint-banner">
             <ArrowCounterClockwise size={12} weight="bold" color="var(--muted)" aria-hidden="true" />
@@ -747,10 +758,11 @@ export function RunPane({
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
   }
 
-  const canSend = Boolean(
-    draft.trim() && (draft.trim().startsWith("/") || (connected && provider?.structured && !busy && !choosingProject)),
-  );
   const attachedCount = contextCount + (hasSelection ? 1 : 0);
+  const canSend = Boolean(
+    draft.trim().startsWith("/")
+    || ((draft.trim() || attachedCount > 0) && connected && provider?.structured && !busy && !choosingProject),
+  );
 
   return (
     <div className="run-pane">
@@ -813,7 +825,7 @@ export function RunPane({
               <Button
                 size="compact-xs"
                 variant="subtle"
-                color="iris"
+                color="brand"
                 disabled={!bridge}
                 leftSection={<Play size={11} weight="fill" />}
                 onClick={() => terminalControls.current?.start()}
@@ -839,7 +851,7 @@ export function RunPane({
           >
             <ActionIcon
               variant={mode === "terminal" ? "light" : "subtle"}
-              color={mode === "terminal" ? "iris" : "gray"}
+              color={mode === "terminal" ? "brand" : "gray"}
               aria-label="Interactive terminal mode"
               aria-pressed={mode === "terminal"}
               disabled={!provider.structured}
@@ -904,7 +916,7 @@ export function RunPane({
                 />
               )) : !cwd ? (
                 <Stack align="center" justify="center" gap="sm" flex={1} p="lg" ta="center">
-                  <Paper withBorder radius="md" p="md" bg="dark.8" className="welcome-card" maw={400} w="100%">
+                  <Paper withBorder radius="md" p="md" bg="var(--uya-bg-sidebar)" className="welcome-card" maw={400} w="100%">
                     <Stack align="center" gap="xs">
                       <div className="empty-emblem">
                         <ProviderIcon providerId={provider?.id} size={32} framed />
@@ -918,7 +930,7 @@ export function RunPane({
                       {onPickProject && (
                         <Button
                           size="xs"
-                          color="iris"
+                          color="brand"
                           mt={4}
                           leftSection={<FolderOpen size={14} weight="duotone" />}
                           onClick={() => onPickProject()}
@@ -947,7 +959,7 @@ export function RunPane({
                           {availableProviders.length} {availableProviders.length === 1 ? "provider" : "providers"} ready
                         </Badge>
                         {!provider && (
-                          <Button variant="subtle" color="iris" size="compact-xs" onClick={onOpenProviders}>
+                          <Button variant="subtle" color="brand" size="compact-xs" onClick={onOpenProviders}>
                             Manage providers
                           </Button>
                         )}
@@ -976,7 +988,7 @@ export function RunPane({
                     </Group>
                   )}
                   {!provider && (
-                    <Button variant="subtle" color="iris" size="compact-xs" onClick={onOpenProviders}>
+                    <Button variant="subtle" color="brand" size="compact-xs" onClick={onOpenProviders}>
                       Manage providers
                     </Button>
                   )}
@@ -988,7 +1000,7 @@ export function RunPane({
                 size="compact-xs"
                 radius="xl"
                 variant="light"
-                color="iris"
+                color="brand"
                 className="jump-latest"
                 leftSection={<ArrowDown size={12} weight="bold" />}
                 onClick={scrollToBottom}
@@ -1011,7 +1023,7 @@ export function RunPane({
                 onSelect={mentionInput.applyMention}
               />
             )}
-            <Paper withBorder radius="md" bg="dark.8" className="pane-composer-card">
+            <Paper withBorder radius="md" bg="var(--uya-bg-sidebar)" className="pane-composer-card">
               <form
                 className="pane-composer"
                 onSubmit={(event) => {
@@ -1051,7 +1063,7 @@ export function RunPane({
                     <Badge
                       size="xs"
                       variant="light"
-                      color="iris"
+                      color="brand"
                       leftSection={<Files size={11} weight="duotone" />}
                       title="Workspace context attached to next prompt"
                     >
@@ -1083,11 +1095,11 @@ export function RunPane({
                       type="submit"
                       size="sm"
                       variant="filled"
-                      color="iris"
+                      color="ink"
                       aria-label={provider ? `Send to ${provider.name}` : "Send"}
                       disabled={!canSend}
                     >
-                      <ArrowUp size={13} weight="bold" color={canSend ? "#161025" : "currentColor"} />
+                      <ArrowUp size={13} weight="bold" />
                     </ActionIcon>
                   )}
                 </Group>

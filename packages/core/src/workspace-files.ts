@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { link, lstat, mkdir, open, opendir, readdir, realpath, rename, rmdir, unlink } from "node:fs/promises";
-import { dirname, extname, isAbsolute, join, relative as relativeTo, resolve, sep } from "node:path";
-import type { BinaryFile, DirectoryEntry, TextFile } from "@ide/protocol";
+import { dirname, extname, isAbsolute, join, parse, relative as relativeTo, resolve, sep } from "node:path";
+import { isProtectedWorkspacePath, type BinaryFile, type DirectoryEntry, type TextFile } from "@ide/protocol";
 
 type WorkspaceErrorCode = "INVALID_INPUT" | "NO_WORKSPACE" | "NOT_FOUND" | "FORBIDDEN" | "CONFLICT" | "LIMIT" |
   "INVALID_PROMPT" | "IO";
@@ -21,45 +21,14 @@ const MAX_INDEX_DEPTH = 12;
 const MAX_INDEX_ENTRIES = 50_000;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-const protectedNames = new Set([
-  ".aws", ".azure", ".claude", ".codex", ".config", ".continue", ".docker", ".gemini",
-  ".git", ".gnupg", ".kube", ".netrc", ".npmrc", ".ollama", ".opencode", ".pypirc",
-  ".qwen", ".ssh", "secrets", "credentials", "keychains", "private-keys", ".secrets",
-  ".credentials",
-]);
 const excludedNames: ReadonlySet<string> = new Set([
   "node_modules", ".next", ".venv", "__pycache__", ".DS_Store", "Thumbs.db", "desktop.ini",
 ]);
 const indexExcludedNames: ReadonlySet<string> = new Set(["target", "dist", "build"]);
-const sourceExtensions = new Set([
-  ".c", ".cc", ".cpp", ".cs", ".cts", ".dart", ".ex", ".exs", ".go", ".h", ".hpp",
-  ".java", ".js", ".jsx", ".kt", ".kts", ".lua", ".mjs", ".cjs", ".mts", ".php",
-  ".py", ".pyi", ".rb", ".rs", ".scala", ".sql", ".swift", ".ts", ".tsx", ".vue", ".svelte",
-]);
-const dotenv = /^\.env(?:rc)?(?:\.|$)|\.env(?:rc)?(?:\.example)?$/u;
-const dotenvExample = /^\.env(?:rc)?(?:\.[a-z0-9_-]+)*\.example$|\.(?:example\.env(?:rc)?|env(?:rc)?\.example)$/u;
-const configExample = /\.(?:example\.(?:jsonc?|ya?ml|toml|ini|conf|cfg)|(?:jsonc?|ya?ml|toml|ini|conf|cfg)\.example)$/u;
 type PathKind = "file" | "directory";
 
-function protectedPath(parts: string[], kind: PathKind): boolean {
-  return parts.some((part, index) => {
-    const name = part.toLowerCase();
-    if (name === "ai" && parts[index - 1]?.toLowerCase() === "var") return true;
-    if (protectedNames.has(name)) return true;
-    if (/\.(key|pem|p12|pfx|jks|keystore)$/u.test(name) ||
-      /^(id_(rsa|dsa|ecdsa|ed25519)(?:_sk)?)(\.|$)/u.test(name)) return true;
-    const isFile = kind === "file" && index === parts.length - 1;
-    if (dotenv.test(name)) return !isFile || !dotenvExample.test(name);
-    if (isFile && configExample.test(name)) return false;
-    if (name.startsWith(".aider.conf.")) return true;
-    if (isFile && sourceExtensions.has(extname(name))) return false;
-    return /(?:credentials?|secrets?|api[_-]?keys?|access[_-]?tokens?|private[_-]?keys?|private[_-]?api|service[_-]?accounts?)/u.test(name)
-      || /^(auth|providers?|models?)(?:[._-].+)?\.(jsonc?|ya?ml|toml)$/u.test(name);
-  });
-}
-
 function checkPath(path: string, kind: PathKind) {
-  if (protectedPath(path.split(sep).filter(Boolean), kind)) {
+  if (isProtectedWorkspacePath(path.split(sep).filter(Boolean), kind)) {
     throw new WorkspaceError("FORBIDDEN", "This path is protected.");
   }
 }
@@ -78,7 +47,7 @@ export function relativePath(path: string, allowEmpty = false): string[] {
 }
 
 export function isProtectedRelativePath(path: string): boolean {
-  return protectedPath(relativePath(path), "file");
+  return isProtectedWorkspacePath(relativePath(path), "file");
 }
 
 function isTreeExcludedName(name: string): boolean {
@@ -127,6 +96,28 @@ export async function canonicalDirectory(input: string): Promise<string> {
   checkPath(canonical, "directory");
   const stats = await fs(() => lstat(canonical));
   if (!stats.isDirectory()) throw new WorkspaceError("INVALID_INPUT", "Choose an existing folder.");
+  return canonical;
+}
+
+export async function canonicalAttachmentPath(input: string): Promise<string> {
+  const parts = input.split(process.platform === "win32" ? /[/\\]/u : "/");
+  if (!isAbsolute(input) || parts.includes("..")) {
+    throw new WorkspaceError("INVALID_INPUT", "Choose a file by its absolute path without parent-directory segments.");
+  }
+  const path = resolve(input);
+  if (process.platform === "win32" && (
+    path.startsWith("\\\\?\\") || path.startsWith("\\\\.\\") || path.slice(parse(path).root.length).includes(":")
+  )) {
+    throw new WorkspaceError("INVALID_INPUT", "Choose a regular local file.");
+  }
+  checkPath(path, "file");
+  const canonical = await fs(() => realpath(path));
+  checkPath(canonical, "file");
+  const macSystemAlias = process.platform === "darwin" && /^\/(?:tmp|var|etc)\//u.test(path) && canonical === `/private${path}`;
+  if (canonical !== path && !macSystemAlias) {
+    throw new WorkspaceError("FORBIDDEN", "Choose the original file path without symbolic links.");
+  }
+  requireRegularFile(await fs(() => lstat(path)));
   return canonical;
 }
 
@@ -213,7 +204,7 @@ async function directoryEntries(root: string, relative: string, indexed: boolean
     const { name } = entry;
     const child = [...parts, name].join("/");
     const omitted = indexed ? !isIndexedWorkspacePath(child) : isTreeExcludedName(name) || /[\\\u0000-\u001f\u007f]/u.test(name);
-    if (omitted || protectedPath([...ancestors, name], kind)) continue;
+    if (omitted || isProtectedWorkspacePath([...ancestors, name], kind)) continue;
     result.push({ name, path: child, kind });
   }
   return result;
@@ -311,6 +302,12 @@ const BINARY_MIME_TYPES: Readonly<Record<string, string>> = {
 
 export function inferBinaryMimeType(filePath: string): string {
   return BINARY_MIME_TYPES[extname(filePath).toLowerCase()] ?? "application/octet-stream";
+}
+
+export async function statWorkspaceFile(root: string, relative: string): Promise<Stats> {
+  const { stats } = await walk(root, relativePath(relative), "file");
+  requireRegularFile(stats);
+  return stats;
 }
 
 export async function readBinary(root: string, relative: string, maxBytes = MAX_BINARY_BYTES): Promise<BinaryFile> {
@@ -577,7 +574,7 @@ export async function listWorkspaceFiles(root: string, query?: string, limit = 1
         if (relative.length > 4096 || /[\\\u0000-\u001f\u007f]/u.test(name)) continue;
         const absolute = join(path, name);
         const kind = entry.isDirectory() ? "directory" : "file";
-        if (protectedPath(absolute.split(sep), kind)) continue;
+        if (isProtectedWorkspacePath(absolute.split(sep), kind)) continue;
         if (kind === "directory") {
           if (parts.length < MAX_INDEX_DEPTH) folders.push(child);
           continue;

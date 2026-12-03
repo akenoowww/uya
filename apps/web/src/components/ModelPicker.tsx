@@ -153,7 +153,7 @@ export function ModelPicker({ paneId, provider, configuredModel, onChange, onRef
               <Combobox.Option value={`${CUSTOM_PREFIX}${trimmedQuery}`} className="mantine-option">
                 <Group gap={6} wrap="nowrap">
                   <Plus size={12} weight="bold" color="var(--accent)" />
-                  <Text size="xs" c="iris.3" truncate="end">Use “{trimmedQuery}”</Text>
+                  <Text size="xs" c="var(--uya-accent-text)" truncate="end">Use “{trimmedQuery}”</Text>
                 </Group>
               </Combobox.Option>
             )}

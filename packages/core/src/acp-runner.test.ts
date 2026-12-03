@@ -29,6 +29,8 @@ interface Fixture {
   usage?: Record<string, number>;
   exitDuringPrompt?: boolean;
   readBridgeConfig?: "startup" | "prompt";
+  imageSupport?: boolean;
+  omitPromptCapabilities?: boolean;
 }
 
 interface BridgeConfig {
@@ -94,7 +96,10 @@ function nextPermission() {
 
 const methods = {
   initialize(message) {
-    reply(message.id, { protocolVersion: 1 });
+    reply(message.id, {
+      protocolVersion: 1,
+      agentCapabilities: fixture.omitPromptCapabilities ? {} : { promptCapabilities: { image: fixture.imageSupport } },
+    });
   },
   "session/new"(message) {
     if (fixture.readBridgeConfig) {
@@ -180,6 +185,30 @@ afterEach(async () => {
   pools.clear();
 });
 
+test("ACP sends image blocks when initialize reports image support", async () => {
+  const mediaAttachments = [{ name: "picture.png", mimeType: "image/png", base64: "aW1hZ2U=", bytes: 5 }];
+  const { log } = await runFixture({ imageSupport: true }, { mediaAttachments });
+  expect(log.requests.find(({ method }) => method === "session/prompt")?.params.prompt).toEqual([
+    { type: "text", text: "Fixture prompt" },
+    { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+  ]);
+});
+
+test("ACP rejects PDF attachments", async () => {
+  const file = { name: "picture.png", mimeType: "image/png", base64: "aW1hZ2U=", bytes: 5 };
+  await expect(startFixture({ imageSupport: true }, {
+    mediaAttachments: [{ ...file, name: "file.pdf", mimeType: "application/pdf" }],
+  }).run).rejects.toThrow(/only supports image/);
+});
+
+test.each([{ imageSupport: false }, {}, { omitPromptCapabilities: true }] satisfies Fixture[])(
+  "ACP requires explicit image support before prompting with media (%p)", async (capabilities) => {
+    const mediaAttachments = [{ name: "picture.png", mimeType: "image/png", base64: "aW1hZ2U=", bytes: 5 }];
+    await expect(startFixture({ ...capabilities, exitDuringPrompt: true }, { mediaAttachments }).run)
+      .rejects.toThrow(/does not support image attachments in this session/);
+  },
+);
+
 test("omitting access mode uses an isolated one-shot cwd and rejects permissions", async () => {
   const { usage, log } = await runFixture({
     tools: [
@@ -233,7 +262,7 @@ test("agent mode uses workspacePath and fails closed without an approval callbac
   expect(log.decisions).toEqual(selected("permit-once", "deny"));
 });
 
-test("agent mode without a working directory falls back to isolated permissions", async () => {
+test("agent mode without a working directory runs in a scratch dir with interactive approvals", async () => {
   let approvals = 0;
   const requestApproval = async (): Promise<ApprovalDecision> => {
     approvals++;
@@ -243,22 +272,23 @@ test("agent mode without a working directory falls back to isolated permissions"
     tools: [{ toolCall: { kind: "read" } }, { toolCall: { kind: "execute" } }],
   }, { accessMode: "agent", requestApproval });
   expect(basename(log.cwd)).toStartWith("uya-run-");
-  expect(log.decisions).toEqual(selected("deny", "deny"));
-  expect(approvals).toBe(0);
+  expect(log.decisions).toEqual(selected("permit-once", "permit-once"));
+  expect(approvals).toBe(1);
 });
 
 test.each(["read-only", "agent"] as const)("ACP configures MCP and allows injected Uya tools in %s mode", async (accessMode) => {
   const approvals: string[] = [];
   const { log } = await runFixture({
-    updates: [{ sessionUpdate: "tool_call", toolCallId: "uya-tool", title: "uya_delegate" }],
+    updates: [{ sessionUpdate: "tool_call", toolCallId: "uya-tool", title: "uya_consult_specialist" }],
     tools: [
-      { toolCall: { name: "uya_search" } },
-      { toolCall: { toolName: "mcp__uya__delegate" } },
+      { toolCall: { name: "uya_get_workbench" } },
+      { toolCall: { toolName: "mcp__uya__consult_specialist" } },
       { toolCall: { toolCallId: "uya-tool" } },
-      { toolCall: { name: "uya_lookup" }, options: permissionOptions.slice(1) },
-      { toolCall: { name: "uya_lookup" }, options: permissionOptions.slice(2) },
+      { toolCall: { name: "uya_get_workbench" }, options: permissionOptions.slice(1) },
+      { toolCall: { name: "uya_get_workbench" }, options: permissionOptions.slice(2) },
       { toolCall: { name: "mcp__other-MCP__tool" } },
-      { toolCall: { name: "terminal", title: "uya_lookup" } },
+      { toolCall: { name: "terminal", title: "uya_get_workbench" } },
+      { toolCall: { name: "uya_unknown" } },
     ],
   }, {
     accessMode, workspacePath: workspace,
@@ -272,17 +302,28 @@ test.each(["read-only", "agent"] as const)("ACP configures MCP and allows inject
       { name: "other-MCP", command: "/fixture/other", args: [], env: [] },
     ],
   });
-  expect(log.decisions).toEqual(selected("permit-once", "permit-once", "permit-once", "permit-session", "deny", "deny", "deny"));
-  expect(approvals).toEqual(accessMode === "agent" ? ["mcp__other-MCP__tool", "terminal"] : []);
+  expect(log.decisions).toEqual(selected("permit-once", "permit-once", "permit-once", "permit-session", "deny", "deny", "deny", "deny"));
+  expect(approvals).toEqual(accessMode === "agent" ? ["mcp__other-MCP__tool", "terminal", "uya_unknown"] : []);
 });
 
-test.each(["isolated", "read-only", "agent"] as const)("ACP ignores MCP in effective isolation requested as %s", async (accessMode) => {
-  const { log } = await runFixture({ tools: [{ toolCall: { name: "mcp__uya__lookup" } }] }, {
-    accessMode, workspacePath: accessMode === "isolated" ? workspace : undefined,
+test("ACP ignores MCP in isolated mode and enables MCP in workspace-less read-only/agent modes", async () => {
+  const isolated = await runFixture({ tools: [{ toolCall: { name: "mcp__uya__get_workbench" } }] }, {
+    accessMode: "isolated", workspacePath: workspace,
     mcpServers: [uyaMcpServer, { ...uyaMcpServer, name: "../unsafe" }],
   });
-  expect(log.requests.find(({ method }) => method === "session/new")?.params.mcpServers).toEqual([]);
-  expect(log.decisions).toEqual(selected("deny"));
+  expect(isolated.log.requests.find(({ method }) => method === "session/new")?.params.mcpServers).toEqual([]);
+  expect(isolated.log.decisions).toEqual(selected("deny"));
+
+  for (const accessMode of ["read-only", "agent"] as const) {
+    const res = await runFixture({ tools: [{ toolCall: { name: "mcp__uya__get_workbench" } }] }, {
+      accessMode,
+      mcpServers: [uyaMcpServer],
+    });
+    expect(res.log.requests.find(({ method }) => method === "session/new")?.params.mcpServers).toEqual([
+      { name: "uya", command: "/fixture/uya", args: ["--stdio"], env: [{ name: "UYA_FIXTURE", value: "enabled" }] },
+    ]);
+    expect(res.log.decisions).toEqual(selected("permit-once"));
+  }
 });
 
 test("ACP rejects an invalid MCP server name before opening a workspace session", async () => {
@@ -489,7 +530,7 @@ test("ACP reuses warm session with --mcp-stdio when its Uya bridge config rotate
 test("ACP replaces a warm session when the MCP server setup changes or is removed", async () => {
   const pool = new AcpSessionPool();
   const request = { conversationKey: "mcp-session-key", accessMode: "agent", workspacePath: workspace } as const;
-  const fixture = { tools: [{ toolCall: { name: "uya_lookup" } }] };
+  const fixture = { tools: [{ toolCall: { name: "uya_get_workbench" } }] };
   const initial = await runFixture(fixture, request, pool);
   const added = await runFixture(fixture, { ...request, mcpServers: [uyaMcpServer] }, pool);
   const changed = await runFixture(fixture, { ...request, mcpServers: [{ ...uyaMcpServer, args: ["--other"] }] }, pool);
@@ -527,6 +568,36 @@ test.each(["cached_input_tokens", "cacheReadInputTokens"])("reads %s usage", asy
   expect(usage).toMatchObject({ inputTokens: 12, cachedInputTokens: 3, outputTokens: 5 });
 });
 
+test("reads Antigravity cachedReadTokens and single-underscore mcp_uya_* tools", async () => {
+  const { usage, log, toolEvents } = await runFixture({
+    tools: [{
+      toolCall: {
+        toolCallId: "agy-mcp-1",
+        name: "mcp_uya_uya_get_workbench",
+        kind: "other",
+        title: "Run mcp_uya_uya_get_workbench",
+        rawInput: { toolSummary: "Get workbench context" },
+      },
+    }],
+    updates: [{
+      sessionUpdate: "tool_call_update",
+      toolCallId: "agy-mcp-1",
+      name: "mcp_uya_uya_get_workbench",
+      kind: "other",
+      status: "completed",
+      title: "Run mcp_uya_uya_get_workbench",
+      rawInput: { toolSummary: "Get workbench context" },
+    }],
+    usage: { inputTokens: 4000, cachedReadTokens: 16000, outputTokens: 200 },
+  }, { accessMode: "read-only", workspacePath: workspace, mcpServers: [uyaMcpServer] });
+  expect(log.decisions).toEqual(selected("permit-once"));
+  expect(usage).toMatchObject({ inputTokens: 20000, cachedInputTokens: 16000, outputTokens: 200 });
+  expect(toolEvents).toMatchObject([{
+    title: "uya_get_workbench",
+    meta: { id: "agy-mcp-1", kind: "other", summary: "Get workbench context", status: "done" },
+  }]);
+});
+
 test("a process that exits mid-turn sheds its scratch dir and can be replaced", async () => {
   const pool = new CapturingPool();
   const request = { conversationKey: "interrupted" };
@@ -550,4 +621,14 @@ test("the shared pool supports closing a conversation and shutting down", async 
   expect(second.usage.providerSessionId).not.toBe(first.usage.providerSessionId);
   await shutdownAcpSessions();
   expect(existsSync(second.log.cwd)).toBe(false);
+});
+
+test("read-only mode allows search_web and web_search even without an explicit search kind", async () => {
+  const { log } = await runFixture({
+    tools: [
+      { toolCall: { name: "search_web", title: "Search web" } },
+      { toolCall: { name: "web_search", title: "Web search" } },
+    ],
+  }, { accessMode: "read-only", workspacePath: workspace });
+  expect(log.decisions).toEqual(selected("permit-once", "permit-once"));
 });

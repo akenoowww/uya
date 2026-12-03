@@ -17,8 +17,7 @@ const DOMAIN_FILES = {
 } as const;
 type ArenaDomain = keyof typeof DOMAIN_FILES;
 const ARENA_DOMAINS = Object.keys(DOMAIN_FILES) as ArenaDomain[];
-const SPECIALIST_DOMAINS = ["code", "webdev", "text", "vision", "search"] as const;
-const PROMPT_DOMAINS = [...SPECIALIST_DOMAINS, "audio", "image", "video"] as const;
+const SPECIALIST_DOMAINS = ["code", "webdev", "text", "vision", "search", "audio", "image", "video"] as const;
 const BUILTIN_SOURCE = "builtin-seed";
 const BUILTIN_UPDATED_AT = Date.UTC(2026, 10, 27);
 const ARENA_BASE_URL = "https://raw.githubusercontent.com/oolong-tea-2026/arena-ai-leaderboards/main/data";
@@ -33,8 +32,10 @@ type SeedModel = readonly [
   slug: string, name: string, organization: string, ratings: Partial<Record<ArenaDomain, number>>,
 ];
 
-// Curated offline estimates for Uya v0.5.0.
+// Curated offline estimates for Uya v0.5.x.
 const SEED_MODELS: readonly SeedModel[] = [
+  ["claude-opus-5-5", "Claude Opus 5.5", "Anthropic", { code: 1484, webdev: 1485, text: 1485, vision: 1456 }],
+  ["claude-sonnet-5-5", "Claude Sonnet 5.5", "Anthropic", { code: 1474, webdev: 1480, text: 1475, vision: 1440 }],
   ["claude-opus-4-6", "Claude Opus 4.6", "Anthropic", { code: 1481, webdev: 1485, text: 1484, vision: 1438 }],
   ["claude-sonnet-4-6", "Claude Sonnet 4.6", "Anthropic", { code: 1455, webdev: 1466, text: 1461, vision: 1414 }],
   ["gpt-6.2-astra", "GPT-6.2 Astra", "OpenAI", { code: 1485, webdev: 1477, text: 1482, vision: 1465, search: 1467 }],
@@ -42,6 +43,10 @@ const SEED_MODELS: readonly SeedModel[] = [
   ["gpt-5.4", "GPT-5.4", "OpenAI", { code: 1450, webdev: 1439, text: 1463, vision: 1437, search: 1434 }],
   ["o3", "OpenAI o3", "OpenAI", { code: 1408, webdev: 1394, text: 1418, vision: 1404 }],
   ["gemini-4-neon", "Gemini 4 Neon", "Google", { code: 1471, webdev: 1474, text: 1479, vision: 1485, search: 1480 }],
+  ["gemini-4-argon", "Gemini 4 Argon", "Google", { code: 1463, webdev: 1465, text: 1470, vision: 1478, search: 1472 }],
+  ["gemini-4-carbon", "Gemini 4 Carbon", "Google", { code: 1446, webdev: 1449, text: 1455, vision: 1462, search: 1458 }],
+  ["gemini-4-hydrogen", "Gemini 4 Hydrogen", "Google", { code: 1425, webdev: 1428, text: 1434, vision: 1442, search: 1438 }],
+  ["gemini-3.8-flash", "Gemini 3.8 Flash", "Google", { code: 1412, webdev: 1416, text: 1424, vision: 1435, search: 1430 }],
   ["gemini-3.1-pro", "Gemini 3.1 Pro", "Google", { code: 1460, webdev: 1451, text: 1468, vision: 1472, search: 1458 }],
   ["gemini-2.5-pro", "Gemini 2.5 Pro", "Google", { code: 1418, webdev: 1409, text: 1448, vision: 1445, search: 1422 }],
   ["gemini-2.5-flash", "Gemini 2.5 Flash", "Google", { code: 1375, webdev: 1367, text: 1388, vision: 1396, search: 1383 }],
@@ -80,6 +85,39 @@ function normalizeModelSlug(modelId: string): string {
 type ArenaMatch = { elo: number; rank: number };
 type DomainMatches = Partial<Record<CapabilityDomain, ArenaMatch>>;
 type IndexedRating = { slug: string; entry: ArenaBenchmarkEntry };
+type ImageVendor = "openai" | "google";
+
+function nativeImageVendor(provider: Provider): ImageVendor | undefined {
+  if (!provider.nativeCapabilities?.includes("image")) return;
+  switch (provider.id) {
+    case "codex": return "openai";
+    case "antigravity":
+    case "gemini":
+    case "gemini-api": return "google";
+  }
+}
+
+function bestImageBenchmarks(ratings: readonly IndexedRating[]): Partial<Record<ImageVendor, ArenaBenchmarkEntry>> {
+  const benchmarks: Partial<Record<ImageVendor, ArenaBenchmarkEntry>> = {};
+  for (const { slug, entry } of ratings) {
+    if (entry.domain !== "image") continue;
+    const organization = entry.organization?.toLowerCase();
+    let vendor: ImageVendor | undefined;
+    if (organization) {
+      if (/^open[ -]?ai\b/u.test(organization)) vendor = "openai";
+      if (/^(?:google|deepmind)\b/u.test(organization)) vendor = "google";
+    } else {
+      if (slug.startsWith("gpt-image-")) vendor = "openai";
+      if (/^(?:imagen-|(?:gemini-)?nano-banana|gemini-.*-image\b)/u.test(slug)) vendor = "google";
+    }
+    if (!vendor) continue;
+    const previous = benchmarks[vendor];
+    if (!previous || entry.elo > previous.elo || (entry.elo === previous.elo && entry.rank < previous.rank)) {
+      benchmarks[vendor] = entry;
+    }
+  }
+  return benchmarks;
+}
 
 function indexRatings(entries: readonly ArenaBenchmarkEntry[]): IndexedRating[] {
   return entries.map((entry) => ({ slug: normalizeModelSlug(entry.modelSlug), entry }));
@@ -335,6 +373,7 @@ type Candidate = {
   score: ModelCapabilityScore;
   fallbackElo: number;
   outcomeBonus: number;
+  imageBenchmark?: ArenaBenchmarkEntry;
 };
 
 function verifyPassRate(score: ModelCapabilityScore): number | undefined {
@@ -343,19 +382,22 @@ function verifyPassRate(score: ModelCapabilityScore): number | undefined {
 
 function scoreModel(
   provider: Provider, model: string, ratings: readonly IndexedRating[], telemetry: ModelTelemetry | undefined,
+  imageBenchmark?: ArenaBenchmarkEntry,
 ): Candidate {
   const providerDefault = model === provider.id && !provider.models?.length && provider.defaultModel === undefined;
   const domainScores = providerDefault ? {} : matchRatings(model, ratings);
   const eloScores = Object.values(domainScores).map(({ elo }) => elo);
   const fallbackElo = provider.kind === "cli" ? 1340 : 1260;
   const bestElo = eloScores.length ? Math.max(...eloScores) : fallbackElo;
+  // The image benchmark describes a separate generator, so keep it out of the chat model's composite score.
+  if (imageBenchmark) domainScores.image = { elo: imageBenchmark.elo, rank: imageBenchmark.rank };
   const localVerifyPassed = telemetry?.verifyPassed ?? 0;
   const localVerifyTotal = telemetry?.verifyTotal ?? 0;
   const localArenaWins = telemetry?.arenaWins ?? 0;
   const verifyBonus = localVerifyTotal >= 2 ? (localVerifyPassed / localVerifyTotal - 0.5) * 60 : 0;
   const outcomeBonus = verifyBonus + Math.min(45, localArenaWins * 12);
   return {
-    provider, fallbackElo, outcomeBonus,
+    provider, fallbackElo, outcomeBonus, imageBenchmark,
     score: {
       providerId: provider.id, providerName: provider.name, model, domainScores,
       localRuns: telemetry?.runs ?? 0, localVerifyPassed, localVerifyTotal, localArenaWins,
@@ -376,9 +418,15 @@ function rankCandidate(
   for (const candidate of candidates) {
     if (providerId !== undefined && candidate.provider.id !== providerId) continue;
     const elo = candidate.score.domainScores[domain]?.elo;
-    if (elo === undefined && requireRating) continue;
-    const points = (elo ?? candidate.fallbackElo) + candidate.outcomeBonus;
-    if (!best || points > best.points) best = { candidate, points };
+    const native = candidate.provider.nativeCapabilities?.includes(domain);
+    if (elo === undefined && requireRating && !native) continue;
+    const points = domain === "image" || (requireRating && elo === undefined)
+      ? elo ?? 0
+      : (elo ?? candidate.fallbackElo) + candidate.outcomeBonus;
+    const preferDefaultImageModel = domain === "image" && native && best?.points === points
+      && best.candidate.provider.id === candidate.provider.id
+      && candidate.score.model === candidate.provider.defaultModel;
+    if (!best || points > best.points || preferDefaultImageModel) best = { candidate, points };
   }
   return best;
 }
@@ -390,13 +438,16 @@ function toRecommendation(
   const model = override?.model ?? (provider.models?.length || provider.defaultModel ? score.model : undefined);
   const elo = score.domainScores[domain]?.elo;
   const localWinRate = verifyPassRate(score);
-  const evidence = [elo === undefined ? `${candidate.fallbackElo} estimated Elo` : `${elo} Elo`];
+  const imageBenchmark = domain === "image" ? candidate.imageBenchmark : undefined;
+  const evidence = [elo !== undefined ? `${elo} Elo`
+    : provider.nativeCapabilities?.includes(domain) ? `native ${domain} capability` : `${candidate.fallbackElo} estimated Elo`];
   if (localWinRate !== undefined) evidence.push(`${Math.round(localWinRate * 100)}% local verify pass`);
   return {
     domain, providerId: provider.id, providerName: provider.name,
     ...(model !== undefined ? { model } : {}),
     effort: override?.effort ?? score.recommendedEffort,
     ...(elo !== undefined ? { elo } : {}),
+    ...(imageBenchmark ? { arenaModel: imageBenchmark.modelSlug, arenaRank: imageBenchmark.rank } : {}),
     ...(localWinRate !== undefined ? { localWinRate } : {}),
     reason: `${reason} (${evidence.join(", ")})`,
   };
@@ -435,7 +486,11 @@ function selectSpecialist(
 }
 
 function ensureSeed(history: History): void {
-  if (history.listArenaRatings().entries.length === 0) {
+  const existing = history.listArenaRatings();
+  if (
+    existing.entries.length === 0
+    || (existing.source === BUILTIN_SOURCE && existing.entries.length < BUILTIN_ARENA_SEED.length)
+  ) {
     history.replaceArenaRatings(BUILTIN_ARENA_SEED, Date.now(), BUILTIN_SOURCE);
   }
 }
@@ -494,7 +549,7 @@ export class CapabilityMatrixEngine {
     const heading = "### Domain specialists";
     const lines: string[] = [];
     let bytes = Buffer.byteLength(heading);
-    for (const domain of PROMPT_DOMAINS) {
+    for (const domain of SPECIALIST_DOMAINS) {
       const item = snapshot.recommendations[domain];
       if (!item) continue;
       const model = item.model ? ` / ${markdownLabel(item.model)}` : "";
@@ -512,9 +567,13 @@ export class CapabilityMatrixEngine {
     const available = providers.filter((provider) => provider.available && provider.structured);
     const ratings = this.history.listArenaRatings();
     const indexed = indexRatings(ratings.entries);
+    const imageBenchmarks = bestImageBenchmarks(indexed);
     const scopedOutcomes = this.history.listModelOutcomes(workspacePath);
     const telemetry = collectTelemetry(available, scopedOutcomes, this.history.recentRuns(400));
-    const score = (provider: Provider, model: string) => scoreModel(provider, model, indexed, telemetry.get(modelKey(provider.id, model)));
+    const score = (provider: Provider, model: string) => {
+      const vendor = nativeImageVendor(provider);
+      return scoreModel(provider, model, indexed, telemetry.get(modelKey(provider.id, model)), vendor ? imageBenchmarks[vendor] : undefined);
+    };
     const candidates = available.flatMap((provider) => {
       const models = provider.models?.length ? provider.models : [provider.defaultModel ?? provider.id];
       return Array.from(new Set(models), (model) => score(provider, model));

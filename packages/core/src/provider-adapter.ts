@@ -1,5 +1,6 @@
 import type {
-  ApprovalDecision, ApprovalOption, ConversationMessage, EffortLevel, ExecutionMode, Provider, ToolKind, ToolMeta,
+  ApprovalDecision, ApprovalOption, ConversationMessage, EffortLevel, ExecutionMode, FileAttachment, MediaAttachment, Provider,
+  ToolKind, ToolMeta,
 } from "@ide/protocol";
 
 export const effortLevels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly EffortLevel[];
@@ -58,6 +59,8 @@ export interface AdapterRequest {
   signal: AbortSignal;
   output: AdapterOutput;
   messages?: readonly ConversationMessage[];
+  mediaAttachments?: readonly MediaAttachment[];
+  fileAttachments?: readonly FileAttachment[];
 }
 
 export interface ProviderAdapter {

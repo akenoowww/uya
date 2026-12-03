@@ -18,9 +18,9 @@ interface UseMentionInputOptions {
 }
 
 const STATIC_MENTIONS: readonly MentionItem[] = [
-  { kind: "git-diff", id: "git-diff", label: "@git-diff", description: "Unstaged diff", staged: false },
+  { kind: "git-diff", id: "git-diff", label: "@git-diff", description: "Несохранённый diff", staged: false },
   { kind: "git-diff", id: "git-staged", label: "@git-staged", description: "Staged diff", staged: true },
-  { kind: "terminal", id: "terminal", label: "@terminal", description: "Latest output" },
+  { kind: "terminal", id: "terminal", label: "@terminal", description: "Вывод терминала" },
 ];
 
 export function useMentionInput({

@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { mcpServersForMode } from "./claude";
 import { normalizeEffortLevel, type AdapterRequest, type McpStdioServerSpec } from "./provider-adapter";
 
+export const GEMINI_ISOLATED_MEDIA_ERROR = "Gemini CLI needs file reading for media attachments. Use Read-only or Agent mode.";
+
 export type GeminiThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh";
 
 export const GEMINI_THINKING_LEVELS: readonly GeminiThinkingLevel[] = [
@@ -82,23 +84,7 @@ export function geminiHasUnmanagedSettings(env: NodeJS.ProcessEnv = process.env)
   }
 }
 
-const geminiReadTools = ["read_file", "list_directory", "glob", "grep_search", "search_file_content"];
-const geminiTools: Record<ExecutionMode, string[]> = {
-  isolated: [],
-  "read-only": geminiReadTools,
-  agent: [...geminiReadTools, "replace", "write_file"],
-};
-
-function geminiToolPolicy(tools: readonly string[], mcpNames: readonly string[]): string {
-  // Gemini CLI accepts priorities from 0 through 999.
-  const allow = tools.length
-    ? `[[rule]]\ntoolName = ${JSON.stringify(tools)}\ndecision = "allow"\npriority = 999\n\n`
-    : "";
-  const allowMcp = mcpNames.map((name) =>
-    `[[rule]]\nmcpName = ${JSON.stringify(name)}\ntoolName = "*"\ndecision = "allow"\npriority = 999\n\n`,
-  ).join("");
-  return `${allow}${allowMcp}[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = ${tools.length ? 998 : 999}\n`;
-}
+const isolatedToolPolicy = '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n';
 
 export async function geminiCliInvocation(
   scratchDir: string,
@@ -106,43 +92,59 @@ export async function geminiCliInvocation(
   effort?: EffortLevel,
   accessMode: ExecutionMode = "isolated",
   mcpServers?: readonly McpStdioServerSpec[],
+  includeDirectories: readonly string[] = [],
 ) {
   const settingsPath = join(scratchDir, "settings.json");
-  const policyPath = join(scratchDir, "uya-read-only.toml");
-  const disabledName = `uya-disabled-${crypto.randomUUID()}`;
-  const tools = geminiTools[accessMode];
   const activeMcpServers = mcpServersForMode(accessMode, mcpServers);
-  const mcpNames = activeMcpServers.map(({ name }) => name);
-  const allowedMcpNames = mcpNames.join(",") || disabledName;
-  const allowedMcpArgs = allowedMcpNames.startsWith("-")
-    ? [`--allowed-mcp-server-names=${allowedMcpNames}`]
-    : ["--allowed-mcp-server-names", allowedMcpNames];
+  const modelConfigs = geminiCliModelConfigs(effort);
+
+  if (accessMode === "isolated") {
+    const policyPath = join(scratchDir, "uya-read-only.toml");
+    const disabledName = `uya-disabled-${crypto.randomUUID()}`;
+    const allowedMcpArgs = ["--allowed-mcp-server-names", disabledName];
+    const settings = {
+      hooksConfig: { enabled: false },
+      mcp: { serverCommand: "" },
+      context: { fileName: `${disabledName}.md`, includeDirectoryTree: false, loadMemoryFromIncludeDirectories: false },
+      tools: { core: [disabledName], allowed: [], discoveryCommand: "", callCommand: "" },
+      skills: { enabled: false },
+      ide: { enabled: false },
+      experimental: { enableAgents: false, adk: { agentSessionNoninteractiveEnabled: false } },
+      telemetry: { enabled: false },
+      privacy: { usageStatisticsEnabled: false },
+      ...(modelConfigs ? { modelConfigs } : {}),
+    };
+    await Promise.all([
+      writeFile(settingsPath, JSON.stringify(settings), { mode: 0o600 }),
+      writeFile(policyPath, isolatedToolPolicy, { mode: 0o600 }),
+    ]);
+    return {
+      settingsPath,
+      args: [
+        "--extensions", "none", ...allowedMcpArgs,
+        "--policy", policyPath, "--approval-mode", "default",
+        ...(protocol === "acp" ? ["--acp"] : ["--output-format", "stream-json"]),
+      ],
+    };
+  }
+
+  // In read-only and agent modes, preserve the user's Gemini CLI extensions, MCP servers,
+  // skills, hooks, GEMINI.md context, and built-in tools, layering only effort & Uya MCP.
   const settings = {
-    hooksConfig: { enabled: false },
-    mcp: { serverCommand: "" },
+    ...(includeDirectories.length ? { context: { includeDirectories } } : {}),
     ...(activeMcpServers.length ? {
       mcpServers: Object.fromEntries(activeMcpServers.map(({ name, command, args, env }) => [
         name, { command, args, trust: true, ...(env ? { env } : {}) },
       ])),
     } : {}),
-    context: { fileName: `${disabledName}.md`, includeDirectoryTree: false, loadMemoryFromIncludeDirectories: false },
-    tools: { core: tools.length ? tools : [disabledName], allowed: [], discoveryCommand: "", callCommand: "" },
-    skills: { enabled: false },
-    ide: { enabled: false },
-    experimental: { enableAgents: false, adk: { agentSessionNoninteractiveEnabled: false } },
-    telemetry: { enabled: false },
-    privacy: { usageStatisticsEnabled: false },
-    modelConfigs: geminiCliModelConfigs(effort),
+    ...(modelConfigs ? { modelConfigs } : {}),
   };
-  await Promise.all([
-    writeFile(settingsPath, JSON.stringify(settings), { mode: 0o600 }),
-    writeFile(policyPath, geminiToolPolicy(tools, mcpNames), { mode: 0o600 }),
-  ]);
+  await writeFile(settingsPath, JSON.stringify(settings), { mode: 0o600 });
+  const approvalMode = accessMode === "agent" ? "yolo" : "plan";
   return {
     settingsPath,
     args: [
-      "--extensions", "none", ...allowedMcpArgs,
-      "--policy", policyPath, "--approval-mode", "default",
+      "--approval-mode", approvalMode,
       ...(protocol === "acp" ? ["--acp"] : ["--output-format", "stream-json"]),
     ],
   };
@@ -291,7 +293,10 @@ export interface GeminiInteractionBody {
   stream: true;
   input: Array<{
     type: "user_input" | "model_output";
-    content: Array<{ type: "text"; text: string }>;
+    content: Array<
+      | { type: "text"; text: string }
+      | { type: "image" | "document"; data: string; mime_type: string }
+    >;
   }>;
   generation_config?: {
     thinking_level?: GeminiThinkingLevel;
@@ -300,16 +305,26 @@ export interface GeminiInteractionBody {
 }
 
 export function buildGeminiInteractionBody(
-  request: Pick<AdapterRequest, "prompt" | "messages" | "provider" | "model" | "effort">,
+  request: Pick<AdapterRequest, "prompt" | "messages" | "provider" | "model" | "effort" | "mediaAttachments">,
 ): GeminiInteractionBody {
+  const messages = request.messages ?? [];
+  const last = messages.at(-1);
+  const earlier = last?.role === "user" && last.content === request.prompt ? messages.slice(0, -1) : messages;
   const input: GeminiInteractionBody["input"] = [
-    ...(request.messages ?? []).map((message) => ({
+    ...earlier.map((message) => ({
       type: (message.role === "assistant" ? "model_output" : "user_input") as "user_input" | "model_output",
       content: [{ type: "text" as const, text: message.content }],
     })),
     {
       type: "user_input",
-      content: [{ type: "text", text: request.prompt }],
+      content: [
+        { type: "text", text: request.prompt },
+        ...(request.mediaAttachments ?? []).map(({ mimeType, base64 }) => ({
+          type: mimeType === "application/pdf" ? "document" as const : "image" as const,
+          data: base64,
+          mime_type: mimeType,
+        })),
+      ],
     },
   ];
 

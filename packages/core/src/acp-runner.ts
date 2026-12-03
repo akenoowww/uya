@@ -15,6 +15,7 @@ import {
   type AdapterApprovalPrompt, type AdapterRequest, type McpStdioServerSpec, type Usage,
 } from "./provider-adapter";
 import { AcpSessionPool, type AcpOptionMeta, type AcpSession } from "./session-pool";
+import { isSynapseToolName } from "./synapse-broker";
 
 type JsonObject = Record<string, unknown>;
 type RpcId = string | number | null;
@@ -161,7 +162,7 @@ function normalizeToolName(name: string): string {
 }
 
 const readTools = new Set(["read", "read_file", "list_dir", "list_directory", "list_files", "view_file"]);
-const searchTools = new Set(["search", "glob", "grep", "find_by_name", "search_files"]);
+const searchTools = new Set(["search", "glob", "grep", "find_by_name", "search_files", "search_web", "web_search"]);
 
 function namedToolKind(value: string | undefined): ToolKind | undefined {
   if (!value) return;
@@ -240,29 +241,41 @@ interface AcpToolCall extends Omit<ToolMeta, "name"> {
   reportedKind?: string;
 }
 
+function extractUyaMcpToolName(name?: string, title?: string): string | undefined {
+  const identifier = name?.trim() ?? title?.trim();
+  if (!identifier) return undefined;
+  const prefixed = /^(?:(?:run|call)\s+)?mcp(?:__|_|:|\/)uya(?:__|_|:|\/)([a-z0-9_]+)$/i.exec(identifier);
+  const suffix = prefixed?.[1]?.toLowerCase();
+  const candidate = suffix && !suffix.startsWith("uya_") ? `uya_${suffix}`
+    : suffix ?? identifier.replace("/", "_").toLowerCase();
+  return isSynapseToolName(candidate) ? candidate : undefined;
+}
+
 function describeTool(call: JsonObject, id: string | undefined, previous?: AcpToolCall): AcpToolCall {
   const raw = asObject(call.rawInput);
   const input = asObject(raw?.arguments) ?? asObject(raw?.input) ?? raw;
   const name = firstText(call.name, call.toolName, raw?.toolName, raw?.tool_name, raw?.tool, previous?.name);
-  const title = firstText(call.title, previous?.title)?.trim();
+  const rawTitle = firstText(call.title, previous?.title)?.trim();
+  const uyaTool = extractUyaMcpToolName(name, rawTitle);
+  const title = uyaTool && rawTitle && /^(?:run|call)\s+mcp_/i.test(rawTitle) ? uyaTool : rawTitle;
   const reportedKind = firstText(call.kind, previous?.reportedKind);
   const rawText = firstText(call.rawInput);
-  const command = [
+  const command = uyaTool ? undefined : [
     call.command, input?.command, input?.cmd, input?.commands, input?.argv, input?.script, raw?.command, raw?.cmd,
   ].map(commandText).find(Boolean) ?? previous?.command;
-  const kinds = [
+  const kinds = uyaTool ? ["other" as const] : [
     ...[reportedKind, name, title].map(namedToolKind),
     ...[firstText(raw?.name), firstText(input?.operation), firstText(input?.action), rawText].map(unsafeToolHint),
     previous?.kind,
   ];
-  const kind = kindForTool(kinds, command, input, reportedKind);
+  const kind = uyaTool ? "other" : kindForTool(kinds, command, input, reportedKind);
   return {
     id, name, title, kind, reportedKind,
     command: command ?? (kind === "shell" ? rawText : undefined),
     path: firstText(call.path, input?.path, input?.filePath, input?.file_path, input?.file,
       pathIn(call.locations), pathIn(call.content), previous?.path),
     detail: firstText(call.detail, call.description, previous?.detail),
-    summary: firstText(call.summary, asObject(call.rawOutput)?.summary, previous?.summary),
+    summary: firstText(call.summary, raw?.toolSummary, input?.toolSummary, asObject(call.rawOutput)?.summary, previous?.summary),
     status: toolStatus(call.status) ?? previous?.status ?? "running",
     output: toolOutput(call) ?? previous?.output,
   };
@@ -533,13 +546,13 @@ class AcpTurn {
     const once = options.find((option) => option.kind === "allow_once")?.id;
     const sessionOption = options.find((option) => option.kind === "allow_session")?.id;
     const toolName = tool.name?.trim() ?? tool.title ?? tool.kind;
-    if (this.hasUyaMcp && (toolName.startsWith("uya_") || toolName.startsWith("mcp__uya__"))) {
+    if (this.hasUyaMcp && extractUyaMcpToolName(tool.name, tool.title)) {
       // The Uya bridge authorizes each tool call using the current run's policy.
       this.reply(id, params, once ?? sessionOption);
       return;
     }
     if (isReadTool(tool.kind)) {
-      this.reply(id, params, once);
+      this.reply(id, params, once ?? sessionOption);
       return;
     }
     const grantKey = JSON.stringify([tool.kind, normalizeToolName(toolName)]);
@@ -603,11 +616,12 @@ class AcpTurn {
 async function initializeSession(
   session: AcpSession, connection: AcpConnection, servers: readonly McpStdioServerSpec[],
 ): Promise<string> {
-  await connection.request("initialize", {
+  const { result: initialization } = await connection.request("initialize", {
     protocolVersion: 1,
     clientCapabilities: {},
     clientInfo: { name: "uya", version: clientVersion },
   });
+  session.promptCapabilities = asObject(asObject(initialization?.agentCapabilities)?.promptCapabilities);
   const { result } = await connection.request("session/new", {
     cwd: session.cwd,
     mcpServers: servers.map(({ name, command, args, env }) => ({
@@ -661,8 +675,13 @@ function readUsage(session: AcpSession, result: JsonObject | undefined): Usage {
   if (session.model) usage.model = session.model;
   const stats = asObject(result?.usage);
   if (stats) {
-    usage.inputTokens = tokenCount(stats.inputTokens ?? stats.input_tokens);
-    const cached = tokenCount(stats.cachedInputTokens ?? stats.cached_input_tokens ?? stats.cacheReadInputTokens);
+    const rawInput = tokenCount(stats.inputTokens ?? stats.input_tokens);
+    const separateCachedRead = tokenCount(stats.cachedReadTokens ?? stats.cached_read_tokens);
+    const cached = tokenCount(stats.cachedInputTokens ?? stats.cached_input_tokens ?? stats.cacheReadInputTokens)
+      ?? separateCachedRead;
+    usage.inputTokens = rawInput !== undefined && separateCachedRead !== undefined
+      ? rawInput + separateCachedRead
+      : rawInput;
     if (cached !== undefined) usage.cachedInputTokens = cached;
     usage.outputTokens = tokenCount(stats.outputTokens ?? stats.output_tokens);
   }
@@ -679,16 +698,24 @@ async function promptSession(
   const priorSessionId = session.sessionId;
   const servers = connection.stageMcpServers(activeMcpServers);
   const sessionId = priorSessionId ?? await initializeSession(session, connection, servers);
+  const media = request.mediaAttachments ?? [];
+  if (media.length && session.promptCapabilities?.image !== true) {
+    throw new AdapterError(`${request.provider.name} does not support image attachments in this session.`);
+  }
   await configureModel(session, connection, sessionId, request.model);
   await configureEffort(session, connection, sessionId, normalizeEffortLevel(request.effort));
   request.signal.throwIfAborted();
   const prompt = priorSessionId ? request.prompt : promptForCli(request.prompt, request.messages);
   const reply = await connection.request("session/prompt", {
     sessionId,
-    prompt: [{ type: "text", text: encode ? encode(prompt) : prompt }],
+    prompt: [
+      { type: "text", text: encode ? encode(prompt) : prompt },
+      ...media.map(({ mimeType, base64 }) => ({ type: "image", mimeType, data: base64 })),
+    ],
   });
   request.signal.throwIfAborted();
   if (reply.result?.stopReason === "cancelled") throw new AcpRpcError("The run was cancelled by the provider.");
+  if (reply.result?.stopReason === "refusal") throw new AcpRpcError("The provider refused to complete the request.");
   request.output.raw(reply.line);
   return readUsage(session, reply.result);
 }
@@ -748,15 +775,18 @@ async function throwRunError(
 
 export async function runAcpCli(request: AdapterRequest, options: AcpRunOptions): Promise<Usage> {
   const { provider, model, signal } = request;
+  if (request.mediaAttachments?.some(({ mimeType }) => !mimeType.startsWith("image/"))) {
+    throw new AdapterError(`${provider.name} only supports image attachments.`);
+  }
   const executable = options.command ?? provider.command;
   if (!executable) throw new AdapterError("This provider has no executable for structured runs.");
   if (model && !isSafeCliModelName(model)) throw new AdapterError("Invalid model name.");
   signal.throwIfAborted();
 
   const cwd = request.workingDirectory ?? request.workspacePath;
-  const accessMode = cwd ? normalizeExecutionMode(request.accessMode) ?? "isolated" : "isolated";
+  const accessMode = normalizeExecutionMode(request.accessMode) ?? "isolated";
   const activeMcpServers = mcpServersForMode(accessMode, request.mcpServers);
-  const mcpKey = cwd && request.conversationKey !== undefined ? mcpSessionKey(activeMcpServers) : undefined;
+  const mcpKey = request.conversationKey !== undefined ? mcpSessionKey(activeMcpServers) : undefined;
   const pool = options.pool ?? sharedPool;
   const scope = { providerId: provider.id, conversationKey: request.conversationKey, cwd, accessMode };
   const spawnChild = (sessionCwd: string) => {

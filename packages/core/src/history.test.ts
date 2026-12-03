@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ArenaSummary, RunSummary } from "@ide/protocol";
 import { estimateRunCostUsd, History, type StoredCheckpoint } from "./history";
+import { conversationMessages } from "./conversation";
 
 const project = "/synthetic/project";
 const otherProject = "/synthetic/other";
@@ -129,6 +130,51 @@ test("forks through the selected run and rewrites run IDs in persisted events", 
     expect(db.query("SELECT json_extract(input, '$.conversationId') AS conversationId FROM runs WHERE id = ?").get(firstCloneId))
       .toEqual({ conversationId: fork.conversationId });
     expect(db.query("SELECT run_id FROM raw_events").all()).toEqual([{ run_id: second.id }]);
+  });
+});
+
+test("retains attachment summaries and only media metadata across forks, titles, and deletion", () => {
+  withHistory((history, filepath) => {
+    const conversationId = "attachments";
+    const summary = { name: "screenshot.png", kind: "image" as const, mimeType: "image/png", bytes: 7 };
+    const run: RunSummary = {
+      id: "media", providerId: "fixture", status: "succeeded", startedAt: 1,
+      conversationId, prompt: "", attachments: [summary],
+    };
+    history.create(run, { prompt: "", mediaAttachments: [{ ...summary, base64: "Zml4dHVyZQ==" }] }, project);
+    addRun(history, { id: "other", conversationId, prompt: "Different workspace" }, otherProject);
+    expect(history.conversations(1, { workspacePath: project })[0].title).toBe("[image] screenshot.png");
+    expect(() => history.renameConversation(conversationId, undefined, "Missing scope"))
+      .toThrow(expect.objectContaining({ code: -32004 }));
+    expect(history.renameConversation(conversationId, project, " Custom  title ")).toEqual({ id: conversationId, title: "Custom  title" });
+    expect(history.renameConversation(conversationId, project, "Second title").title).toBe("Second title");
+    expect(history.conversations(1, { workspacePath: project })[0].title).toBe("Second title");
+    expect(history.conversations(1, { workspacePath: otherProject })[0].title).toBe("Different workspace");
+    const fork = history.forkConversation(conversationId, project);
+    expect(fork.runs[0].run.attachments).toEqual([summary]);
+    using db = new Database(filepath, { readonly: true });
+    for (const id of [run.id, fork.runs[0].run.id]) {
+      const row = db.query<{ input: string }, [string]>("SELECT input FROM runs WHERE id = ?").get(id);
+      expect(JSON.parse(row!.input)).toMatchObject({ mediaAttachments: [summary] });
+      expect(row?.input).not.toContain("base64");
+    }
+    expect(history.deleteConversation(conversationId, project)).toBe(true);
+    expect(db.query("SELECT title FROM conversation_titles").all()).toEqual([]);
+    expect(history.conversations(1, { workspacePath: otherProject })[0].title).toBe("Different workspace");
+  });
+});
+
+test("restores the user's prompt and attached filenames together in a follow-up turn", () => {
+  withHistory((history) => {
+    const run = addRun(history, {
+      id: "image", conversationId: "discussion", prompt: "Describe this screenshot",
+      attachments: [{ kind: "image", name: "screen.png", mimeType: "image/png", bytes: 7 }],
+    }, project);
+    history.append(run.id, { type: "text", text: "A window." });
+    const messages = conversationMessages(history.conversation("discussion", project, 10), "What was the filename?");
+    expect(messages[0].role).toBe("user");
+    expect(messages[0].content).toContain(run.prompt);
+    expect(messages[0].content).toContain('"screen.png"');
   });
 });
 

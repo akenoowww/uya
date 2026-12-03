@@ -29,6 +29,8 @@ interface CliDefinition {
   supportedModes?: ExecutionMode[];
   supportsPersistentSession?: boolean;
   supportsMcp?: boolean;
+  supportsImageInput?: boolean;
+  supportsDocumentInput?: boolean;
   blocked?: () => string | undefined;
   detail?: string;
 }
@@ -46,6 +48,7 @@ function cliAdapter(
   {
     id, name, command: configured, terminalArgs, prepare, run: customRun,
     closeSession, shutdown, supportedModes, supportsPersistentSession, supportsMcp, blocked, detail,
+    supportsImageInput, supportsDocumentInput,
   }: CliDefinition,
   discoverModels: CliModelDiscoverer,
 ): ProviderAdapter {
@@ -93,10 +96,13 @@ function cliAdapter(
         supportedEfforts: discovered && (discovered.supportedEfforts ?? fallbackCliEfforts(id)),
         defaultEffort: discovered?.defaultEffort,
         modelEfforts: discovered?.modelEfforts,
+        supportsImageInput, supportsDocumentInput,
         ...(canStructure ? {
           supportedModes: supportedModes ?? ["isolated"],
           supportsPersistentSession: Boolean(supportsPersistentSession),
           ...(supportsMcp ? { supportsMcp: true } : {}),
+          nativeCapabilities: discovered?.nativeCapabilities,
+          nativeTools: discovered?.nativeTools,
         } : {}),
         detail: unavailable ?? detail,
       };
@@ -118,10 +124,11 @@ interface RuntimeDefinition {
   discoverModels: () => Promise<string[]>;
   generate: (model: string, request: AdapterRequest) => Promise<Usage>;
   supportedEfforts: EffortLevel[];
+  supportsImageInput?: boolean;
 }
 
 function runtimeAdapter({
-  id, name, executable: configured, discoverModels, generate, supportedEfforts,
+  id, name, executable: configured, discoverModels, generate, supportedEfforts, supportsImageInput,
 }: RuntimeDefinition): ProviderAdapter {
   return {
     id,
@@ -133,6 +140,7 @@ function runtimeAdapter({
         available: Boolean(command) || models.length > 0,
         terminal: Boolean(command),
         structured: models.length > 0,
+        supportsImageInput,
         supportedEfforts: models.length ? supportedEfforts : undefined,
         ...(models.length ? { supportedModes: ["isolated"] as ExecutionMode[], supportsPersistentSession: false } : {}),
         detail: models.length ? undefined : "Start its local inference server with a local model",
@@ -193,8 +201,10 @@ export class ProviderRegistry {
       id, name, executable: command,
       discoverModels: () => discoverLocal(id),
       supportedEfforts: ["low", "medium", "high"],
+      supportsImageInput: id === "llamacpp" || id === "lmstudio",
       generate: (model, request) => runLocalRuntime(
         id, model, request.messages ?? request.prompt, request.signal, request.output, undefined, request.effort,
+        request.mediaAttachments,
       ),
     });
 
@@ -205,23 +215,28 @@ export class ProviderRegistry {
       cli({
         id: "codex", name: "Codex", command: "codex", prepare: prepareCodex,
         supportedModes: workspaceModes, supportsPersistentSession: true, supportsMcp: true,
+        supportsImageInput: true,
       }),
       cli({
         id: "claude", name: "Claude Code", command: "claude", prepare: prepareClaude,
         supportedModes: workspaceModes, supportsPersistentSession: true, supportsMcp: true,
+        supportsImageInput: true, supportsDocumentInput: true,
       }),
       cli({
         id: "antigravity", name: "Antigravity", command: "agy", run: runAntigravity,
         closeSession: closeAcpConversation, shutdown: shutdownAcpSessions,
         supportedModes: workspaceModes, supportsPersistentSession: true, supportsMcp: true,
+        supportsImageInput: true,
       }),
       cli({
         id: "gemini", name: "Gemini CLI", command: "gemini", prepare: prepareGeminiCli, blocked: geminiBlocked,
         supportedModes: workspaceModes, supportsPersistentSession: false, supportsMcp: true,
+        supportsImageInput: true, supportsDocumentInput: true,
       }),
       cli({
         id: "gemini-api", name: "Gemini API", command: "gemini-api", terminalArgs: ["explore"], prepare: prepareGeminiApi,
         supportedModes: ["isolated"], supportsPersistentSession: false,
+        supportsImageInput: true, supportsDocumentInput: true,
       }),
       cli({
         id: "qwen", name: "Qwen Code", command: "qwen", prepare: prepareQwen,
@@ -230,6 +245,7 @@ export class ProviderRegistry {
       cli({
         id: "opencode", name: "OpenCode", command: "opencode", prepare: prepareOpenCode, blocked: openCodeBlocked,
         supportedModes: workspaceModes, supportsPersistentSession: false, supportsMcp: true,
+        supportsImageInput: true, supportsDocumentInput: true,
         detail: "Structured uses authentication from the CLI environment. Saved profiles are available in Terminal.",
       }),
       cli({ id: "kimi", name: "Kimi Code", command: "kimi" }),
@@ -240,10 +256,11 @@ export class ProviderRegistry {
         id: "ollama", name: "Ollama", executable: "ollama",
         discoverModels: discoverOllama,
         supportedEfforts: ["minimal", "low", "medium", "high"],
-        generate: (model, { messages, prompt, signal, output, effort }) => runOllama(
+        supportsImageInput: true,
+        generate: (model, { messages, prompt, signal, output, effort, mediaAttachments }) => runOllama(
           model, messages ?? prompt, signal,
           (text) => output.emit("text", text), output.raw, undefined,
-          (text) => output.emit("thinking", text), effort,
+          (text) => output.emit("thinking", text), effort, mediaAttachments,
         ),
       }),
     ];

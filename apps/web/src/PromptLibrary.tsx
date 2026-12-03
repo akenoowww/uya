@@ -191,7 +191,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
                           {document.ref.path}
                         </Text>
                         {document.providerId && <Badge size="xs" variant="outline" color="gray">{document.providerId}</Badge>}
-                        {document.effort && <Badge size="xs" variant="light" color="iris">{EFFORT_META[document.effort].label}</Badge>}
+                        {document.effort && <Badge size="xs" variant="light" color="brand">{EFFORT_META[document.effort].label}</Badge>}
                         {document.mode && <Badge size="xs" variant="light" color="gray">{document.mode}</Badge>}
                       </Group>
                       <ActionIcon
@@ -209,7 +209,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
                     </Group>
                     {document.parseError ? <Alert color="red" variant="light">{document.parseError}</Alert> : (
                       <Stack gap="xs">
-                        <Paper p="xs" withBorder bg="dark.9">
+                        <Paper p="xs" withBorder bg="var(--uya-bg-code)">
                           <pre className="prompt-preview">{document.body}</pre>
                         </Paper>
                         {document.variables.map(({ name }) => (
@@ -226,7 +226,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
                         <Group>
                           <Button
                             type="submit"
-                            color="iris"
+                            color="brand"
                             size="compact-xs"
                             loading={busy}
                             rightSection={<ArrowUpRight size={14} />}
@@ -279,7 +279,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
                   onChange={(event) => setDraft({ ...draft, source: event.currentTarget.value })}
                 />
                 <Group gap="xs">
-                  <Button type="submit" color="iris" size="compact-xs" loading={busy}>Save prompt</Button>
+                  <Button type="submit" color="brand" size="compact-xs" loading={busy}>Save prompt</Button>
                   <Button variant="default" size="compact-xs" disabled={busy} onClick={() => { setDraft(null); setDocumentError(""); }}>
                     Cancel
                   </Button>

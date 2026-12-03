@@ -4,11 +4,14 @@ import { parseAccessModeArg } from "./components/AccessModePicker";
 import { parseEffortArg, resolveSupportedEfforts } from "./components/EffortPicker";
 import { buildJudgePrompt, extractRunReplyText } from "./components/JudgeModal";
 import { extractMentionQuery } from "./components/MentionMenu";
+import { isEnterSubmit } from "./shortcuts";
+import type { Bridge } from "./bridge";
+import { createWorkbench } from "./workbench";
 import { matchSlashSuggestions, parseSlashInvocation } from "./slashCommands";
 import { clearTerminalSession, readLatestTerminalOutput, recordTerminalOutput, stripAnsi } from "./terminalBuffer";
 import {
-  estimateContextBudget, formatDurationCompact, paneDisplayTitle, resolveAccessMode,
-  resolveModel, routingTargets,
+  estimateContextBudget, formatDurationCompact, isSubagentRunForConversation, paneDisplayTitle,
+  resolveAccessMode, resolveModel, routingTargets, sortSidebarProjects,
 } from "./workbenchStore";
 import type { DockSnapshot } from "./workbenchStore";
 
@@ -170,13 +173,15 @@ test("terminalBuffer strips ANSI escape codes and tracks latest session output",
   clearTerminalSession("term-test-1");
 });
 
-test("resolveAccessMode defaults workspace panes to read-only when supported and falls back to isolated", () => {
+test("resolveAccessMode respects agent and read-only modes with or without a workspace and falls back for chat-only providers", () => {
   const agentProvider: Provider = { ...codex, supportedModes: ["isolated", "read-only", "agent"] };
   const chatOnlyProvider: Provider = { ...ollama, supportedModes: ["isolated"] };
 
-  expect(resolveAccessMode(agentProvider, undefined, true)).toBe("read-only");
+  expect(resolveAccessMode(agentProvider, undefined, true)).toBe("agent");
+  expect(resolveAccessMode(agentProvider, "read-only", true)).toBe("read-only");
   expect(resolveAccessMode(agentProvider, "agent", true)).toBe("agent");
-  expect(resolveAccessMode(agentProvider, "agent", false)).toBe("isolated");
+  expect(resolveAccessMode(agentProvider, "agent", false)).toBe("agent");
+  expect(resolveAccessMode(agentProvider, "isolated", false)).toBe("isolated");
   expect(resolveAccessMode(chatOnlyProvider, "agent", true)).toBe("isolated");
   expect(parseAccessModeArg("explore")).toBe("read-only");
   expect(parseAccessModeArg("agent")).toBe("agent");
@@ -210,4 +215,123 @@ test("v0.4.0 slash commands parse cleanly", () => {
     command: expect.objectContaining({ name: "undo" }),
     arg: "",
   });
+});
+
+test("sortSidebarProjects orders purely by latest conversation activity without jumping on folder click", () => {
+  const activity = new Map([
+    ["/work/ide", 3000],
+    ["/work/bazis", 2000],
+    ["/work/soup", 1000],
+  ]);
+
+  // Clicking /work/soup changes recentWorkspaces order, NOT conversation timestamps -> order stays identical.
+  expect(sortSidebarProjects(["/work/soup", "/work/ide", "/work/bazis"], activity))
+    .toEqual(["/work/ide", "/work/bazis", "/work/soup"]);
+  expect(sortSidebarProjects(["/work/bazis", "/work/soup", "/work/ide"], activity))
+    .toEqual(["/work/ide", "/work/bazis", "/work/soup"]);
+
+  // Projects without chats yet break ties alphabetically at the bottom.
+  expect(sortSidebarProjects(["/work/zeta", "/work/alpha", "/work/soup", "/work/ide"], activity))
+    .toEqual(["/work/ide", "/work/soup", "/work/alpha", "/work/zeta"]);
+});
+
+test("isSubagentRunForConversation matches only subagents from the active chat and workspace", () => {
+  expect(isSubagentRunForConversation(
+    { workspacePath: "/work/ide", conversationId: "sub_conv-123_codex-1" },
+    "/work/ide",
+    "conv-123",
+  )).toBe(true);
+
+  expect(isSubagentRunForConversation(
+    { workspacePath: "/work/ide", conversationId: "sub_conv-999_codex-1" },
+    "/work/ide",
+    "conv-123",
+  )).toBe(false);
+
+  expect(isSubagentRunForConversation(
+    { workspacePath: "/work/other", conversationId: "sub_conv-123_codex-1" },
+    "/work/ide",
+    "conv-123",
+  )).toBe(false);
+
+  // Legacy runs without a conversationId must not leak into unrelated chats.
+  expect(isSubagentRunForConversation(
+    { workspacePath: "/work/ide", conversationId: undefined },
+    "/work/ide",
+    "conv-123",
+  )).toBe(false);
+});
+
+test("resolveAccessMode never escalates permissions when requested mode is unsupported", () => {
+  const agentAndIsolatedOnly: Provider = { ...codex, supportedModes: ["isolated", "agent"] };
+  expect(resolveAccessMode(agentAndIsolatedOnly, "read-only", true)).toBe("isolated");
+  expect(resolveAccessMode(agentAndIsolatedOnly, "isolated", true)).toBe("isolated");
+});
+
+test("isEnterSubmit blocks IME composition even when metaKey or ctrlKey is pressed", () => {
+  const makeEvent = (overrides: Partial<React.KeyboardEvent<HTMLTextAreaElement>>) => ({
+    key: "Enter",
+    shiftKey: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    keyCode: 13,
+    nativeEvent: { isComposing: false },
+    ...overrides,
+  }) as unknown as React.KeyboardEvent<HTMLTextAreaElement>;
+
+  expect(isEnterSubmit(makeEvent({}))).toBe(true);
+  expect(isEnterSubmit(makeEvent({ shiftKey: true }))).toBe(false);
+  expect(isEnterSubmit(makeEvent({ metaKey: true }))).toBe(true);
+  expect(isEnterSubmit(makeEvent({ metaKey: true, nativeEvent: { isComposing: true } as KeyboardEvent }))).toBe(false);
+  expect(isEnterSubmit(makeEvent({ keyCode: 229 }))).toBe(false);
+});
+
+test("attachment and work-mode slash commands parse cleanly", () => {
+  expect(parseSlashInvocation("/attach")).toEqual({
+    command: expect.objectContaining({ name: "attach" }),
+    arg: "",
+  });
+  expect(parseSlashInvocation("/file")).toEqual({
+    command: expect.objectContaining({ name: "attach" }),
+    arg: "",
+  });
+  expect(parseSlashInvocation("/team")).toEqual({
+    command: expect.objectContaining({ name: "team" }),
+    arg: "",
+  });
+  expect(parseSlashInvocation("/single")).toEqual({
+    command: expect.objectContaining({ name: "single" }),
+    arg: "",
+  });
+  expect(parseSlashInvocation("/race")).toEqual({
+    command: expect.objectContaining({ name: "arena" }),
+    arg: "",
+  });
+});
+
+test("changing chats clears attached native files", async () => {
+  const workbench = createWorkbench();
+  const file = { id: "archive", name: "sample.zip", path: "/fixture/sample.zip", bytes: 64 };
+  const bridge = { rpc: async () => [] } as unknown as Bridge;
+  workbench.store.setState({ bridge, fileAttachments: [file] });
+  await workbench.openThread({
+    id: "another-chat", title: "Another chat", providerId: "fixture", workspacePath: null,
+    lastRunAt: 0, lastStatus: "succeeded", turnCount: 1,
+  });
+  expect(workbench.store.getState().fileAttachments).toEqual([]);
+});
+
+test("failed workspace close keeps the active project and its draft", async () => {
+  const workbench = createWorkbench();
+  const workspace = { name: "fixture", path: "/fixture" };
+  const bridge = {
+    rpc: async (method: string) => {
+      if (method === "workspace.close") throw new Error("close failed");
+      return null;
+    },
+  } as unknown as Bridge;
+  workbench.store.setState({ bridge, workspace, composer: "unsent message" });
+  await workbench.closeProject();
+  expect(workbench.store.getState()).toMatchObject({ workspace, composer: "unsent message", error: "close failed" });
 });

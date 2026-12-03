@@ -103,6 +103,30 @@ describe("local runtime adapters", () => {
     expect(lines.join("\n")).not.toContain("fixture-opaque");
   });
 
+  test.each(["lmstudio", "llamacpp"] as const)("sends OpenAI image_url parts on the last user message for %s", async (id) => {
+    const { output } = collect();
+    const image = { name: "image.png", mimeType: "image/png", base64: "aW1hZ2U=", bytes: 5 };
+    const messages = [
+      { role: "user", content: "Earlier" }, { role: "assistant", content: "Reply" }, { role: "user", content: "Current" },
+    ] as const;
+    const signal = new AbortController().signal;
+    await runLocalRuntime(id, "fixture", messages, signal, output, async (_url, init) => {
+      if (init.method === "GET") return id === "llamacpp" ? modelList([{ id: "fixture", owned_by: "llamacpp" }]) :
+        Response.json({ models: [{ type: "llm", format: "gguf", loaded_instances: [{ id: "fixture" }] }] });
+      expect(JSON.parse(String(init.body)).messages).toEqual([
+        ...messages.slice(0, -1), { role: "user", content: [
+          { type: "text", text: "Current" }, { type: "image_url", image_url: { url: "data:image/png;base64,aW1hZ2U=" } },
+        ] },
+      ]);
+      return stream('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    }, undefined, [image]);
+    const noFetch = async () => { throw new Error("Unexpected request"); };
+    await expect(runLocalRuntime(id, "fixture", messages, signal, output, noFetch, undefined,
+      [{ ...image, mimeType: "application/pdf" }])).rejects.toThrow(/only supports image/);
+    await expect(runLocalRuntime("mlx", "fixture", messages, signal, output, noFetch, undefined,
+      [image])).rejects.toThrow(/MLX LM does not support media/);
+  });
+
   test.each([
     ["minimal", "low"], ["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "high"], ["max", "high"],
   ] as const)("sends local effort %s as reasoning_effort=%s", async (effort, expected) => {

@@ -1,6 +1,6 @@
-import type { ConversationMessage, EffortLevel } from "@ide/protocol";
+import type { ConversationMessage, EffortLevel, MediaAttachment } from "@ide/protocol";
 import { fetchLoopback, type LoopbackFetch } from "./loopback-http";
-import { normalizeEffortLevel } from "./provider-adapter";
+import { AdapterError, normalizeEffortLevel } from "./provider-adapter";
 
 const ports = {
   llamacpp: [9931, 8080],
@@ -18,6 +18,10 @@ type Output = {
   raw(line: string): void;
 };
 type LocalEndpoint = { origin: string; models: string[] };
+type RuntimeMessage = {
+  role: ConversationMessage["role"];
+  content: string | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }>;
+};
 
 const DISCOVERY_TIMEOUT_MS = 2_000;
 const MAX_RESPONSE_CHARS = 1_048_576;
@@ -228,8 +232,29 @@ export async function runLocalRuntime(
   output: Output,
   fetchRuntime: FetchRuntime = fetchLoopback,
   effort?: EffortLevel,
+  mediaAttachments?: readonly MediaAttachment[],
 ): Promise<Usage> {
   signal.throwIfAborted();
+  const conversation: readonly ConversationMessage[] = typeof messages === "string"
+    ? [{ role: "user", content: messages }] : messages;
+  let requestMessages: readonly RuntimeMessage[] = conversation;
+  if (mediaAttachments?.length) {
+    if (id === "mlx") throw new AdapterError("MLX LM does not support media attachments.");
+    if (mediaAttachments.some(({ mimeType }) => !mimeType.startsWith("image/"))) {
+      throw new AdapterError("This local runtime only supports image attachments.");
+    }
+    const lastUser = conversation.findLastIndex(({ role }) => role === "user");
+    if (lastUser === -1) throw new AdapterError("A user message is required for image attachments.");
+    requestMessages = conversation.map((message, index): RuntimeMessage => index === lastUser ? {
+      role: "user",
+      content: [
+        { type: "text", text: message.content },
+        ...mediaAttachments.map(({ mimeType, base64 }) => ({
+          type: "image_url" as const, image_url: { url: `data:${mimeType};base64,${base64}` },
+        })),
+      ],
+    } : message);
+  }
   const endpoints = await discoverEndpoints(id, AbortSignal.any([signal, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)]), fetchRuntime);
   signal.throwIfAborted();
   const endpoint = endpoints.find(({ models }) => models.includes(model));
@@ -243,7 +268,7 @@ export async function runLocalRuntime(
     signal,
     body: JSON.stringify({
       model,
-      messages: typeof messages === "string" ? [{ role: "user", content: messages }] : messages,
+      messages: requestMessages,
       stream: true,
       stream_options: { include_usage: true },
       reasoning_effort: level ? reasoningLevels[level] : undefined,

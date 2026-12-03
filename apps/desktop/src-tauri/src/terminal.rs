@@ -248,11 +248,7 @@ fn forward_output(
 }
 
 #[cfg(not(unix))]
-fn forward_output(
-    mut reader: Box<dyn Read + Send>,
-    session: &Session,
-    events: &Channel<PtyEvent>,
-) {
+fn forward_output(mut reader: Box<dyn Read + Send>, session: &Session, events: &Channel<PtyEvent>) {
     let mut buffer = [0_u8; 4096];
     while !session.closing.load(Ordering::Acquire) {
         match reader.read(&mut buffer) {
@@ -299,8 +295,8 @@ fn resolve_program(program: &str, paths: Option<&OsString>) -> Option<PathBuf> {
     let extensions: Vec<String> = {
         let mut exts = vec![String::new()];
         if path.extension().is_none() {
-            let pathext = std::env::var("PATHEXT")
-                .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
+            let pathext =
+                std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
             for ext in pathext.split(';').filter(|ext| !ext.is_empty()) {
                 exts.push(ext.to_ascii_lowercase());
             }

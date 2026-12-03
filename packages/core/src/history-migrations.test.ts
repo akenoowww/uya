@@ -105,7 +105,7 @@ test("upgrades v0.1 history, preserves rows and settings, and reopens the same h
       expect(reopened.get(interruptedRun.id)?.events.length).toBe(1);
       expect(reopened.get(legacyRun.id)?.events).toEqual([legacyEvent]);
       using db = new Database(filepath, { readonly: true });
-      expect(readVersion(db)).toBe(5);
+      expect(readVersion(db)).toBe(6);
       expect(db.query("SELECT line FROM raw_events").get()).toEqual({ line: "synthetic raw frame" });
     } finally {
       reopened.close();
@@ -131,7 +131,7 @@ test("adopts an unversioned preview that already contains scoped conversation ro
         { run: legacyRun, events: [legacyEvent] },
       ]);
       using db = new Database(filepath, { readonly: true });
-      expect(readVersion(db)).toBe(5);
+      expect(readVersion(db)).toBe(6);
     } finally {
       history.close();
     }
@@ -167,7 +167,7 @@ test("upgrades v0.2.1 history and backfills searchable prompts and ordered text 
       expect(history.list(10, { query: "unsearchable" })).toEqual([]);
       expect(history.conversations(10, { query: "backfill" }).map(({ id }) => id)).toEqual(["legacy-thread"]);
       using db = new Database(filepath, { readonly: true });
-      expect(readVersion(db)).toBe(5);
+      expect(readVersion(db)).toBe(6);
       expect(db.query("SELECT run_id, prompt, response FROM run_search ORDER BY run_id").all()).toEqual([
         { run_id: interruptedRun.id, prompt: interruptedRun.prompt, response: "" },
         { run_id: legacyRun.id, prompt: legacyRun.prompt, response: "Synthetic legacy response backfill" },
@@ -177,6 +177,40 @@ test("upgrades v0.2.1 history and backfills searchable prompts and ordered text 
     }
   });
 });
+
+test("upgrades v5 with workspace-scoped conversation titles that survive reopen", () => {
+  withFixture((dir, filepath) => {
+    const workspace = "/synthetic/project";
+    const run = { ...legacyRun, conversationId: "legacy-thread" };
+    const initial = new History(dir);
+    try {
+      initial.create(run, { prompt: run.prompt }, workspace);
+    } finally {
+      initial.close();
+    }
+    {
+      using db = new Database(filepath);
+      db.exec("DROP TRIGGER conversation_title_cleanup; DROP TABLE conversation_titles; PRAGMA user_version = 5;");
+    }
+    const upgraded = new History(dir);
+    try {
+      expect(upgraded.conversations(1)[0].title).toBe(run.prompt);
+      expect(upgraded.renameConversation("legacy-thread", workspace, "  Renamed  ")).toEqual({
+        id: "legacy-thread", title: "Renamed",
+      });
+    } finally {
+      upgraded.close();
+    }
+    const reopened = new History(dir);
+    try {
+      expect(reopened.conversations(1, { workspacePath: workspace })[0].title).toBe("Renamed");
+      using db = new Database(filepath, { readonly: true });
+      expect(readVersion(db)).toBe(6);
+    } finally {
+      reopened.close();
+    }
+  });
+}, diskTestTimeoutMs);
 
 test("refuses newer and unsupported versions before changing history or journal mode", () => {
   for (const [version, code] of [[99, "history_schema_newer"], [-1, "history_schema_unsupported"]] as const) {

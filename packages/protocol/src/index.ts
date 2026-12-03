@@ -1,3 +1,5 @@
+export { isProtectedWorkspacePath } from "./workspace-file-policy";
+
 export type EffortLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ExecutionMode = "isolated" | "read-only" | "agent";
 export type ToolKind = "read" | "search" | "edit" | "write" | "shell" | "fetch" | "other";
@@ -43,13 +45,32 @@ export interface ArtifactItem {
   createdAt: number;
 }
 
+export interface SynapseCallCritique {
+  reviewer: string;
+  providerId?: string;
+  lens: string;
+  findings: string;
+}
+
 export interface SynapseCallInfo {
   id: string;
   kind: "consult" | "red_team" | "capability" | "verify" | "handoff";
   target: string;
+  title?: string;
+  subagentId?: string;
   domain?: CapabilityDomain;
   status: "running" | "done" | "error";
   summary?: string;
+  task?: string;
+  reply?: string;
+  providerId?: string;
+  providerName?: string;
+  model?: string;
+  effort?: EffortLevel;
+  accessMode?: ExecutionMode;
+  startedAt?: number;
+  durationMs?: number;
+  critiques?: SynapseCallCritique[];
   childRunId?: string;
 }
 
@@ -109,7 +130,36 @@ export interface Provider {
   supportedModes?: ExecutionMode[];
   supportsPersistentSession?: boolean;
   supportsMcp?: boolean;
+  supportsImageInput?: boolean;
+  supportsDocumentInput?: boolean;
+  nativeCapabilities?: CapabilityDomain[];
+  nativeTools?: string[];
   detail?: string;
+}
+
+export type MediaAttachmentKind = "image" | "document";
+
+export interface MediaAttachment {
+  name: string;
+  mimeType: string;
+  base64: string;
+  bytes: number;
+  kind?: MediaAttachmentKind;
+}
+
+export interface FileAttachment {
+  name: string;
+  path: string;
+  bytes?: number;
+  mimeType?: string;
+}
+
+export interface RunAttachmentSummary {
+  name: string;
+  kind: "file" | "image" | "document" | "context";
+  mimeType?: string;
+  bytes?: number;
+  path?: string;
 }
 
 export interface CustomProviderInput {
@@ -146,6 +196,8 @@ export interface RunInput {
   arenaSlotId?: string;
   createCheckpoint?: boolean;
   synapseEnabled?: boolean;
+  orchestratorMode?: "team" | "direct";
+  teamProviderIds?: string[];
   workbenchSnapshot?: WorkbenchSnapshot;
   originActor?: OriginActor;
   broadcastGroupId?: string;
@@ -153,6 +205,8 @@ export interface RunInput {
   prompt: string;
   contextPaths?: string[];
   attachments?: TextContext[];
+  mediaAttachments?: MediaAttachment[];
+  fileAttachments?: FileAttachment[];
   selection?: EditorSelection;
   mode?: RoutingMode;
   fallbackIds?: string[];
@@ -172,6 +226,7 @@ export interface RunSummary {
   effort?: EffortLevel;
   accessMode?: ExecutionMode;
   prompt: string;
+  attachments?: RunAttachmentSummary[];
   status: RunStatus;
   startedAt: number;
   finishedAt?: number;
@@ -520,6 +575,9 @@ export interface SpecialistRecommendation {
   model?: string;
   effort: EffortLevel;
   elo?: number;
+  /** Arena benchmark model when the rating describes a separate native generator. */
+  arenaModel?: string;
+  arenaRank?: number;
   localWinRate?: number;
   reason: string;
 }
@@ -642,6 +700,7 @@ export interface RpcMethods {
   "runs.fork": [{ conversationId: string; upToRunId?: string; workspacePath: string | null }, { conversationId: string; runs: RunDetail[] }];
   "runs.delete": [{ id: string }, null];
   "runs.deleteConversation": [{ id: string; workspacePath: string | null }, null];
+  "runs.renameConversation": [{ id: string; workspacePath: string | null; title: string }, { id: string; title: string }];
   "runs.usage": [{ days?: number }, UsageStats];
   "runs.cancel": [{ id: string }, null];
   "runs.respondApproval": [{ runId: string; requestId: string; decision: ApprovalDecision }, null];

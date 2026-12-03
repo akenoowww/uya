@@ -104,6 +104,7 @@ jobs:
           packages/core/src/ollama.test.ts
           packages/core/src/local-runtimes.test.ts
           packages/core/src/cli-models.test.ts
+          apps/web/src/fileAttachments.test.ts
           apps/web/src/runStreams.test.ts
           apps/web/src/workbenchStore.test.ts
 

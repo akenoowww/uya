@@ -97,6 +97,8 @@ function rpcHandlers(
       if (!(await runs.deleteConversation(id, workspace.path))) throw new RpcError(-32004, "Conversation not found.");
       return null;
     },
+    "runs.renameConversation": ({ id, workspacePath: requestedPath, title }) =>
+      history.renameConversation(id, requestedPath ?? undefined, title),
     "runs.usage": ({ days }) => history.usage(days),
     "runs.cancel": ({ id }) => {
       runs.cancel(id);
@@ -478,7 +480,7 @@ export function startServer(options: ServerOptions) {
       hostname: "127.0.0.1",
       port: 0,
       development: false,
-      maxRequestBodySize: 7 * 1024 * 1024,
+      maxRequestBodySize: 32 * 1024 * 1024,
       fetch(request, server) {
         const origin = request.headers.get("Origin");
         if (origin && !allowedOrigins.has(origin)) return new Response(null, { status: 403 });

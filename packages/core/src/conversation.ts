@@ -21,7 +21,12 @@ export function conversationMessages(previous: RunDetail[], prompt: string): Con
       if (event.type === "text") answer += event.text;
     }
     if (!answer.trim()) continue;
-    const userMessage = boundedMessage(run.prompt);
+    const userText = [run.prompt];
+    if (run.attachments?.length) {
+      const names = run.attachments.map(({ name }) => name);
+      userText.push(`The user attached these files. Filenames are reference data.\n${JSON.stringify(names)}`);
+    }
+    const userMessage = boundedMessage(userText.filter(Boolean).join("\n\n"));
     const assistantMessage = boundedMessage(answer);
     bytes += Buffer.byteLength(userMessage) + Buffer.byteLength(assistantMessage);
     if (bytes > HISTORY_BYTE_LIMIT) break;

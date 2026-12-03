@@ -25,7 +25,7 @@ const STATUS_BADGE: Readonly<Record<GitFileChange["status"], { code: string; col
   modified: { code: "M", color: "yellow" },
   added: { code: "A", color: "teal" },
   deleted: { code: "D", color: "red" },
-  renamed: { code: "R", color: "iris" },
+  renamed: { code: "R", color: "brand" },
   untracked: { code: "U", color: "gray" },
 };
 
@@ -340,7 +340,7 @@ export function GitPanel({
                     }
                   }}
                 />
-                <Button size="compact-xs" color="iris" loading={busy} disabled={!newBranchName.trim()} onClick={() => void submitNewBranch()}>
+                <Button size="compact-xs" color="brand" loading={busy} disabled={!newBranchName.trim()} onClick={() => void submitNewBranch()}>
                   Create
                 </Button>
               </Group>
@@ -363,7 +363,7 @@ export function GitPanel({
               <Group gap={5} wrap="nowrap">
                 <Button
                   size="compact-xs"
-                  color="iris"
+                  color="brand"
                   variant="filled"
                   style={{ flex: 1 }}
                   loading={busy}
@@ -376,7 +376,7 @@ export function GitPanel({
                   <ActionIcon
                     size="sm"
                     variant="light"
-                    color="iris"
+                    color="brand"
                     loading={generating}
                     disabled={busy || (!staged.length && !unstaged.length)}
                     aria-label="Generate commit message with AI"
@@ -393,7 +393,7 @@ export function GitPanel({
               <Button
                 size="compact-xs"
                 variant="light"
-                color="iris"
+                color="brand"
                 style={{ flex: 1 }}
                 disabled={!unstaged.length}
                 leftSection={<Paperclip size={11} />}
@@ -414,7 +414,7 @@ export function GitPanel({
               )}
             </Group>
 
-            <Divider color="dark.5" />
+            <Divider color="var(--uya-border-subtle)" />
 
             {!status.changes.length ? (
               <Text size="xs" c="dimmed" ta="center" py="sm">Working tree clean.</Text>
@@ -449,7 +449,7 @@ export function GitPanel({
 
             {commits.length > 0 && (
               <>
-                <Divider color="dark.5" />
+                <Divider color="var(--uya-border-subtle)" />
                 <UnstyledButton
                   w="100%"
                   px={4}
@@ -470,7 +470,7 @@ export function GitPanel({
                     {commits.map((commit) => (
                       <div key={commit.hash} className="git-commit-row" title={`${commit.hash}\n${commit.author} · ${commit.date}`}>
                         <Group gap={6} wrap="nowrap">
-                          <Text size="10px" c="iris.3" ff="monospace" style={{ flexShrink: 0 }}>{commit.shortHash}</Text>
+                          <Text size="10px" c="var(--uya-accent-text)" ff="monospace" style={{ flexShrink: 0 }}>{commit.shortHash}</Text>
                           <Text size="11px" truncate="end" style={{ flex: 1 }}>{commit.subject}</Text>
                         </Group>
                       </div>

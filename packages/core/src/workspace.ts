@@ -280,12 +280,12 @@ export class Workspace {
     return context;
   }
 
-  async context(paths: string[]): Promise<TextContext[]> {
+  async context(paths: string[], root?: string): Promise<TextContext[]> {
     if (!Array.isArray(paths) || paths.length > 20) {
       throw new WorkspaceError("LIMIT", "Select at most 20 context files.");
     }
     if (paths.length === 0) return [];
-    const root = this.requireRoot();
+    root ??= this.requireRoot();
     const context: TextContext[] = [];
     let size = 0;
     for (const path of new Set(paths)) {

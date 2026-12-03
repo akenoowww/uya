@@ -244,8 +244,7 @@ mod tests {
 
     #[test]
     fn data_lock_excludes_other_instances_and_uses_private_permissions() {
-        let directory =
-            std::env::temp_dir().join(format!("uya-lock-test-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("uya-lock-test-{}", std::process::id()));
         let first = lock_data_directory(&directory).unwrap();
         let error = lock_data_directory(&directory).unwrap_err();
         assert!(error.contains("already using"));

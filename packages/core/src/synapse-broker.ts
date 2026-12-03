@@ -4,6 +4,7 @@ import type {
   ExecutionMode, MissionPlan, MissionStep, SpecialistRecommendation, SynapseCallInfo, UiCommand,
   VerifyRun, WorkbenchSnapshot,
 } from "@ide/protocol";
+import { version as uyaVersion } from "../package.json";
 import * as z from "zod";
 import type { AdapterApprovalPrompt } from "./provider-adapter";
 import { RpcError } from "./validation";
@@ -21,10 +22,13 @@ export interface SynapseRunSessionContext {
   providerId: string;
   workspacePath: string | null;
   depth: number;
+  maxCalls?: number;
   signal: AbortSignal;
   getWorkbench: () => Promise<{
     snapshot: WorkbenchSnapshot;
     recommendations: Partial<Record<CapabilityDomain, SpecialistRecommendation>>;
+    teamCapabilities: TeamCapabilityEntry[];
+    arenaSource?: string;
     capabilities: CapabilityPack[];
     verifyPresets: Array<{ id: string; label: string; command: string }>;
   }>;
@@ -37,18 +41,32 @@ export interface SynapseRunSessionContext {
   consultSpecialist: (input: {
     domain: CapabilityDomain;
     task: string;
+    title?: string;
+    subagentId?: string;
     providerId?: string;
     model?: string;
     effort?: EffortLevel;
+    accessMode?: ExecutionMode;
     attachPaths?: string[];
     attachDiff?: boolean;
     depth: number;
-  }) => Promise<{ providerName: string; model?: string; reply: string; childRunId: string }>;
+  }) => Promise<{
+    providerId?: string;
+    providerName: string;
+    model?: string;
+    effort?: EffortLevel;
+    accessMode?: ExecutionMode;
+    subagentId?: string;
+    title?: string;
+    reply: string;
+    childRunId: string;
+    artifacts?: ArtifactItem[];
+  }>;
   runRedTeam: (input: {
     subject: string;
     includeGitDiff?: boolean;
     depth: number;
-  }) => Promise<{ critiques: Array<{ reviewer: string; lens: string; findings: string }> }>;
+  }) => Promise<{ critiques: Array<{ reviewer: string; providerId?: string; lens: string; findings: string }> }>;
   proposeMission: (input: {
     title: string;
     objective: string;
@@ -142,23 +160,51 @@ interface ToolOutcome {
   text: string;
   isError?: boolean;
   summary?: string;
+  title?: string;
+  subagentId?: string;
+  reply?: string;
+  providerId?: string;
+  providerName?: string;
+  model?: string;
+  effort?: EffortLevel;
+  accessMode?: ExecutionMode;
+  critiques?: SynapseCallInfo["critiques"];
   childRunId?: string;
+}
+
+function compactDialogueText(text: string | undefined, max: number): string | undefined {
+  if (!text) return undefined;
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
 }
 
 function defineTool<Args>(options: {
   name: string;
   description: string;
   input: z.ZodType<Args>;
+  annotations?: { readOnlyHint: boolean; destructiveHint: boolean; openWorldHint: boolean };
   rootOnly?: boolean;
-  activity: (args: Args) => Pick<SynapseCallInfo, "kind" | "target" | "domain">;
+  activity: (args: Args) => Pick<
+    SynapseCallInfo,
+    "kind" | "target" | "domain" | "task" | "providerId" | "title" | "subagentId" | "model" | "effort" | "accessMode"
+  >;
   run: (session: Session, args: Args) => ToolOutcome | Promise<ToolOutcome>;
 }) {
-  const { name, description, input, rootOnly, activity, run } = options;
+  const { name, description, input, annotations, rootOnly, activity, run } = options;
   return {
-    definition: { name, description, inputSchema: z.toJSONSchema(input, { target: "draft-07", io: "input" }) },
+    definition: {
+      name,
+      description,
+      inputSchema: z.toJSONSchema(input, { target: "draft-07", io: "input" }),
+      ...(annotations && { annotations }),
+    },
     rootOnly,
     prepare(args: unknown) {
-      const result = input.safeParse(args);
+      const cleaned = isObject(args) && typeof args.toolSummary === "string"
+        ? Object.fromEntries(Object.entries(args).filter(([key]) => key !== "toolSummary"))
+        : args;
+      const result = input.safeParse(cleaned);
       if (!result.success) {
         const path = result.error.issues[0]?.path.join(".");
         throw new RpcError(-32602, path ? `Invalid argument at ${path}.` : "Invalid tool arguments.");
@@ -181,13 +227,14 @@ function capabilityMetadata(pack: CapabilityPack) {
 const tools = [
   defineTool({
     name: "uya_get_workbench",
-    description: "List the workspace context, open splits, specialist recommendations, verification presets, and enabled capabilities.",
+    description: "List the workspace context, open splits, Arena specialist recommendations, native provider tools, verification presets, and enabled capability packs.",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     input: z.strictObject({}),
     activity: () => ({ kind: "handoff", target: "Workbench" }),
     async run({ context }) {
-      const { snapshot, recommendations, capabilities, verifyPresets } = await context.getWorkbench();
+      const { snapshot, recommendations, teamCapabilities, arenaSource, capabilities, verifyPresets } = await context.getWorkbench();
       return { text: JSON.stringify({
-        snapshot, recommendations, verifyPresets,
+        teamCapabilities, recommendations, arenaSource, snapshot, verifyPresets,
         capabilities: capabilities.filter((pack) => pack.enabled).map(capabilityMetadata),
       }) };
     },
@@ -195,6 +242,7 @@ const tools = [
   defineTool({
     name: "uya_open_file",
     description: "Open a workspace-relative file in the Uya interface, optionally at a one-based line number.",
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     input: z.strictObject({ path: filePath, line: z.int().min(1).optional() }),
     activity: ({ path }) => ({ kind: "handoff", target: path }),
     run({ context }, { path, line }) {
@@ -227,16 +275,45 @@ const tools = [
   }),
   defineTool({
     name: "uya_consult_specialist",
-    description: "Ask a specialist to review a task in the selected domain. Optionally attach workspace paths and the Git diff.",
+    description: "Spawn or message a specialist subagent with your chosen provider, model, reasoning effort, and access mode. Use the image domain for native image generation. Pass subagentId to continue with the same subagent.",
     input: z.strictObject({
-      domain, task: nonemptyText(256_000), ...specialistOptions,
-      attachPaths: z.array(filePath).max(20).optional(), attachDiff: z.boolean().optional(),
+      domain,
+      task: nonemptyText(256_000),
+      title: nonemptyText(80).optional(),
+      subagentId: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/).optional(),
+      accessMode: z.enum(["isolated", "read-only", "agent"]).optional(),
+      ...specialistOptions,
+      attachPaths: z.array(filePath).max(20).optional(),
+      attachDiff: z.boolean().optional(),
     }),
     rootOnly: true,
-    activity: ({ domain, providerId }) => ({ kind: "consult", target: providerId ?? domain, domain }),
+    activity: ({ domain, providerId, model, effort, accessMode, title, subagentId, task }) => ({
+      kind: "consult",
+      target: providerId ?? domain,
+      domain,
+      ...(providerId !== undefined && { providerId }),
+      ...(model !== undefined && { model }),
+      ...(effort !== undefined && { effort }),
+      ...(accessMode !== undefined && { accessMode }),
+      ...(title !== undefined && { title }),
+      ...(subagentId !== undefined && { subagentId }),
+      task: compactDialogueText(task, 500),
+    }),
     async run({ context, run }, args) {
       const result = await context.consultSpecialist({ ...args, depth: run.depth + 1 });
-      return { text: JSON.stringify(result), childRunId: result.childRunId, summary: `Consulted ${result.providerName}.` };
+      return {
+        text: JSON.stringify(result),
+        childRunId: result.childRunId,
+        summary: `Consulted ${result.providerName}.`,
+        title: result.title ?? args.title,
+        subagentId: result.subagentId ?? args.subagentId,
+        reply: compactDialogueText(result.reply, 12_000),
+        providerId: result.providerId,
+        providerName: result.providerName,
+        model: result.model,
+        effort: result.effort ?? args.effort,
+        accessMode: result.accessMode ?? args.accessMode,
+      };
     },
   }),
   defineTool({
@@ -244,15 +321,29 @@ const tools = [
     description: "Request independent critiques of a subject, optionally including the workspace Git diff.",
     input: z.strictObject({ subject: nonemptyText(256_000), includeGitDiff: z.boolean().optional() }),
     rootOnly: true,
-    activity: () => ({ kind: "red_team", target: "Red team" }),
+    activity: ({ subject }) => ({
+      kind: "red_team",
+      target: "Red team",
+      task: compactDialogueText(subject, 500),
+    }),
     async run({ context, run }, args) {
       const result = await context.runRedTeam({ ...args, depth: run.depth + 1 });
-      return { text: JSON.stringify(result) };
+      return {
+        text: JSON.stringify(result),
+        summary: `${result.critiques.length} independent ${result.critiques.length === 1 ? "review" : "reviews"} completed.`,
+        critiques: result.critiques.map((item) => ({
+          reviewer: item.reviewer,
+          ...(item.providerId !== undefined && { providerId: item.providerId }),
+          lens: item.lens,
+          findings: compactDialogueText(item.findings, 6_000) ?? "",
+        })),
+      };
     },
   }),
   defineTool({
     name: "uya_propose_mission",
     description: "Propose a mission for the user to review. Include capabilityId for capability steps and verifyCommand for verify steps.",
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     input: z.strictObject({
       title: nonemptyText(200), objective: nonemptyText(16_384), steps: z.array(missionStep).min(1).max(MAX_MISSION_STEPS),
     }),
@@ -287,6 +378,10 @@ const tools = [
     },
   }),
 ];
+
+export function isSynapseToolName(name: string): boolean {
+  return tools.some((tool) => tool.definition.name === name);
+}
 
 const rpcId = z.union([z.string(), z.number(), z.null()]);
 const rpcRequest = z.object({
@@ -355,14 +450,16 @@ export class SynapseBroker {
     const { name, arguments: args = {} } = params;
     const tool = tools.find((candidate) => candidate.definition.name === name && visibleAtDepth(candidate, session.run.depth));
     if (!tool) throw new RpcError(-32602, "Unknown or unavailable Uya tool.");
-    if (session.run.calls >= MAX_CALLS_PER_RUN) {
-      return toolResult(`A Uya run can make up to ${MAX_CALLS_PER_RUN} tool calls.`, true);
+    const callLimit = session.context.maxCalls ?? MAX_CALLS_PER_RUN;
+    if (session.run.calls >= callLimit) {
+      return toolResult(`A Uya run can make up to ${callLimit} tool calls.`, true);
     }
     const prepared = tool.prepare(args);
     session.run.calls++;
 
     const { context } = session;
-    const call = { id: randomUUID(), ...prepared.activity };
+    const startedAt = Date.now();
+    const call = { id: randomUUID(), startedAt, ...prepared.activity };
     context.emitSynapseCall({ ...call, status: "running" });
     let result: ToolOutcome;
     try {
@@ -375,9 +472,21 @@ export class SynapseBroker {
         : `Uya could not complete ${tool.definition.name}.`;
       result = { text: message, summary: message, isError: true };
     }
+    const durationMs = Math.max(1, Date.now() - startedAt);
     context.emitSynapseCall({
-      ...call, status: result.isError ? "error" : "done",
+      ...call,
+      status: result.isError ? "error" : "done",
+      durationMs,
+      ...(result.title !== undefined && { title: result.title }),
+      ...(result.subagentId !== undefined && { subagentId: result.subagentId }),
       ...(result.summary !== undefined && { summary: result.summary }),
+      ...(result.reply !== undefined && { reply: result.reply }),
+      ...(result.providerId !== undefined && { providerId: result.providerId }),
+      ...(result.providerName !== undefined && { providerName: result.providerName }),
+      ...(result.model !== undefined && { model: result.model }),
+      ...(result.effort !== undefined && { effort: result.effort }),
+      ...(result.accessMode !== undefined && { accessMode: result.accessMode }),
+      ...(result.critiques !== undefined && { critiques: result.critiques }),
       ...(result.childRunId !== undefined && { childRunId: result.childRunId }),
     });
     return toolResult(result.text, result.isError);
@@ -408,7 +517,7 @@ export class SynapseBroker {
           const version = params?.protocolVersion;
           return reply({
             protocolVersion: typeof version === "string" && version !== "" ? version : "2024-11-05",
-            capabilities: { tools: {} }, serverInfo: { name: "uya", version: "0.5.0" },
+            capabilities: { tools: {} }, serverInfo: { name: "uya", version: uyaVersion },
           });
         }
         case "notifications/initialized":
@@ -432,38 +541,104 @@ function promptList(items: string[], limit: number): string {
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text || "none";
 }
 
+interface TeamCapabilityEntry {
+  id: string;
+  name: string;
+  nativeCapabilities?: readonly CapabilityDomain[];
+  nativeTools?: readonly string[];
+}
+
+export interface TeamRosterEntry extends TeamCapabilityEntry {
+  models?: readonly string[];
+  defaultModel?: string;
+  efforts?: readonly EffortLevel[];
+  supportedModes?: readonly ExecutionMode[];
+}
+
 export function buildSynapseAwarenessPrompt(info: {
   snapshot?: WorkbenchSnapshot;
   recommendations: Partial<Record<CapabilityDomain, SpecialistRecommendation>>;
   capabilities: readonly CapabilityPack[];
   hasNativeMcp: boolean;
+  orchestratorMode?: "team" | "direct";
+  teamNames?: readonly string[];
+  teamRoster?: readonly TeamRosterEntry[];
+  teamCapabilities?: readonly TeamCapabilityEntry[];
+  parentAccessMode?: ExecutionMode;
 }): string {
   const splits = (info.snapshot?.splits ?? []).map(({ alias, providerName, model, busy }) =>
     `${alias} (${providerName}${model ? `/${model}` : ""}, ${busy ? "busy" : "idle"})`);
+  const teamCapabilities = info.teamCapabilities ?? info.teamRoster;
   const specialists = Object.values(info.recommendations)
     .filter((item): item is SpecialistRecommendation => item !== undefined)
-    .sort((a, b) => (b.elo ?? 0) - (a.elo ?? 0) || (b.localWinRate ?? 0) - (a.localWinRate ?? 0))
-    .map(({ domain, providerName, model, elo, localWinRate }) => [
-      `${domain} ${providerName}${model ? `/${model}` : ""}`,
-      ...(elo === undefined ? [] : [`Arena Elo ${elo}`]),
-      ...(localWinRate === undefined ? [] : [`${Math.round(localWinRate * 100)}% local verify pass`]),
-    ].join(", "));
+    .sort((a, b) => Number(b.domain === "image") - Number(a.domain === "image")
+      || (b.elo ?? 0) - (a.elo ?? 0) || (b.localWinRate ?? 0) - (a.localWinRate ?? 0))
+    .map(({ domain, providerId, providerName, model, elo, arenaModel, arenaRank, localWinRate }) => {
+      const benchmark = arenaModel ? ` (${promptList([arenaModel], 64)}${arenaRank ? `, #${arenaRank}` : ""})` : "";
+      const nativeTools = domain === "image" ? teamCapabilities?.find((entry) => entry.id === providerId)?.nativeTools : undefined;
+      return [
+        `${domain} ${promptList([providerName], 64)}${model ? `/${promptList([model], 64)}` : ""}`,
+        ...(elo === undefined ? [] : [`Arena Elo ${elo}${benchmark}`]),
+        ...(nativeTools?.length ? [`native ${nativeTools.join("/")}`] : []),
+        ...(localWinRate === undefined ? [] : [`${Math.round(localWinRate * 100)}% local verify pass`]),
+      ].join(", ");
+    });
   const capabilities = info.capabilities.filter((pack) => pack.enabled).map(({ id, name, rest }) => {
     const inputs = rest?.inputSchema.map((field) => `${field.name} (${field.type}${field.required ? ", required" : ""})`);
     return `${id} (${name}${inputs?.length ? `, inputs ${inputs.join(", ")}` : ""})`;
   });
   const names = tools.map(({ definition }) => definition.name).join(", ");
+  const domains = domain.options.map((item) => JSON.stringify(item)).join("|");
   const invocation = info.hasNativeMcp
     ? `Call these MCP tools as needed. ${names}.`
-    : `If needed, request a Uya action using one fenced JSON block per call. Tools available through this format include ${names}.\n` +
-      '```uya-action\n{"tool":"uya_get_workbench","arguments":{}}\n```';
+    : info.orchestratorMode === "team"
+      ? `To spawn or message a subagent, emit one fenced \`uya-action\` JSON block per call. Exact arguments:\n` +
+        `- uya_consult_specialist: {"title":"Short label","domain":${domains},"providerId":"...","model":"...","effort":"low"|"medium"|"high"|"xhigh"|"max","accessMode":"read-only"|"agent","subagentId":"optional-id-to-continue","task":"..."}\n` +
+        `- uya_red_team: {"subject":"...","includeGitDiff":true}\n` +
+        `- uya_run_verify: {"command":"..."}\n` +
+        `- uya_propose_mission: {"title":"...","objective":"...","steps":[{"title":"...","domain":"code","contract":"..."}]}\n` +
+        '```uya-action\n{"tool":"uya_consult_specialist","arguments":{"title":"Backend impl","domain":"code","providerId":"codex","effort":"high","task":"..."}}\n```'
+      : `If needed, request a Uya action using one fenced JSON block per call. Tools available through this format include ${names}. Args: uya_consult_specialist({domain,providerId?,model?,effort?,accessMode?,title?,subagentId?,task}), uya_red_team({subject}).\n` +
+        '```uya-action\n{"tool":"uya_get_workbench","arguments":{}}\n```';
+  const workspaceParts = [
+    info.snapshot?.workspacePath ?? "none",
+    ...(info.snapshot?.gitBranch ? [`branch ${info.snapshot.gitBranch}`] : []),
+    ...(info.snapshot?.activeFilePath ? [`active file ${info.snapshot.activeFilePath}`] : []),
+  ];
+  const sortedRoster = [...(info.teamRoster ?? [])].sort((a, b) =>
+    Number(Boolean(b.nativeCapabilities?.length)) - Number(Boolean(a.nativeCapabilities?.length)));
+  const rosterLines = sortedRoster.map((entry) => {
+    const models = promptList(entry.models?.length ? entry.models.slice(0, 5) : [entry.defaultModel ?? "default"], 100);
+    const efforts = entry.efforts?.length ? entry.efforts.join("/") : "default";
+    const native = [...(entry.nativeCapabilities ?? []), ...(entry.nativeTools ?? [])].join("/");
+    return `${entry.id} (${entry.name}; models: ${models}; efforts: ${efforts}${native ? `; native: ${native}` : ""})`;
+  });
+  const teamDirective = info.orchestratorMode === "team"
+    ? [
+      `Role — Lead Orchestrator managing persistent specialist subagents (${promptList([...(info.teamNames ?? [])], 180)}).`,
+      ...(rosterLines.length ? [`Team roster (pick providerId, model, and effort per subtask difficulty) — ${promptList(rosterLines, 620)}`] : []),
+      "Orchestration rules: 1) Actively choose the best providerId, model, and effort (low/medium for quick tasks, high/xhigh/max for hard coding, debugging, or review). 2) Give every subagent a short 2-3 word `title`. 3) You can launch MULTIPLE subagents IN PARALLEL in one turn (emit multiple tool calls or multiple uya-action blocks together), AND you can converse across multiple rounds — pass the returned `subagentId` to continue talking to an existing subagent with its full memory. 4) All subagents share visibility of the team room log so they can build on and critique each other's work. 5) "
+      + (info.parentAccessMode === "agent"
+        ? "Subagents inherit the user's native CLI setup (MCP servers, Chrome/browser tools, plugins, web search). Pass accessMode:\"agent\" for coding, browser/Chrome, image generation, or tool tasks, or \"read-only\" for reviewers."
+        : "Keep subagents read-only or isolated matching your current access mode."),
+    ]
+    : [];
   const context = [
     "You are running inside Uya.",
+    `Top specialists — ${promptList(specialists, 280)}`,
+    ...(info.recommendations.image && info.parentAccessMode === "agent"
+      ? ['For workspace image output, pass domain:"image" and accessMode:"agent" to uya_consult_specialist.']
+      : []),
+    ...(info.parentAccessMode === "isolated"
+      ? ["Access mode — isolated (no project folder): shell commands and file writes are disabled and automatically denied; answer directly without running shell/write tools."]
+      : []),
+    ...teamDirective,
+    `Workspace — ${promptList([workspaceParts.join(", ")], 240)}`,
     `Open peer splits — ${promptList(splits, 220)}`,
-    `Top specialists — ${promptList(specialists, 300)}`,
-    `Enabled capabilities — ${promptList(capabilities, 400)}`,
+    `Enabled capabilities — ${promptList(capabilities, 340)}`,
   ].join("\n");
-  return `${context.slice(0, MAX_AWARENESS_CHARS - invocation.length - 1)}\n${invocation}`;
+  const budget = info.orchestratorMode === "team" ? 3400 : MAX_AWARENESS_CHARS;
+  return `${context.slice(0, budget - invocation.length - 1)}\n${invocation}`;
 }
 
 export function extractSynapseFallbackActions(replyText: string): Array<{ tool: string; arguments: Record<string, unknown> }> {

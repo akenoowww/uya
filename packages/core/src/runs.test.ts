@@ -1,0 +1,631 @@
+import { execFileSync } from "node:child_process";
+import { expect, spyOn, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { devNull, tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ArenaSummary, ExecutionMode, Provider, RpcMethod, RunAttachmentSummary, RunSummary } from "@ide/protocol";
+import { CapabilityHub } from "./capability-hub";
+import { CapabilityMatrixEngine } from "./capability-matrix";
+import { History } from "./history";
+import { MissionCoordinator } from "./missions";
+import { AdapterError, type AdapterRequest } from "./provider-adapter";
+import { Providers } from "./providers";
+import { Runs } from "./runs";
+import { startServer } from "./server";
+import { SynapseBroker } from "./synapse-broker";
+import { VerifyManager } from "./verify";
+import { Workspace } from "./workspace";
+import { WorktreeArenaManager } from "./worktrees";
+
+const provider: Provider = {
+  id: "fixture", name: "Fixture", kind: "cli", available: true, structured: true, terminal: false,
+  supportedModes: ["agent", "read-only", "isolated"], supportsImageInput: true,
+};
+const textProvider = { ...provider, id: "text", name: "Text only", supportsImageInput: false };
+const picture = { name: "example.png", mimeType: "image/png", base64: "aW1hZ2U=", bytes: 5 };
+const zipContents = Buffer.from("504b0506" + "00".repeat(18), "hex");
+
+async function withRuns(check: (fixture: {
+  runs: Runs; workspace: Workspace; history: History; arenas: WorktreeArenaManager; providers: Providers;
+  enableSynapse: (mcpUrl?: string) => { broker: SynapseBroker; missions: MissionCoordinator };
+  directory: string; requests: AdapterRequest[];
+}) => Promise<void>) {
+  const directory = await mkdtemp(join(tmpdir(), "uya-runs-fixture-"));
+  const history = new History(join(directory, "history"));
+  const providers = new Providers(history);
+  const workspace = new Workspace({ globalPromptsDir: join(directory, "prompts") });
+  const arenas = new WorktreeArenaManager(directory, history);
+  const runs = new Runs(history, providers, workspace, () => {}, undefined, arenas);
+  const requests: AdapterRequest[] = [];
+  providers.list = async () => [provider, textProvider];
+  providers.run = async (request) => {
+    requests.push(request);
+    request.output.emit("text", "Fixture response");
+    return {};
+  };
+  const enableSynapse = (mcpUrl?: string) => {
+    const broker = new SynapseBroker();
+    const unexpectedStep = async () => { throw new Error("Unexpected mission step."); };
+    const missions = new MissionCoordinator(history, {
+      recommendSpecialist: () => null, executeAgentStep: unexpectedStep,
+      executeCapabilityStep: unexpectedStep, executeVerifyStep: unexpectedStep,
+    });
+    runs.attachSynapse({
+      broker, missions, mcpUrl: () => mcpUrl,
+      capabilities: new CapabilityHub(directory, history),
+      matrix: new CapabilityMatrixEngine(history),
+      verify: new VerifyManager(),
+    });
+    return { broker, missions };
+  };
+  try {
+    await check({ runs, workspace, history, arenas, providers, directory, requests, enableSynapse });
+  } finally {
+    await runs.shutdown();
+    history.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function action(tool: string, args: Record<string, unknown>): string {
+  return "```uya-action\n" + JSON.stringify({ tool, arguments: args }) + "\n```";
+}
+
+function fixtureArena(workspacePath: string, worktreePath: string): ArenaSummary {
+  return {
+    id: "fixture-arena", workspacePath, baseBranch: "main", baseCommit: "fixture", prompt: "check",
+    status: "active", createdAt: 1,
+    slots: [{
+      id: "slot", arenaId: "fixture-arena", paneId: "pane", providerId: provider.id, providerName: provider.name,
+      branch: "fixture/slot", worktreePath, status: "ready", filesChanged: 0, additions: 0, deletions: 0, files: [],
+    }],
+  };
+}
+
+test("attachment-only runs display an empty prompt and send context and a usable prompt to the provider", async () => {
+  await withRuns(async ({ runs, workspace, history, requests, directory }) => {
+    const root = join(directory, "project");
+    await mkdir(join(root, "nested"), { recursive: true });
+    await writeFile(join(root, "nested", "notes.txt"), "Project file");
+    await writeFile(join(root, "selection.txt"), "Selected text");
+    const { path } = await workspace.open({ path: root });
+    const { revision } = await workspace.read({ path: "selection.txt" });
+    const conversationId = "attachment-thread";
+    const { run } = await runs.startAndWait({
+      workspacePath: path, conversationId, prompt: "", contextPaths: ["nested/notes.txt"],
+      attachments: [{ path: "notes.txt", text: "Extra context" }], mediaAttachments: [picture],
+      selection: { path: "selection.txt", text: "Selected", revision },
+    });
+    expect(run).toMatchObject({ status: "succeeded", prompt: "" });
+    expect(run.attachments).toEqual([
+      { name: "notes.txt", path: "nested/notes.txt", kind: "file", bytes: 12 },
+      { name: "notes.txt", kind: "context", bytes: 13 },
+      { name: "example.png", kind: "image", mimeType: "image/png", bytes: 5 },
+      { name: "selection.txt", kind: "context", bytes: 8 },
+    ]);
+    expect(history.get(run.id)?.run).toEqual(run);
+    expect(requests[0].prompt).toStartWith("Analyze the attached files.");
+    for (const text of ["Project file", "Extra context", "Selected"]) expect(requests[0].prompt).toContain(text);
+    expect(requests[0].mediaAttachments).toEqual([picture]);
+    await runs.startAndWait({ workspacePath: path, conversationId, prompt: "Follow up" });
+    expect(requests[1].mediaAttachments).toBeUndefined();
+    expect(requests[1].messages?.[0]).toMatchObject({ role: "user", content: expect.stringContaining("example.png") });
+  });
+});
+
+test("local file attachments reach the provider and history by path on the submitted turn", async () => {
+  await withRuns(async ({ runs, workspace, history, requests, directory }) => {
+    const root = join(directory, "project");
+    await mkdir(root);
+    const { path: workspacePath } = await workspace.open({ path: root });
+    const archivePath = join(await realpath(directory), "frontend-kit.zip");
+    await writeFile(archivePath, zipContents);
+    const archive = { name: "frontend-kit.zip", path: archivePath, bytes: zipContents.length, mimeType: "application/zip" };
+    const log = { name: "notes.log", path: join(workspacePath, "notes.log"), bytes: 5 * 1024 * 1024 };
+    await writeFile(log.path, "Synthetic log contents");
+    await truncate(log.path, log.bytes);
+    const conversationId = "file-attachment-thread";
+    const { run } = await runs.startAndWait({
+      workspacePath, conversationId, accessMode: "read-only", prompt: "", fileAttachments: [archive, log],
+    });
+    const summaries: RunAttachmentSummary[] = [{ ...archive, kind: "file" }, { ...log, kind: "file" }];
+    expect(run).toMatchObject({ status: "succeeded", prompt: "", attachments: summaries });
+    expect(history.get(run.id)?.run.attachments).toEqual(summaries);
+    expect(history.conversations(10)[0].title).toBe(archive.name);
+    expect(history.forkConversation(conversationId, workspacePath).runs[0].run.attachments).toEqual(summaries);
+    const [request] = requests;
+    expect(request.fileAttachments).toEqual([archive, log]);
+    expect(request.prompt).toStartWith("Analyze the attached files.\n\n<attached_files>\n");
+    expect(request.prompt).toContain(JSON.stringify({ name: archive.name, path: archive.path, size: "22 B" }));
+    expect(request.prompt).toContain(JSON.stringify({ name: log.name, path: log.path, size: "5 MiB" }));
+    expect(request.prompt).toEndWith("</attached_files>");
+    expect(request.prompt).not.toContain("Synthetic log contents");
+    await runs.startAndWait({ workspacePath, conversationId, prompt: "Follow up" });
+    expect(requests[1].fileAttachments).toBeUndefined();
+    expect(requests[1].messages?.[0]).toMatchObject({ role: "user", content: expect.stringContaining(archive.name) });
+  });
+});
+
+test.each(["fallback", "rule"] as const)("media uses a compatible fallback on a %s route", async (mode) => {
+  await withRuns(async ({ runs, history, requests }) => {
+    if (mode === "rule") history.setRules([{ providerId: textProvider.id, tag: "image" }]);
+    const { run } = await runs.startAndWait({
+      mode, providerId: mode === "rule" ? provider.id : textProvider.id,
+      fallbackIds: [provider.id], model: "primary-model", tags: ["image"],
+      prompt: "Inspect the image", mediaAttachments: [picture],
+    });
+    expect(run).toMatchObject({ status: "succeeded", providerId: provider.id });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ provider: { id: provider.id }, mediaAttachments: [picture] });
+    expect(requests[0].model).toBeUndefined();
+  });
+});
+
+test("isolated Gemini CLI media is rejected up front or routed to an eligible fallback", async () => {
+  await withRuns(async ({ runs, providers, requests }) => {
+    providers.list = async () => [{ ...provider, id: "gemini", name: "Gemini CLI" }, provider];
+    const input = { providerId: "gemini", prompt: "Inspect the image", mediaAttachments: [picture] };
+    await expect(runs.start(input)).rejects.toMatchObject({ code: -32602, message: expect.stringContaining("needs file reading") });
+    expect(requests).toHaveLength(0);
+    const fallback = await runs.startAndWait({ ...input, mode: "fallback", fallbackIds: [provider.id] });
+    expect(fallback.run).toMatchObject({ status: "succeeded", providerId: provider.id });
+    const gemini = await runs.startAndWait({ ...input, accessMode: "read-only" });
+    expect(gemini.run).toMatchObject({ status: "succeeded", providerId: "gemini" });
+    expect(requests.map((request) => request.provider.id)).toEqual([provider.id, "gemini"]);
+  });
+});
+
+test("runs reject incompatible media before invoking a provider", async () => {
+  await withRuns(async ({ runs, requests }) => {
+    await expect(runs.start({ providerId: "text", prompt: "", mediaAttachments: [picture] }))
+      .rejects.toThrow(/Text only does not support image attachments/);
+    const pdf = { ...picture, name: "report.pdf", mimeType: "application/pdf", base64: "JVBERi0=" };
+    await expect(runs.start({ providerId: provider.id, prompt: "", mediaAttachments: [pdf] }))
+      .rejects.toThrow(/Fixture does not support PDF attachments/);
+    expect(requests).toEqual([]);
+  });
+});
+
+test("Arena honors explicit read-only and isolated permissions and defaults to agent", async () => {
+  await withRuns(async ({ runs, workspace, history, arenas, directory, requests }) => {
+    const { path } = await workspace.open({ path: directory });
+    const worktreePath = join(path, "fixture-worktree");
+    const arena = fixtureArena(path, worktreePath);
+    history.saveArena(arena);
+    arenas.refreshSlot = async () => arena;
+    const modes: (ExecutionMode | undefined)[] = ["read-only", "isolated", "agent", undefined];
+    for (const accessMode of modes) {
+      const { run } = await runs.startAndWait({
+        workspacePath: path, arenaId: arena.id, arenaSlotId: "slot", prompt: "check", accessMode,
+      });
+      const mode = accessMode ?? "agent";
+      expect(run).toMatchObject({ accessMode: mode, status: "succeeded" });
+      const request = requests.at(-1)!;
+      expect(request.accessMode).toBe(mode);
+      expect(request.workingDirectory).toBe(mode === "isolated" ? undefined : worktreePath);
+      expect(typeof request.requestApproval === "function").toBe(mode === "agent");
+    }
+  });
+});
+
+test("Arena subagents and reviewers use the lead worktree while the lead owns its lock", async () => {
+  await withRuns(async ({ runs, providers, workspace, history, arenas, directory, requests, enableSynapse }) => {
+    const { missions } = enableSynapse();
+    const root = join(directory, "project");
+    await mkdir(root);
+    const { path } = await workspace.open({ path: root });
+    await writeFile(join(path, "notes.txt"), "Live project");
+    for (const args of [["init"], ["add", "--", "notes.txt"], ["commit", "-m", "Fixture snapshot"]]) {
+      execFileSync("git", ["-c", `core.hooksPath=${devNull}`, "-c", "user.name=Fixture", "-c", "user.email=test@example.test", ...args], {
+        cwd: path, stdio: "ignore",
+        env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull },
+      });
+    }
+    const arena = await arenas.create(path, {
+      prompt: "Delegate worktree edits", includeDirty: false,
+      slots: [
+        { paneId: "lead", providerId: provider.id, providerName: provider.name },
+        { paneId: "other", providerId: textProvider.id, providerName: textProvider.name },
+      ],
+    });
+    const { id: arenaSlotId, worktreePath } = arena.slots[0];
+    await writeFile(join(worktreePath, "notes.txt"), "Worktree context");
+    const childStarted = Promise.withResolvers<AdapterRequest>();
+    const finishChild = Promise.withResolvers<void>();
+    providers.run = async (request) => {
+      requests.push(request);
+      if (request.prompt.endsWith(arena.prompt)) {
+        request.output.emit("text", [
+          action("uya_consult_specialist", {
+            providerId: textProvider.id, domain: "code", task: "Edit notes", attachPaths: ["notes.txt"], accessMode: "agent",
+          }),
+          action("uya_red_team", { subject: "Review arena notes" }),
+        ].join("\n"));
+      } else if (request.provider.id === textProvider.id && request.accessMode === "agent") {
+        childStarted.resolve(request);
+        await finishChild.promise;
+        await writeFile(join(request.workingDirectory!, "notes.txt"), "Edited by the specialist");
+        request.output.emit("text", "Edited notes");
+      } else {
+        request.output.emit("text", "Fixture response");
+      }
+      return {};
+    };
+    const lead = runs.startAndWait({
+      workspacePath: path, arenaId: arena.id, arenaSlotId, prompt: arena.prompt, teamProviderIds: [textProvider.id],
+    });
+    try {
+      const child = await Promise.race([
+        childStarted.promise, lead.then(() => { throw new Error("Arena lead finished before delegation."); }),
+      ]);
+      expect(child.workingDirectory).toBe(worktreePath);
+      expect(child.prompt).toContain("Worktree context");
+      expect(child.prompt).not.toContain("Live project");
+      const during = history.getArena(arena.id)?.slots[0];
+      const childRun = history.list(10).find((run) => run.originActor?.kind === "consult");
+      expect(during).toMatchObject({ status: "running" });
+      expect(during?.runId).not.toBe(childRun?.id);
+      expect(childRun).toMatchObject({ arenaId: arena.id, arenaSlotId });
+
+      let acquired = false;
+      const contender = missions.workspaceLock.acquire(worktreePath).then((release) => {
+        acquired = true;
+        release();
+      });
+      await Promise.resolve();
+      expect(acquired).toBe(false);
+      finishChild.resolve();
+      const { run } = await lead;
+      await contender;
+      expect(run.status).toBe("succeeded");
+      expect(history.getArena(arena.id)?.slots[0]).toMatchObject({ runId: run.id, status: "succeeded" });
+      expect(history.list(10).find((item) => item.originActor?.kind === "red_team")).toMatchObject({ arenaId: arena.id, arenaSlotId });
+      expect(requests.find((item) => item.prompt.startsWith("Adversarial Red Team Review"))).toMatchObject({
+        accessMode: "read-only", workingDirectory: worktreePath,
+      });
+      expect(await readFile(join(worktreePath, "notes.txt"), "utf8")).toBe("Edited by the specialist");
+      expect(await readFile(join(path, "notes.txt"), "utf8")).toBe("Live project");
+    } finally {
+      finishChild.resolve();
+    }
+  });
+});
+
+test("the Arena lead holds the worktree lock until an in-flight native consultation is cancelled", async () => {
+  await withRuns(async ({ runs, providers, workspace, history, arenas, directory, enableSynapse }) => {
+    const endpoint = "http://127.0.0.1:28193/mcp";
+    const { broker, missions } = enableSynapse(endpoint);
+    const register = broker.registerSession.bind(broker);
+    let leadToken: string | undefined;
+    spyOn(broker, "registerSession").mockImplementation((context) => {
+      const session = register(context);
+      if (context.depth === 0) leadToken = session.token;
+      return session;
+    });
+    const { path } = await workspace.open({ path: directory });
+    const worktreePath = join(path, "worktree");
+    await mkdir(worktreePath);
+    const arena = fixtureArena(path, worktreePath);
+    history.saveArena(arena);
+    arenas.refreshSlot = async () => arena;
+    providers.list = async () => [{ ...provider, supportsMcp: true }, textProvider];
+    const childStarted = Promise.withResolvers<void>();
+    const childCancelled = Promise.withResolvers<void>();
+    const finishChild = Promise.withResolvers<void>();
+    providers.run = async (request) => {
+      if (request.provider.id === textProvider.id) {
+        childStarted.resolve();
+        await new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true }));
+        childCancelled.resolve();
+        await finishChild.promise;
+      } else {
+        if (!leadToken || !request.mcpServers?.length) throw new Error("Expected the fixture MCP session.");
+        const consultation = broker.handleHttp(new Request(endpoint, {
+          method: "POST", headers: { "Content-Type": "application/json", "X-Uya-Mcp-Token": leadToken },
+          body: JSON.stringify({
+            jsonrpc: "2.0", id: 1, method: "tools/call",
+            params: {
+              name: "uya_consult_specialist",
+              arguments: { providerId: textProvider.id, domain: "code", task: "Review the fixture" },
+            },
+          }),
+        }));
+        const started = await Promise.race([childStarted.promise.then(() => true), consultation.then(() => false)]);
+        if (!started) throw new Error("The fixture consultation did not start.");
+        request.output.emit("text", "Lead finished");
+      }
+      return {};
+    };
+    const lead = runs.startAndWait({ workspacePath: path, arenaId: arena.id, arenaSlotId: "slot", prompt: "Consult" });
+    try {
+      await Promise.race([childCancelled.promise, lead.then(() => { throw new Error("The lead exited before child cleanup."); })]);
+      let acquired = false;
+      const contender = missions.workspaceLock.acquire(worktreePath).then((release) => {
+        acquired = true;
+        release();
+      });
+      await Promise.resolve();
+      expect(acquired).toBe(false);
+      finishChild.resolve();
+      expect((await lead).run.status).toBe("succeeded");
+      await contender;
+      expect(history.list(10).find((run) => run.originActor?.kind === "consult")?.status).toBe("cancelled");
+    } finally {
+      finishChild.resolve();
+    }
+  });
+});
+
+test.each([
+  [{ orchestratorMode: "direct", synapseEnabled: true }, undefined],
+  [{ orchestratorMode: "direct", synapseEnabled: true }, "http://fixture.invalid/mcp"],
+  [{ orchestratorMode: "team", synapseEnabled: false }, undefined],
+  [{ orchestratorMode: "team", synapseEnabled: false }, "http://fixture.invalid/mcp"],
+] as const)("Core disables Synapse for %p with MCP endpoint %p", async (settings, mcpUrl) => {
+  await withRuns(async ({ runs, providers, requests, history, enableSynapse }) => {
+    const { broker } = enableSynapse(mcpUrl);
+    const register = spyOn(broker, "registerSession");
+    providers.list = async () => [{ ...provider, supportsMcp: true }, textProvider];
+    providers.run = async (request) => {
+      requests.push(request);
+      request.output.emit("text", action("uya_consult_specialist", {
+        providerId: textProvider.id, domain: "code", task: "Review the fixture",
+      }));
+      return {};
+    };
+    const { run } = await runs.startAndWait({ prompt: "Run directly", accessMode: "read-only", ...settings });
+    expect(run.status).toBe("succeeded");
+    expect(register).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].prompt).toBe("Run directly");
+    expect(requests[0].mcpServers).toBeUndefined();
+    expect(history.events(run.id).some((event) => event.type === "synapse_call")).toBe(false);
+  });
+});
+
+test("consultations and Red Team reviews only run providers from an explicit team", async () => {
+  await withRuns(async ({ runs, providers, requests, history, enableSynapse }) => {
+    enableSynapse();
+    const imageProvider: Provider = { ...provider, id: "codex", name: "Image specialist", nativeCapabilities: ["image"] };
+    providers.list = async () => [provider, textProvider, imageProvider, { ...textProvider, id: "offline", available: false }];
+    const actions = [
+      action("uya_consult_specialist", { providerId: imageProvider.name, domain: "code", task: "Review this" }),
+      action("uya_consult_specialist", { domain: "image", task: "Review this image task" }),
+      action("uya_consult_specialist", { domain: "code", task: "Review the code" }),
+      action("uya_red_team", { subject: "Review the plan" }),
+    ].join("\n");
+    providers.run = async (request) => {
+      requests.push(request);
+      request.output.emit("text", request.prompt.endsWith("Check the roster") ? actions : "Fixture response");
+      return {};
+    };
+    const runWithTeam = async (teamProviderIds: string[]) => {
+      const { run } = await runs.startAndWait({ prompt: "Check the roster", accessMode: "read-only", teamProviderIds });
+      expect(run.status).toBe("succeeded");
+      return history.events(run.id).flatMap((event) =>
+        event.type === "synapse_call" && event.call.status !== "running" ? [event.call] : [],
+      );
+    };
+    const calls = await runWithTeam([textProvider.id]);
+    expect(calls).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "consult", status: "error", summary: "Provider codex is outside the selected team." }),
+      expect.objectContaining({ kind: "consult", status: "error", summary: "No available specialist for this request in the selected team." }),
+      expect.objectContaining({ kind: "consult", status: "done", providerId: textProvider.id }),
+      expect.objectContaining({ kind: "red_team", status: "done", critiques: [expect.objectContaining({ providerId: textProvider.id })] }),
+    ]));
+    expect(requests.filter((request) => request.provider.id !== provider.id).map((request) => request.provider.id))
+      .toEqual([textProvider.id, textProvider.id]);
+
+    requests.length = 0;
+    const offlineCalls = await runWithTeam(["offline"]);
+    expect(offlineCalls).toHaveLength(4);
+    expect(offlineCalls.every(({ status }) => status === "error")).toBe(true);
+    expect(offlineCalls).toContainEqual(expect.objectContaining({
+      kind: "red_team", status: "error", summary: "No available Red Team reviewers in the selected team.",
+    }));
+    expect(requests.every((request) => request.provider.id === provider.id)).toBe(true);
+  });
+});
+
+test("isolated team leads can consult peers without granting workspace access", async () => {
+  await withRuns(async ({ runs, providers, workspace, directory, requests, history, enableSynapse }) => {
+    enableSynapse();
+    const { path } = await workspace.open({ path: directory });
+    await writeFile(join(path, "notes.txt"), "Fixture notes");
+    const isolatedLead: Provider = { ...provider, supportedModes: ["isolated"] };
+    providers.list = async () => [isolatedLead, textProvider];
+    providers.run = async (request) => {
+      requests.push(request);
+      const consult = { providerId: textProvider.id, domain: "code", task: "Review", accessMode: "agent" };
+      request.output.emit("text", request.prompt.endsWith("Ask the team") ? [
+        action("uya_consult_specialist", { ...consult, attachPaths: ["notes.txt"] }),
+        action("uya_consult_specialist", consult),
+        action("uya_red_team", { subject: "Review", includeGitDiff: true }),
+      ].join("\n") : "Fixture response");
+      return {};
+    };
+    const { run } = await runs.startAndWait({
+      workspacePath: path, providerId: provider.id, accessMode: "agent", prompt: "Ask the team", synapseEnabled: true,
+    });
+    const peers = requests.filter((request) => request.provider.id === textProvider.id);
+    expect(peers).toHaveLength(1);
+    expect(peers[0]).toMatchObject({ accessMode: "isolated", workingDirectory: undefined });
+    expect(peers[0].prompt).not.toContain("Fixture notes");
+    expect(history.events(run.id).filter((event) => event.type === "synapse_call" && event.call.status === "error")).toHaveLength(2);
+  });
+});
+
+test("a failed team synthesis leaves the lead run failed", async () => {
+  await withRuns(async ({ runs, providers, enableSynapse }) => {
+    enableSynapse();
+    providers.run = async (request) => {
+      if (request.prompt.startsWith("Subagent / tool replies")) throw new AdapterError("The fixture synthesis failed.");
+      request.output.emit("text", action("uya_get_workbench", {}));
+      return {};
+    };
+    const { run } = await runs.startAndWait({ prompt: "Inspect the team", accessMode: "read-only" });
+    expect(run).toMatchObject({ status: "failed", error: "The fixture synthesis failed." });
+  });
+});
+
+test("specialist history resumes only for the same parent and explicit subagent ID", async () => {
+  await withRuns(async ({ runs, providers, enableSynapse, requests }) => {
+    enableSynapse();
+    let subagentId: string | undefined;
+    providers.run = async (request) => {
+      requests.push(request);
+      request.output.emit("text", request.prompt.endsWith("Consult this peer") ? action("uya_consult_specialist", {
+        providerId: textProvider.id, domain: "code", task: "Review", subagentId,
+      }) : "Fixture response");
+      return {};
+    };
+    const consult = async (conversationId: string, id?: string) => {
+      subagentId = id;
+      requests.length = 0;
+      await runs.startAndWait({ conversationId, prompt: "Consult this peer", accessMode: "read-only" });
+      const peer = requests.find((request) => request.provider.id === textProvider.id);
+      expect(peer).toBeDefined();
+      return peer?.messages?.length;
+    };
+    const prefix = "project-conversation-with-identical-prefix";
+    expect(await consult(prefix + "-a", "reviewer")).toBe(1);
+    expect(await consult(prefix + "-b", "reviewer")).toBe(1);
+    expect(await consult(prefix + "-a", "reviewer")).toBe(3);
+    expect(await consult(prefix + "-a")).toBe(1);
+    expect(await consult(prefix + "-a")).toBe(1);
+  });
+});
+
+test("team room history is scoped to the workspace and cleared with a conversation", async () => {
+  await withRuns(async ({ runs, providers, workspace, directory, enableSynapse }) => {
+    enableSynapse();
+    const roots = [join(directory, "first"), join(directory, "second")];
+    await Promise.all(roots.map((root) => mkdir(root)));
+    const conversationId = "shared-classic-thread";
+    const childPrompts: string[] = [];
+    const prompt = "Consult the fixture.";
+    let task = "";
+    providers.run = async (request) => {
+      if (request.provider.id === textProvider.id) childPrompts.push(request.prompt);
+      request.output.emit("text", request.prompt.endsWith(prompt)
+        ? action("uya_consult_specialist", { providerId: textProvider.id, domain: "code", task })
+        : "Fixture response");
+      return {};
+    };
+    const runTurn = async (nextTask: string) => {
+      task = nextTask;
+      await runs.startAndWait({ conversationId, prompt, accessMode: "read-only" });
+      expect(childPrompts.at(-1)).toContain(nextTask);
+      return childPrompts.at(-1)!;
+    };
+    await workspace.open({ path: roots[0] });
+    await runTurn("First workspace notes");
+    expect(await runTurn("Follow up in first workspace")).toContain("First workspace notes");
+
+    const { path } = await workspace.open({ path: roots[1] });
+    expect(await runTurn("Second workspace notes")).not.toContain("First workspace notes");
+    expect(await runs.deleteConversation(conversationId, path)).toBe(true);
+    expect(await runTurn("New conversation in second workspace")).not.toContain("Second workspace notes");
+
+    await workspace.open({ path: roots[0] });
+    expect(await runTurn("Return to first workspace")).toContain("First workspace notes");
+  });
+});
+
+test("RPC dispatches large media and local file paths, rejects protected paths, and can rename a conversation", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "uya-media-rpc-"));
+  const archive = {
+    name: "frontend-kit.zip", path: join(await realpath(directory), "frontend-kit.zip"), bytes: zipContents.length,
+  };
+  await writeFile(archive.path, zipContents);
+  const token = crypto.randomUUID();
+  const transport: { dispatch?: (request: Request) => Promise<Response> } = {};
+  const serve = spyOn(Bun, "serve").mockImplementation((options) => {
+    expect(options.maxRequestBodySize).toBe(32 * 1024 * 1024);
+    const listener = { port: 12345, stop: async () => {} } as ReturnType<typeof Bun.serve>;
+    const handler = options.fetch;
+    if (!handler) throw new Error("The RPC handler is missing.");
+    transport.dispatch = async (request) => {
+      const response = await handler.call(listener, request, listener);
+      if (!response) throw new Error("The RPC handler did not respond.");
+      return response;
+    };
+    return listener;
+  });
+  const runProvider = spyOn(Providers.prototype, "run").mockImplementation(async (request) => {
+    expect(request.prompt).toStartWith("Analyze the attached files.\n\n<attached_files>");
+    expect(request.mediaAttachments?.[0].bytes).toBe(6 * 1024 * 1024);
+    expect(request.fileAttachments).toEqual([archive]);
+    request.output.emit("text", "Fixture response");
+    return {};
+  });
+  const listProviders = spyOn(Providers.prototype, "list").mockResolvedValue([
+    { ...provider, id: "ollama", name: "Ollama fixture", kind: "runtime", models: ["fixture"], supportedModes: ["isolated"] },
+  ]);
+  let server: ReturnType<typeof startServer> | undefined;
+  try {
+    server = startServer({
+      token, dataDir: join(directory, "history"), globalPromptsDir: join(directory, "prompts"),
+    });
+    async function rpc(method: RpcMethod, params: unknown) {
+      if (!transport.dispatch) throw new Error("The RPC handler is missing.");
+      const response = await transport.dispatch(new Request("http://127.0.0.1/rpc", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Origin: "http://localhost:1420" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      }));
+      expect(response.status).toBe(200);
+      return await response.json() as { result?: unknown; error?: { code: number } };
+    }
+    const id = "rpc-media";
+    const first = join(directory, "first");
+    const second = join(directory, "second");
+    await Promise.all([mkdir(first), mkdir(second)]);
+    const workspacePath = ((await rpc("workspace.open", { path: first })).result as { path: string }).path;
+    const disallowed = [
+      join(workspacePath, ".env"), join(workspacePath, "providers.local.json"),
+      join(workspacePath, "var", "ai", "fixture.zip"), workspacePath,
+    ];
+    if (process.platform !== "win32") {
+      const alias = join(workspacePath, "alias.zip");
+      await symlink(archive.path, alias);
+      const protectedDir = join(workspacePath, "secrets");
+      await mkdir(protectedDir);
+      await writeFile(join(protectedDir, archive.name), "Synthetic fixture");
+      const folderAlias = join(workspacePath, "reference");
+      await symlink(protectedDir, folderAlias);
+      disallowed.push(alias, join(folderAlias, archive.name));
+    }
+    for (const path of disallowed) {
+      const { error } = await rpc("runs.start", { prompt: "", fileAttachments: [{ ...archive, path }] });
+      expect(error?.code).toBe(-32003);
+    }
+    expect(runProvider).not.toHaveBeenCalled();
+    const bytes = 6 * 1024 * 1024;
+    const { result } = await rpc("runs.start", {
+      conversationId: id, workspacePath, providerId: "ollama", prompt: "",
+      mediaAttachments: [{ ...picture, bytes, base64: Buffer.alloc(bytes).toString("base64") }],
+      fileAttachments: [archive],
+    });
+    const run = result as RunSummary;
+    expect(run).toMatchObject({ prompt: "", providerId: "ollama" });
+    expect(run.attachments).toEqual([
+      { name: "example.png", kind: "image", mimeType: picture.mimeType, bytes }, { ...archive, kind: "file" },
+    ]);
+    expect((await rpc("runs.get", { id: run.id })).result).toMatchObject({ run: { status: "succeeded" } });
+    expect(runProvider).toHaveBeenCalledTimes(1);
+    const activePath = ((await rpc("workspace.open", { path: second })).result as { path: string }).path;
+    expect((await rpc("runs.renameConversation", { id, title: "  Media review  ", workspacePath })).result)
+      .toEqual({ id, title: "Media review" });
+    expect((await rpc("runs.conversations", {})).result)
+      .toMatchObject([{ id, workspacePath, title: "Media review" }]);
+    expect((await rpc("runs.renameConversation", { id, title: "Other", workspacePath: activePath })).error?.code).toBe(-32004);
+    expect((await rpc("runs.renameConversation", { id: "missing", title: "Missing", workspacePath })).error?.code).toBe(-32004);
+  } finally {
+    await server?.close();
+    serve.mockRestore();
+    runProvider.mockRestore();
+    listProviders.mockRestore();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

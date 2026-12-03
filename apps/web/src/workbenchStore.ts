@@ -1,11 +1,69 @@
 import { createStore } from "zustand/vanilla";
 import type {
   ArenaSummary, CheckpointSummary, ConversationSummary, EditorSelection, EffortLevel, ExecutionMode,
-  MissionPlan, ProjectRuleFile, Provider, RenderedPrompt, RoutingMode, RoutingRule, RpcCall, RunDetail,
-  RunSummary, SplitPresence, TextContext, VerifyPreset, VerifyRun, WorkbenchSnapshot, WorkspaceInfo,
+  GitFileChange, MissionPlan, ProjectRuleFile, Provider, RenderedPrompt, RoutingMode, RoutingRule,
+  RpcCall, RunDetail, RunSummary, SplitPresence, TextContext, VerifyPreset, VerifyRun,
+  WorkbenchSnapshot, WorkspaceInfo,
 } from "@ide/protocol";
 import type { Bridge } from "./bridge";
+import type { DiffTarget } from "./DiffEditorPanel";
 import type { EditorDrafts } from "./editorDrafts";
+import type { ComposerFileAttachment, ComposerMediaAttachment } from "./fileAttachments";
+
+export interface RunMediaPreview {
+  name: string;
+  mimeType: string;
+  previewUrl: string;
+}
+
+export type WorkMode = "team" | "race" | "single";
+export type UiLayoutMode = "agent" | "classic";
+export type RightPanelView = "overview" | "subagents" | "subagent" | "diff" | "file" | "git" | "search";
+
+export interface OpenSubagentTab {
+  id: string;
+  title: string;
+  providerId?: string;
+}
+
+const TEAM_PREFS_KEY = "uya:agent-prefs:v1";
+export const COMPACT_INSPECTOR_QUERY = "(max-width: 960px)";
+
+interface PersistedAgentPrefs {
+  uiMode?: UiLayoutMode;
+  workMode?: WorkMode;
+  leadProviderId?: string | null;
+  leadModel?: string;
+  leadEffort?: EffortLevel;
+  teamProviderIds?: string[];
+  raceProviderIds?: string[];
+  permissionMode?: ExecutionMode;
+  rightPanelOpen?: boolean;
+}
+
+function loadAgentPrefs(): PersistedAgentPrefs {
+  try {
+    const raw = localStorage.getItem(TEAM_PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as PersistedAgentPrefs;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveAgentPrefs(prefs: PersistedAgentPrefs): void {
+  try {
+    localStorage.setItem(TEAM_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+function createInitialConversationId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export interface PaneConfig {
   conversationId?: string;
@@ -45,6 +103,7 @@ export interface WorkbenchState {
   recentWorkspaces: string[];
   gitBranch: string | null;
   gitChangeCount: number;
+  gitChanges: GitFileChange[];
   projectRules: ProjectRuleFile[];
   includeProjectRules: boolean;
   includeWorkspaceMap: boolean;
@@ -64,6 +123,7 @@ export interface WorkbenchState {
   sidebar: SidebarView;
   history: RunSummary[];
   conversations: ConversationSummary[];
+  allConversations: ConversationSummary[];
   details: Record<string, RunDetail>;
   paneRuns: Record<string, string[]>;
   paneDrafts: Record<string, string>;
@@ -81,13 +141,44 @@ export interface WorkbenchState {
   contextPaths: string[];
   contextSizes: Record<string, number>;
   attachments: TextContext[];
+  mediaAttachments: ComposerMediaAttachment[];
+  fileAttachments: ComposerFileAttachment[];
+  runMediaPreviews: Record<string, RunMediaPreview[]>;
+  agentPromptHistory: string[];
   selection: EditorSelection | null;
   submitting: boolean;
   submittingPanes: string[];
   error: string;
+  // Redesigned Agent Workbench state
+  uiMode: UiLayoutMode;
+  workMode: WorkMode;
+  activeConversationId: string;
+  leadProviderId: string | null;
+  leadModel?: string;
+  leadEffort?: EffortLevel;
+  teamProviderIds: string[];
+  raceProviderIds: string[];
+  raceRunIds: string[];
+  permissionMode: ExecutionMode;
+  permissionModeExplicit: boolean;
+  leftSidebarOpen: boolean;
+  rightPanelOpen: boolean;
+  rightPanelPreference?: boolean;
+  rightPanelView: RightPanelView;
+  rightPanelWide: boolean;
+  inspectorFilePath: string | null;
+  inspectorFileLine?: number;
+  inspectorFileNonce: number;
+  inspectorDiffTarget: DiffTarget | null;
+  openSubagentTabs: OpenSubagentTab[];
+  activeSubagentTabId: string | null;
+  terminalOpen: boolean;
+  highlightedCallId: string | null;
 }
 
 export function createWorkbenchStore() {
+  const prefs = loadAgentPrefs();
+  const rightPanelPreference = typeof prefs.rightPanelOpen === "boolean" ? prefs.rightPanelOpen : undefined;
   return createStore<WorkbenchState>(() => ({
     bridge: null,
     connectionError: "",
@@ -98,6 +189,7 @@ export function createWorkbenchStore() {
     recentWorkspaces: [],
     gitBranch: null,
     gitChangeCount: 0,
+    gitChanges: [],
     projectRules: [],
     includeProjectRules: true,
     includeWorkspaceMap: true,
@@ -117,6 +209,7 @@ export function createWorkbenchStore() {
     sidebar: "explorer",
     history: [],
     conversations: [],
+    allConversations: [],
     details: {},
     paneRuns: {},
     paneDrafts: {},
@@ -134,10 +227,38 @@ export function createWorkbenchStore() {
     contextPaths: [],
     contextSizes: {},
     attachments: [],
+    mediaAttachments: [],
+    fileAttachments: [],
+    runMediaPreviews: {},
+    agentPromptHistory: [],
     selection: null,
     submitting: false,
     submittingPanes: [],
     error: "",
+    uiMode: prefs.uiMode ?? "agent",
+    workMode: prefs.workMode ?? "team",
+    activeConversationId: createInitialConversationId(),
+    leadProviderId: prefs.leadProviderId ?? null,
+    leadModel: prefs.leadModel,
+    leadEffort: prefs.leadEffort,
+    teamProviderIds: prefs.teamProviderIds ?? [],
+    raceProviderIds: prefs.raceProviderIds ?? [],
+    raceRunIds: [],
+    permissionMode: prefs.permissionMode ?? "agent",
+    permissionModeExplicit: Boolean(prefs.permissionMode),
+    leftSidebarOpen: true,
+    rightPanelOpen: rightPanelPreference ?? !globalThis.matchMedia?.(COMPACT_INSPECTOR_QUERY).matches,
+    rightPanelPreference,
+    rightPanelView: "overview",
+    rightPanelWide: false,
+    inspectorFilePath: null,
+    inspectorFileLine: undefined,
+    inspectorFileNonce: 0,
+    inspectorDiffTarget: null,
+    openSubagentTabs: [],
+    activeSubagentTabId: null,
+    terminalOpen: false,
+    highlightedCallId: null,
   }));
 }
 
@@ -147,6 +268,44 @@ export const unavailable: RpcCall = async () => { throw new Error("The local run
 
 export function workspaceLabel(path: string) {
   return path.split("/").pop() || path;
+}
+
+/**
+ * Pure data-driven sidebar ordering (Antigravity / Codex pattern, zero localStorage):
+ * orders projects by most recent conversation activity (`lastRunAt`), breaking ties
+ * alphabetically by folder name. Clicking or switching a folder never reorders the list.
+ */
+export function sortSidebarProjects(
+  paths: Iterable<string | null | undefined>,
+  latestActivityByPath: ReadonlyMap<string, number>,
+): string[] {
+  const unique = new Set<string>();
+  for (const path of paths) {
+    if (path) unique.add(path);
+  }
+  return [...unique].sort((a, b) => {
+    const activityDiff = (latestActivityByPath.get(b) ?? 0) - (latestActivityByPath.get(a) ?? 0);
+    if (activityDiff !== 0) return activityDiff;
+    return workspaceLabel(a).localeCompare(workspaceLabel(b), undefined, { sensitivity: "base" }) || a.localeCompare(b);
+  });
+}
+
+export function subagentConversationPrefix(conversationId: string | undefined): string | null {
+  if (!conversationId) return null;
+  const sanitized = conversationId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24);
+  return sanitized ? `sub_${sanitized}_` : null;
+}
+
+export function isSubagentRunForConversation(
+  run: { workspacePath?: string | null; conversationId?: string },
+  activeWorkspacePath: string | null,
+  activeConversationId: string | undefined,
+): boolean {
+  if (!activeConversationId) return false;
+  if ((run.workspacePath ?? null) !== activeWorkspacePath) return false;
+  if (run.conversationId === activeConversationId) return true;
+  const prefix = subagentConversationPrefix(activeConversationId);
+  return Boolean(prefix && run.conversationId?.startsWith(prefix));
 }
 
 export function conversationKey(root: string | null, id: string | undefined) {
@@ -173,11 +332,17 @@ export function resolveModel(provider: Provider | undefined, configuredModel: st
 export function resolveAccessMode(
   provider: Provider | undefined,
   configuredMode: ExecutionMode | undefined,
-  hasWorkspace: boolean,
+  hasWorkspace = true,
 ): ExecutionMode {
-  if (!hasWorkspace) return "isolated";
   const supported = provider?.supportedModes ?? ["isolated"];
-  if (configuredMode && supported.includes(configuredMode)) return configuredMode;
+  if (configuredMode) {
+    if (supported.includes(configuredMode)) return configuredMode;
+    // Never escalate permissions beyond what the user requested.
+    if (configuredMode === "agent" && supported.includes("read-only")) return "read-only";
+    return "isolated";
+  }
+  if (!hasWorkspace) return "isolated";
+  if (supported.includes("agent")) return "agent";
   if (supported.includes("read-only")) return "read-only";
   return "isolated";
 }
@@ -298,4 +463,63 @@ export function estimateContextBudget(state: Pick<
     limitBytes: MAX_CONTEXT_BYTES,
     ratio: bytes / MAX_CONTEXT_BYTES,
   };
+}
+
+const LEAD_PRIORITY = ["claude", "codex", "antigravity", "gemini", "opencode"];
+
+export function resolveLeadProvider(providers: readonly Provider[], leadProviderId: string | null | undefined): Provider | undefined {
+  const structured = providers.filter((provider) => provider.available && provider.structured);
+  if (!structured.length) return undefined;
+  if (leadProviderId) {
+    const exact = structured.find((provider) => provider.id === leadProviderId);
+    if (exact) return exact;
+  }
+  for (const id of LEAD_PRIORITY) {
+    const match = structured.find((provider) => provider.id === id);
+    if (match) return match;
+  }
+  return structured[0];
+}
+
+export function resolveTeamProviders(providers: readonly Provider[], teamProviderIds: readonly string[]): Provider[] {
+  const structured = providers.filter((provider) => provider.available && provider.structured);
+  if (!teamProviderIds.length) return structured;
+  const selected = structured.filter((provider) => teamProviderIds.includes(provider.id));
+  return selected.length ? selected : structured;
+}
+
+export function resolveRaceProviders(providers: readonly Provider[], raceProviderIds: readonly string[]): Provider[] {
+  const structured = providers.filter((provider) => provider.available && provider.structured);
+  if (raceProviderIds.length >= 2) {
+    const picked = raceProviderIds
+      .map((id) => structured.find((provider) => provider.id === id))
+      .filter((provider): provider is Provider => Boolean(provider));
+    if (picked.length >= 2) return picked;
+  }
+  return structured.slice(0, Math.min(3, structured.length));
+}
+
+export function formatRelativeAge(timestampMs: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
+  if (diffSec < 60) return "сейчас";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d`;
+  return `${Math.floor(days / 30)}mo`;
+}
+
+export function providerDefaultRole(providerId: string, isLead: boolean): string {
+  if (isLead) return "Оркестратор";
+  switch (providerId) {
+    case "codex": return "Код и тесты";
+    case "claude": return "Архитектура";
+    case "antigravity": return "Аудит и UI";
+    case "gemini":
+    case "gemini-api": return "Анализ и поиск";
+    case "opencode": return "Разработка";
+    default: return "Специалист";
+  }
 }

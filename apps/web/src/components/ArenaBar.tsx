@@ -8,7 +8,7 @@ import { ProviderIcon } from "./ProviderIcon";
 
 function slotStatusColor(status: ArenaSlot["status"]): string {
   switch (status) {
-    case "running": return "iris";
+    case "running": return "brand";
     case "succeeded": case "applied": return "teal";
     case "failed": return "red";
     default: return "gray";
@@ -64,7 +64,7 @@ export function ArenaBar({
           <Button
             size="compact-xs"
             variant="light"
-            color="iris"
+            color="brand"
             disabled={slotsWithChanges.length < 2}
             leftSection={<Scales size={12} weight="duotone" />}
             onClick={onJudgePatches}
@@ -103,7 +103,7 @@ export function ArenaBar({
                 key={preset.id}
                 size="compact-xs"
                 variant={verifyCmd === preset.command ? "light" : "default"}
-                color={verifyCmd === preset.command ? "iris" : "gray"}
+                color={verifyCmd === preset.command ? "brand" : "gray"}
                 onClick={() => setVerifyCmd(preset.command)}
               >
                 {preset.label}
@@ -129,7 +129,7 @@ export function ArenaBar({
               const verifyStatus = slot.verify?.status;
               const isApplying = busyAction === `apply-${slot.id}`;
               return (
-                <Paper key={slot.id} p="7px 9px" withBorder radius="sm" bg="dark.8" className="arena-slot-card">
+                <Paper key={slot.id} p="7px 9px" withBorder radius="sm" bg="var(--uya-bg-sidebar)" className="arena-slot-card">
                   <Group justify="space-between" gap={6} wrap="nowrap" mb={4}>
                     <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
                       <ProviderIcon providerId={slot.providerId} size={13} framed={false} />
@@ -144,7 +144,7 @@ export function ArenaBar({
                       size="xs"
                       variant="light"
                       color={slotStatusColor(slot.status)}
-                      leftSection={slot.status === "running" ? <Loader size={8} color="iris" /> : undefined}
+                      leftSection={slot.status === "running" ? <Loader size={8} color="brand" /> : undefined}
                     >
                       {slot.status}
                     </Badge>
@@ -164,9 +164,9 @@ export function ArenaBar({
                       <Badge
                         size="xs"
                         variant="light"
-                        color={verifyStatus === "passed" ? "teal" : verifyStatus === "running" ? "iris" : "red"}
+                        color={verifyStatus === "passed" ? "teal" : verifyStatus === "running" ? "brand" : "red"}
                         leftSection={
-                          verifyStatus === "running" ? <Loader size={8} color="iris" />
+                          verifyStatus === "running" ? <Loader size={8} color="brand" />
                             : verifyStatus === "passed" ? <CheckCircle size={11} weight="fill" />
                               : verifyStatus === "failed" ? <XCircle size={11} weight="fill" />
                                 : <WarningCircle size={11} />

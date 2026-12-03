@@ -148,19 +148,30 @@ export function createCoreSession(store: WorkbenchStore) {
 
   const streams = createRunStreams(recordDetail, reportError);
   let activeHistoryFilter: { query?: string; workspacePath?: string | null } = {};
+  let historyGeneration = 0;
+
+  function invalidateHistoryRequests() {
+    historyGeneration += 1;
+  }
 
   async function refreshHistory(options?: { query?: string; workspacePath?: string | null }) {
     const { bridge } = store.getState();
     if (!bridge) return;
+    const generation = ++historyGeneration;
     const effective = options ?? activeHistoryFilter;
-    const [runsResult, convsResult] = await Promise.allSettled([
+    const isUnfiltered = !effective.query && effective.workspacePath === undefined;
+    const [runsResult, convsResult, allConvsResult] = await Promise.allSettled([
       bridge.rpc("runs.list", { limit: 100, ...effective }),
       bridge.rpc("runs.conversations", { limit: 60, ...effective }),
+      isUnfiltered ? Promise.resolve(null) : bridge.rpc("runs.conversations", { limit: 80 }),
     ]);
-    if (store.getState().bridge !== bridge) return;
+    if (store.getState().bridge !== bridge || generation !== historyGeneration) return;
     store.setState((state) => ({
       history: runsResult.status === "fulfilled" ? runsResult.value : state.history,
       conversations: convsResult.status === "fulfilled" ? convsResult.value : state.conversations,
+      allConversations: isUnfiltered
+        ? (convsResult.status === "fulfilled" ? convsResult.value : state.allConversations)
+        : (allConvsResult.status === "fulfilled" && allConvsResult.value ? allConvsResult.value : state.allConversations),
     }));
   }
 
@@ -175,6 +186,7 @@ export function createCoreSession(store: WorkbenchStore) {
       store.setState({
         gitBranch: null,
         gitChangeCount: 0,
+        gitChanges: [],
         projectRules: [],
         checkpoints: [],
         verifyPresets: [],
@@ -206,6 +218,7 @@ export function createCoreSession(store: WorkbenchStore) {
       return {
         gitBranch: gitRes.status === "fulfilled" && gitRes.value.isRepo ? (gitRes.value.branch ?? "HEAD") : null,
         gitChangeCount: gitRes.status === "fulfilled" && gitRes.value.isRepo ? gitRes.value.changes.length : 0,
+        gitChanges: gitRes.status === "fulfilled" && gitRes.value.isRepo ? gitRes.value.changes : [],
         projectRules: rulesRes.status === "fulfilled" ? rulesRes.value : [],
         verifyPresets: presetsRes.status === "fulfilled" ? presetsRes.value : [],
         checkpoints: checkpointsRes.status === "fulfilled" ? checkpointsRes.value : [],
@@ -224,11 +237,11 @@ export function createCoreSession(store: WorkbenchStore) {
     void connect().then(async (bridge) => {
       const [history, conversations, recentWorkspaces] = await Promise.all([
         bridge.rpc("runs.list", { limit: 100 }),
-        bridge.rpc("runs.conversations", { limit: 60 }).catch(() => []),
+        bridge.rpc("runs.conversations", { limit: 80 }).catch(() => []),
         bridge.listRecentFolders(),
       ]);
       if (!current) return;
-      store.setState({ bridge, history, conversations, recentWorkspaces });
+      store.setState({ bridge, history, conversations, allConversations: conversations, recentWorkspaces });
 
       void bridge.watchFolder((path) => {
         if (!current || path !== store.getState().workspace?.path) return;
@@ -439,11 +452,15 @@ export function createCoreSession(store: WorkbenchStore) {
     if (!bridge) return;
     try {
       await bridge.rpc("runs.delete", { id });
+      invalidateHistoryRequests();
       store.setState((state) => {
         const nextDetails = { ...state.details };
         delete nextDetails[id];
+        const nextPreviews = { ...state.runMediaPreviews };
+        delete nextPreviews[id];
         return {
           details: nextDetails,
+          runMediaPreviews: nextPreviews,
           history: state.history.filter((run) => run.id !== id),
         };
       });
@@ -458,13 +475,24 @@ export function createCoreSession(store: WorkbenchStore) {
     if (!bridge) return;
     try {
       await bridge.rpc("runs.deleteConversation", { id, workspacePath });
+      invalidateHistoryRequests();
       const key = conversationKey(workspacePath, id);
       store.setState((state) => {
         const nextPaneRuns = { ...state.paneRuns };
+        const removedIds = new Set(nextPaneRuns[key] ?? []);
         delete nextPaneRuns[key];
+        const nextDetails = { ...state.details };
+        const nextPreviews = { ...state.runMediaPreviews };
+        for (const runId of removedIds) {
+          delete nextDetails[runId];
+          delete nextPreviews[runId];
+        }
         return {
           paneRuns: nextPaneRuns,
+          details: nextDetails,
+          runMediaPreviews: nextPreviews,
           conversations: state.conversations.filter((conv) => !(conv.id === id && conv.workspacePath === workspacePath)),
+          allConversations: state.allConversations.filter((conv) => !(conv.id === id && conv.workspacePath === workspacePath)),
         };
       });
       await refreshHistory();
@@ -505,7 +533,7 @@ export function createCoreSession(store: WorkbenchStore) {
   }
 
   return {
-    start, refreshProviders, refreshHistory, setHistoryFilter, refreshWorkspaceMetadata,
+    start, refreshProviders, refreshHistory, invalidateHistoryRequests, setHistoryFilter, refreshWorkspaceMetadata,
     hydrate, addRun, readRun, cancelRun, respondApproval, closeConversationSession,
     restoreCheckpoint, startVerify, cancelVerify, refreshActiveArena, applyArenaSlot, discardArena,
     approveMission, cancelMission, setUiCommandHandler,

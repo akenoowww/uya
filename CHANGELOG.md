@@ -4,6 +4,25 @@ All notable changes to **Uya** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-03
+
+### Added
+
+- The new agent workspace brings project conversations, the transcript, a shared composer, and a context inspector into one window. Open the command palette or team dialog to switch to the classic split workbench.
+- Choose a lead model and its teammates, send a request directly to one model, or compare replies from two to four models. Specialist calls show the assigned task and returned findings in the transcript.
+- Attach files, images, and PDFs to a prompt. Uya checks the selected provider's input capabilities and keeps attachment descriptions in conversation history.
+- Rename project conversations. Custom titles persist across restarts and are removed when the conversation is deleted.
+
+### Changed
+
+- Updated the app icon, light and dark themes, and command palette for both workspace layouts.
+- On a fresh installation, opening a project selects Agent access for providers that can edit files. Choose Explore for read-only work. Chats without an open folder start in Isolated mode.
+
+### Fixed
+
+- Starting a new specialist keeps its conversation separate from earlier specialists. Continuing an existing specialist restores its own history.
+- An isolated lead keeps its child runs isolated, and attaching an external file no longer grants CLI tools access to its entire parent directory.
+
 ## [0.5.1] - 2026-11-27
 
 ### Fixed

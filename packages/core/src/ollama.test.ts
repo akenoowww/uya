@@ -74,6 +74,25 @@ test("streams fragmented UTF-8 records and reports terminal usage", async () => 
   expect(usage).toEqual({ inputTokens: 4, outputTokens: 1 });
 });
 
+test("sends native Ollama images on the last user message and rejects PDFs before any request", async () => {
+  const image = { name: "picture.png", mimeType: "image/png", base64: "aW1hZ2U=", bytes: 5 };
+  const messages = [
+    { role: "user", content: "Earlier" }, { role: "assistant", content: "Reply" }, { role: "user", content: "Current" },
+  ] as const;
+  const signal = new AbortController().signal;
+  await runOllama(tag, messages, signal, noOutput, noOutput, async (url, init) => {
+    if (url.endsWith("/api/tags")) return tags();
+    expect(JSON.parse(String(init.body)).messages).toEqual([
+      ...messages.slice(0, -1), { ...messages[2], images: [image.base64] },
+    ]);
+    return new Response('{"done":true}\n');
+  }, undefined, undefined, [image]);
+  expect(messages[2]).toEqual({ role: "user", content: "Current" });
+  await expect(runOllama(tag, messages, signal, noOutput, noOutput, async () => {
+    throw new Error("Unexpected request");
+  }, undefined, undefined, [{ ...image, mimeType: "application/pdf" }])).rejects.toThrow(/only supports image/);
+});
+
 test.each([
   ["minimal", false], ["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "high"], ["max", "high"],
 ] as const)("sends Ollama effort %s as think=%p", async (effort, think) => {

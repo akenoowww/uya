@@ -19,19 +19,22 @@ export function MentionMenu({
   items,
   selectedIndex,
   onSelect,
+  listboxId = "mention-menu-listbox",
 }: {
   items: readonly MentionItem[];
   selectedIndex: number;
   onSelect: (item: MentionItem) => void;
+  listboxId?: string;
 }) {
   if (!items.length) return null;
   return (
-    <Paper className="slash-menu mention-menu" role="listbox" aria-label="Context mentions" shadow="lg" withBorder radius="md" p={4}>
+    <Paper id={listboxId} className="slash-menu mention-menu" role="listbox" aria-label="Контекст и файлы" shadow="lg" withBorder radius="md" p={4}>
       <ScrollArea.Autosize mah={220} type="auto">
         <Stack gap={1}>
           {items.map((item, index) => (
             <UnstyledButton
               key={item.id}
+              id={`${listboxId}-option-${index}`}
               role="option"
               aria-selected={index === selectedIndex}
               className={`slash-item${index === selectedIndex ? " selected" : ""}`}
@@ -42,9 +45,9 @@ export function MentionMenu({
             >
               <Group justify="space-between" gap="xs" wrap="nowrap" w="100%">
                 <Group gap={7} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-                  {item.kind === "git-diff" && <GitDiff size={13} weight="duotone" color="var(--accent)" />}
-                  {item.kind === "terminal" && <TerminalWindow size={13} weight="duotone" color="var(--positive)" />}
-                  {item.kind === "file" && <FileCode size={13} weight="duotone" color="#92adc9" />}
+                  {item.kind === "git-diff" && <GitDiff size={13} weight="duotone" color="var(--uya-accent-text)" />}
+                  {item.kind === "terminal" && <TerminalWindow size={13} weight="duotone" color="var(--uya-positive)" />}
+                  {item.kind === "file" && <FileCode size={13} weight="duotone" color="var(--uya-info)" />}
                   <Text size="xs" ff="monospace" fw={560} truncate="end">
                     {item.label}
                   </Text>
@@ -54,7 +57,7 @@ export function MentionMenu({
                     {item.path}
                   </Text>
                 ) : (
-                  <Badge size="xs" variant="light" color={item.kind === "terminal" ? "teal" : "iris"} radius="sm">
+                  <Badge size="xs" variant="light" color={item.kind === "terminal" ? "teal" : "brand"} radius="sm">
                     {item.description}
                   </Badge>
                 )}

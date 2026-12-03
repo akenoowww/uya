@@ -66,6 +66,44 @@ const attachments = boundedArray(z.object({
     { error: "Each attachment is limited to 128 KiB." },
   ),
 }, { error: "Each attachment must be an object." }), 10, "Attach up to 10 files.");
+const mediaByteLimit = 10 * 1024 * 1024;
+const maxEncodedMediaLength = 4 * Math.ceil(mediaByteLimit / 3);
+const mediaBase64 = z.string({ error: "Media attachment data must be valid base64." }).refine((value) => {
+  if (!value.length || value.length > maxEncodedMediaLength || value.length % 4 !== 0) return false;
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  return !/[^A-Za-z0-9+/]/u.test(value.slice(0, value.length - padding));
+}, { error: "Media attachment data must be valid base64.", abort: true });
+const mediaAttachment = z.object({
+  name: text("Media attachment name", 256).refine((value) => !/[/\\]/u.test(value), {
+    error: "Media attachment names cannot contain slashes.",
+  }),
+  mimeType: z.enum(["image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"], {
+    error: "Media attachments must be PNG, JPEG, WebP, GIF, or PDF files.",
+  }),
+  base64: mediaBase64,
+  bytes: integer("Media attachment size", 1, mediaByteLimit),
+  kind: z.enum(["image", "document"], { error: "Unknown media attachment kind." }).optional(),
+}, { error: "Each media attachment must be an object." }).refine(
+  ({ base64, bytes }) => Buffer.from(base64, "base64").length === bytes,
+  { error: "The media attachment size must match its decoded data.", path: ["bytes"] },
+);
+const mediaAttachments = boundedArray(mediaAttachment, 8, "Attach up to 8 images or PDFs.").refine(
+  (items) => items.reduce((total, item) => total + item.bytes, 0) <= 20 * 1024 * 1024,
+  { error: "Media attachments are limited to 20 MiB total." },
+);
+const fileSizeError = "File attachment size must be a non-negative integer.";
+const fileAttachments = boundedArray(z.object({
+  name: text("File attachment name", 256).refine((value) => !/[/\\]/u.test(value), {
+    error: "File attachment names cannot contain slashes.",
+  }),
+  path: filePath.refine((value) => isAbsolute(value) && !/\p{Cc}/u.test(value), {
+    error: "File attachments must have an absolute path without control characters.",
+  }),
+  bytes: z.number({ error: fileSizeError }).refine((value) => Number.isInteger(value) && value >= 0, {
+    error: fileSizeError,
+  }).optional(),
+  mimeType: text("File attachment MIME type", 128, true).optional(),
+}, { error: "Each file attachment must be an object." }), 20, "Attach up to 20 local files.");
 const historyList = z.object({
   limit: integer("Result limit", 1, 200).optional(),
   query: text("Search query", 512, true).optional(),
@@ -121,11 +159,15 @@ const runInput = z.object({
   arenaSlotId: entityId("Arena slot ID").optional(),
   createCheckpoint: z.boolean({ error: "Create checkpoint must be a boolean." }).optional(),
   synapseEnabled: z.boolean({ error: "Synapse enabled must be a boolean." }).optional(),
+  orchestratorMode: z.enum(["team", "direct"], { error: "Unknown orchestrator mode." }).optional(),
+  teamProviderIds: boundedArray(providerId, 16, "Select up to 16 team providers.").optional(),
   workbenchSnapshot: workbenchSnapshot.optional(),
   originActor: originActor.optional(),
-  prompt: text("Prompt", 256_000),
+  prompt: z.literal("").or(text("Prompt", 256_000)),
   contextPaths: boundedArray(filePath, 20, "Select up to 20 context files.").optional(),
   attachments: attachments.optional(),
+  mediaAttachments: mediaAttachments.optional(),
+  fileAttachments: fileAttachments.optional(),
   includeProjectRules: z.boolean({ error: "Include project rules must be a boolean." }).optional(),
   mode: z.enum(["manual", "rule", "fallback"], { error: "Unknown routing mode." })
     .nullish().transform((value) => value ?? "manual"),
@@ -137,7 +179,13 @@ const runInput = z.object({
     text: text("Selection text", 128_000),
     revision,
   }, { error: "Selection must be an object." }).optional(),
-});
+}).refine(
+  (input) => input.prompt !== "" || Boolean(
+    input.contextPaths?.length || input.attachments?.length || input.mediaAttachments?.length
+    || input.fileAttachments?.length || input.selection,
+  ),
+  { error: "Enter a prompt or attach a file or selection.", path: ["prompt"] },
+);
 
 const routingRule = z.object({
   providerId,
@@ -278,6 +326,7 @@ const rpcParams: { [Method in RpcMethod]: z.ZodType<RpcParams<Method>> } = {
   "runs.fork": z.object({ conversationId, workspacePath: projectPath.nullable(), upToRunId: runId.optional() }),
   "runs.delete": z.object({ id: runId }),
   "runs.deleteConversation": z.object({ id: conversationId, workspacePath: projectPath.nullable() }),
+  "runs.renameConversation": z.object({ id: conversationId, workspacePath: projectPath.nullable(), title: text("Conversation title", 120) }),
   "runs.usage": z.object({ days: integer("Usage window in days", 1, Number.MAX_SAFE_INTEGER).optional() }),
   "runs.cancel": z.object({ id: runId }),
   "runs.respondApproval": z.object({

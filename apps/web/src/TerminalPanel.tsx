@@ -7,8 +7,28 @@ import { Play, Stop, TerminalWindow } from "@phosphor-icons/react";
 import { errorMessage } from "./bridge";
 import type { Bridge } from "./bridge";
 import { clearTerminalSession, recordTerminalOutput } from "./terminalBuffer";
-import { themeTokens } from "./theme";
+import { paletteForScheme, resolveColorScheme, subscribeColorScheme, themeTokens } from "./theme";
+import type { ResolvedColorScheme } from "./theme";
 import "@xterm/xterm/css/xterm.css";
+
+function xtermTheme(scheme: ResolvedColorScheme) {
+  const p = paletteForScheme(scheme);
+  return {
+    background: p.terminalBackground,
+    foreground: p.text,
+    cursor: p.accent,
+    cursorAccent: p.terminalBackground,
+    selectionBackground: p.terminalSelection,
+    black: p.terminalBlack,
+    red: p.terminalRed,
+    green: p.terminalGreen,
+    yellow: p.terminalYellow,
+    blue: p.terminalBlue,
+    magenta: p.terminalMagenta,
+    cyan: p.terminalCyan,
+    white: p.terminalWhite,
+  };
+}
 
 export interface TerminalControls {
   start: () => void;
@@ -117,12 +137,10 @@ export function TerminalPanel({
       fontSize: 12,
       lineHeight: 1.3,
       scrollback: 2500,
-      theme: {
-        background: theme("terminal-background"),
-        foreground: theme("text"),
-        cursor: theme("accent"),
-        selectionBackground: theme("terminal-selection"),
-      },
+      theme: xtermTheme(resolveColorScheme()),
+    });
+    const unsubscribeTheme = subscribeColorScheme(({ resolved }) => {
+      terminal.options.theme = xtermTheme(resolved);
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
@@ -193,6 +211,7 @@ export function TerminalPanel({
       }
       if (id) void activeBridge.closeTerminal(id).catch(() => {});
       clearTerminalSession(bufferKey);
+      unsubscribeTheme();
       observer.disconnect();
       resize.dispose();
       input.dispose();
@@ -240,7 +259,7 @@ export function TerminalPanel({
           </Text>
           <Button
             size="compact-xs"
-            color="iris"
+            color="brand"
             variant="light"
             disabled={!bridge}
             leftSection={<Play size={12} weight="fill" aria-hidden="true" />}

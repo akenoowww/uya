@@ -8,17 +8,17 @@ export type JudgePreset = "review" | "synthesize" | "pick-winner";
 
 const PRESET_PROMPTS: Readonly<Record<JudgePreset, { label: string; instruction: string }>> = {
   review: {
-    label: "Find bugs & gaps",
+    label: "Найти ошибки",
     instruction:
       "Cross-review the candidate responses below against the original user request. Identify factual errors, subtle bugs, missing edge cases, contradictions between responses, and false assumptions. Be skeptical and concrete.",
   },
   synthesize: {
-    label: "Synthesize best",
+    label: "Объединить лучшее",
     instruction:
       "Synthesize the strongest unified answer to the original user request by combining the best parts of the candidate responses below while correcting any mistakes or gaps.",
   },
   "pick-winner": {
-    label: "Pick winner",
+    label: "Выбрать победителя",
     instruction:
       "Evaluate the candidate responses below against the original user request. Rank them from best to worst with concise reasoning, then explain what the winning answer still misses if anything.",
   },
@@ -114,26 +114,26 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
     <Modal
       opened={opened}
       onClose={onClose}
-      title={useArenaPatches ? "Cross-Review Arena Patches" : "Cross-Model Review & Synthesis"}
+      title={useArenaPatches ? "Сравнение патчей Арены" : "Судья и синтез ответов"}
       size={480}
     >
       <Stack gap="sm">
         <Text size="xs" c="dimmed">
           {useArenaPatches
-            ? `Send ${arenaPatchSlots.length} isolated worktree patches and verification results to an arbiter model to find regressions, rank quality, or synthesize the strongest patch.`
-            : `Send ${candidates.length} broadcast responses to an arbiter model to verify claims, catch hidden bugs, or synthesize one unified answer.`}
+            ? `Отправить ${arenaPatchSlots.length} патчей из изолированных веток и результаты тестов модели-арбитру для проверки, рейтинга или объединения.`
+            : `Отправить ${candidates.length} ответов модели-арбитру, чтобы найти ошибки, сравнить качество или собрать единый лучший ответ.`}
         </Text>
 
         <Group gap={6} wrap="wrap">
           {useArenaPatches
             ? arenaPatchSlots.map((slot) => (
               <Badge key={slot.id} size="xs" variant="light" color="teal" leftSection={<GitBranch size={10} />}>
-                {slot.providerName} · {slot.filesChanged}f (+{slot.additions}/-{slot.deletions})
+                {slot.providerName} · {slot.filesChanged}ф (+{slot.additions}/-{slot.deletions})
                 {slot.verify?.status === "passed" ? " · ✓" : slot.verify?.status === "failed" ? " · ✗" : ""}
               </Badge>
             ))
             : candidates.map((detail) => (
-              <Badge key={detail.run.id} size="xs" variant="light" color="iris">
+              <Badge key={detail.run.id} size="xs" variant="light" color="brand">
                 {detail.run.providerName ?? detail.run.providerId}
                 {detail.run.model ? ` · ${detail.run.model.split("/").at(-1)}` : ""}
               </Badge>
@@ -141,7 +141,7 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
         </Group>
 
         <div>
-          <Text size="xs" fw={550} mb={4}>Review mode</Text>
+          <Text size="xs" fw={550} mb={4}>Режим оценки</Text>
           <SegmentedControl
             fullWidth
             size="xs"
@@ -156,7 +156,7 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
         </div>
 
         <Select
-          label="Arbiter provider"
+          label="Модель-арбитр"
           size="xs"
           value={activeProvider?.id ?? null}
           data={structured.map((provider) => ({ value: provider.id, label: provider.name }))}
@@ -171,9 +171,9 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
 
         {models.length > 0 && (
           <Select
-            label="Model"
+            label="Модель"
             size="xs"
-            placeholder={activeProvider?.defaultModel ? `Default (${activeProvider.defaultModel})` : "Provider default"}
+            placeholder={activeProvider?.defaultModel ? `По умолчанию (${activeProvider.defaultModel})` : "По умолчанию"}
             clearable={activeProvider?.kind === "cli"}
             value={model || null}
             data={models.map((item) => ({ value: item, label: item }))}
@@ -183,11 +183,11 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
 
         {efforts.length > 0 && (
           <Select
-            label="Reasoning effort"
+            label="Усилие рассуждения"
             size="xs"
             value={effort}
             data={[
-              { value: "auto", label: "Auto (provider default)" },
+              { value: "auto", label: "Авто (по умолчанию)" },
               ...efforts.map((level) => ({ value: level, label: EFFORT_META[level].label })),
             ]}
             onChange={(value) => setEffort(value ?? "auto")}
@@ -195,9 +195,9 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
         )}
 
         <Group justify="flex-end" gap="xs" pt="xs">
-          <Button variant="default" onClick={onClose}>Cancel</Button>
+          <Button variant="default" onClick={onClose}>Отмена</Button>
           <Button
-            color="iris"
+            color="brand"
             disabled={!activeProvider || candidateCount < 2}
             leftSection={<Scales size={14} weight="duotone" />}
             onClick={() => {
@@ -212,7 +212,7 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
               onClose();
             }}
           >
-            Run in new split
+            Запустить оценку
           </Button>
         </Group>
       </Stack>

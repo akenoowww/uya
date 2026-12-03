@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/uya-icon.png" alt="Uya" width="96" height="96" />
+  <img src="docs/assets/brand/uya-app-icon.svg" alt="Uya" width="96" height="96" />
 </p>
 
 <h1 align="center">Uya</h1>
@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/uya-hero.svg" alt="Uya Multi-Agent Workbench showing parallel Codex and Antigravity splits, inline tool approvals, ripgrep search, and Worktree Arena" width="100%" />
+  <img src="docs/assets/uya-hero.svg" alt="Uya classic layout with parallel Codex and Antigravity splits, inline tool approvals, ripgrep search, and Worktree Arena" width="100%" />
 </p>
 
 ---
@@ -45,14 +45,14 @@ Instead of juggling five terminal tabs or pasting code across browser windows, *
 
 ## Core Capabilities
 
-### 1. Three Workspace Access Modes (Per Split)
+### 1. Workspace Access Modes
 
-Every split lets you decide exactly how much workspace access an agent gets — without restarting the app:
+Choose workspace access in the composer or for each classic split. On a fresh installation, opening a project enables Agent access for providers that support edits. Use `/mode explore` for a read-only review. Without an open folder, Uya defaults to Isolated.
 
 | Mode | Working Directory | Tool Access | Safety Guardrails | Best For |
 | --- | --- | --- | --- | --- |
 | **Isolated** (`Chat`) | Disposable `mkdtemp` scratch dir | `0` tools; explicit `@context` only | Complete filesystem isolation | Sensitive snippets, pure brainstorming, local HTTP models |
-| **Explore** (`Read-Only`) *(default for workspaces)* | Open project folder | Read files, glob, ripgrep/search | All file writes & mutating shell commands blocked | Codebase Q&A, bug investigation, architecture review |
+| **Explore** (`Read-Only`) | Open project folder | Read files, glob, ripgrep/search | Provider read-only mode where supported | Codebase Q&A, bug investigation, architecture review |
 | **Agent** (`Edit`) | Open project folder (or Worktree Arena slot) | Read, search, edit files, shell | **Inline approval cards** (`Allow once` / `Allow session` / `Deny`) + **automatic pre-run checkpoint** | Implementing features, writing tests, refactors |
 
 > Stateless providers and local HTTP models (`Ollama`, `llama.cpp`, `MLX`, `LM Studio`, `Gemini API`, `Qwen Code`) automatically receive an optional compact **`@workspace-map`** (<= 6 KiB 2-level project tree + active file) so they understand your repo layout even without native tools.
@@ -61,7 +61,7 @@ Every split lets you decide exactly how much workspace access an agent gets — 
 
 ### 2. Worktree Agent Arena (Parallel Isolated Coding)
 
-Toggle **Worktree Arena** in the Broadcast composer (`⌘⇧B` / `Ctrl+Shift+B` or `/arena on`) to let multiple agents solve the same task concurrently in **separate `git worktree` sandboxes** — seeded with your uncommitted local work-in-progress, verified by your own test commands, cross-reviewed on real Git diffs, and applied atomically.
+Open a Git project and enter `/arena on` to compare agents on the same task in **separate Git worktrees**. Uya copies eligible uncommitted changes into each worktree. You can verify each result, compare the diffs, and apply the winner. In the classic layout, this command enables Worktree Arena in the Broadcast composer.
 
 <p align="center">
   <img src="docs/assets/arena-flow.svg" alt="Worktree Agent Arena workflow: Broadcast, Parallel Git Worktrees, Verify & Cross-Review, Atomic Winner Apply" width="100%" />
@@ -155,11 +155,15 @@ Download the latest native installer from [GitHub Releases](https://github.com/a
 
 </details>
 
-### 2. Run Your First Multi-Agent Session (60 seconds)
+### 2. Run Your First Session
 
-1. **Open a project folder** (`⌘O` / `Ctrl+O`) — Uya auto-detects your installed CLIs, local model servers, Git branch, project rules (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.uya/rules.md`), and verification scripts.
-2. **Pick providers & modes** — Open two splits (`⌘\` / `Ctrl+\`), select e.g. **Codex** and **Claude Code** or **Antigravity**, and choose **Explore** (safe codebase Q&A) or **Agent** (edits with approvals & checkpoints).
-3. **Broadcast or launch an Arena** — Press `⌘⇧B` (`Ctrl+Shift+B`), toggle **Worktree Arena**, and send a coding task. Verify each branch, cross-review diffs with `/judge`, and click **Apply winner**.
+Uya opens in the unified agent layout with Team mode selected. The left sidebar lists conversations. The right panel shows project details, changes, and agent activity.
+
+1. Open a project folder with `⌘O` / `Ctrl+O`. Enter `/team config` in the composer to choose a lead and the specialists it can consult, or use `/single` to work directly with one provider.
+2. Enter a task. To add context, use `/attach`, drag files into the composer, or paste a screenshot. Image and PDF input depends on the selected provider.
+3. To compare answers, select at least two available providers in `/team config` and enter `/arena on`. In a Git project, each contender gets its own worktree. Use `/judge` to compare the results.
+
+For the classic split layout, open the command palette (`⌘K` / `Ctrl+K`), search for `classic`, and select the layout switch. Uya remembers your choice.
 
 ---
 
@@ -175,13 +179,13 @@ Download the latest native installer from [GitHub Releases](https://github.com/a
 | Command Palette | `⌘K` | `Ctrl+K` |
 | Quick Open File | `⌘P` | `Ctrl+P` |
 | Search Workspace (`rg`) | `⌘⇧F` | `Ctrl+Shift+F` |
-| Toggle Broadcast / Arena Composer | `⌘⇧B` | `Ctrl+Shift+B` |
-| New Model Split | `⌘\` | `Ctrl+\` |
-| New Conversation (resets live session) | `⌘N` | `Ctrl+N` |
-| Focus Split 1–9 | `⌘1`–`⌘9` | `Ctrl+1`–`Ctrl+9` |
-| Toggle Git Sidebar | `⌘⇧G` | `Ctrl+Shift+G` |
-| Toggle History &amp; Threads | `⌘⇧H` | `Ctrl+Shift+H` |
-| Toggle Split Interactive Terminal | `⌘⇧T` | `Ctrl+Shift+T` |
+| Select Compare (classic layout toggles Broadcast) | `⌘⇧B` | `Ctrl+Shift+B` |
+| Toggle details panel (classic layout opens a new split) | `⌘\` | `Ctrl+\` |
+| New Conversation | `⌘N` | `Ctrl+N` |
+| Focus Split 1–9 (classic layout) | `⌘1`–`⌘9` | `Ctrl+1`–`Ctrl+9` |
+| Toggle Git Panel | `⌘⇧G` | `Ctrl+Shift+G` |
+| Toggle Conversations Sidebar (classic layout opens History) | `⌘⇧H` | `Ctrl+Shift+H` |
+| Toggle Split Interactive Terminal (classic layout) | `⌘⇧T` | `Ctrl+Shift+T` |
 | Open Shell Terminal | `⌘J` | `Ctrl+J` |
 | Cancel Active Run | `⌘.` | `Ctrl+.` |
 
@@ -189,7 +193,9 @@ Download the latest native installer from [GitHub Releases](https://github.com/a
 
 | Command | Description |
 | --- | --- |
-| `/mode <isolated\|explore\|agent>` | Switch active split workspace access mode |
+| `/mode <isolated\|explore\|agent>` | Set workspace access for the active chat |
+| `/team` · `/team config` · `/single` | Use a team, configure its providers, or chat with one model in the unified layout |
+| `/attach` | Choose files from disk to include with the next message |
 | `/arena [on\|off\|discard]` | Toggle or discard Worktree Agent Arena |
 | `/search <query>` | Open workspace search with query |
 | `/verify [command]` | Run default verification preset or custom command |
@@ -235,7 +241,7 @@ bun run desktop:test
 ## Documentation
 
 - **[Uya Synapse](docs/synapse.md)** — Ephemeral `uya` MCP broker, Living Capability Matrix (`arena.ai` + local telemetry), Gatekeeper Missions, and Open Capability Hub.
-- **[Architecture](docs/architecture.md)** — Tauri shell, loopback Bun sidecar, ACP session pool, SQLite v5 schema, and async verification flow.
+- **[Architecture](docs/architecture.md)** — Tauri shell, loopback Bun sidecar, ACP session pool, SQLite schema v6, and async verification flow.
 - **[Worktree Agent Arena](docs/arena.md)** — Isolated parallel coding, WIP seeding, per-slot verification, patch cross-review, and atomic winner apply.
 - **[Providers & Local Runtimes](docs/providers.md)** — Full adapter capability matrix, access mode flags, live discovery, and Custom CLI sandboxing.
 - **[Security Model](docs/security.md)** — Loopback bearer auth, workspace confinement, protected paths, hardened Git execution, and fail-closed approvals.

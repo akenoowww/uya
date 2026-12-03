@@ -1,18 +1,28 @@
 import { afterAll, describe, expect, mock, test } from "bun:test";
-import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
-  ApprovalDecision, ArtifactItem, CapabilityDomain, CapabilityPack, SpecialistRecommendation, VerifyRun, WorkbenchSnapshot,
+  ApprovalDecision, ArtifactItem, CapabilityDomain, CapabilityPack, Provider, SpecialistRecommendation, VerifyRun, WorkbenchSnapshot,
 } from "@ide/protocol";
+import { version as uyaVersion } from "../package.json";
 import * as z from "zod";
+import { CapabilityHub } from "./capability-hub";
+import { CapabilityMatrixEngine } from "./capability-matrix";
+import { prepareCodex } from "./cli-adapters";
+import { History } from "./history";
 import { writeMcpBridgeSpec } from "./mcp-stdio";
-import type { AdapterApprovalPrompt } from "./provider-adapter";
+import { MissionCoordinator } from "./missions";
+import type { AdapterApprovalPrompt, AdapterRequest } from "./provider-adapter";
+import { Providers } from "./providers";
+import { Runs } from "./runs";
 import {
   buildSynapseAwarenessPrompt, extractSynapseFallbackActions, MAX_CALLS_PER_RUN, MAX_SYNAPSE_DEPTH,
   SynapseBroker, type SynapseRunSessionContext,
 } from "./synapse-broker";
+import { VerifyManager } from "./verify";
+import { Workspace } from "./workspace";
 
 const fixtureUrl = "http://127.0.0.1:28193/mcp";
 const toolNames = [
@@ -52,7 +62,8 @@ function fixtureContext(runId = "run-1", depth = 0, signal = new AbortController
   return {
     runId, depth, signal, providerId: "root", workspacePath: snapshot.workspacePath,
     getWorkbench: mock(async () => ({
-      snapshot, recommendations: { code: recommendation }, capabilities: [capability, disabledCapability], verifyPresets: [verifyPreset],
+      snapshot, recommendations: { code: recommendation }, teamCapabilities: [],
+      capabilities: [capability, disabledCapability], verifyPresets: [verifyPreset],
     })),
     emitUiCommand: mock<SynapseRunSessionContext["emitUiCommand"]>(() => {}),
     emitSynapseCall: mock<SynapseRunSessionContext["emitSynapseCall"]>(() => {}),
@@ -127,7 +138,7 @@ describe("SynapseBroker", () => {
     const broker = new SynapseBroker();
     const context = fixtureContext();
     const session = broker.registerSession(context);
-    const serverInfo = { name: "uya", version: "0.5.0" };
+    const serverInfo = { name: "uya", version: uyaVersion };
     expect(await (await post(broker, session.token, rpc("initialize", { protocolVersion: "2025-03-26" }, "init"))).json()).toEqual({
       jsonrpc: "2.0", id: "init", result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo },
     });
@@ -143,10 +154,16 @@ describe("SynapseBroker", () => {
     const list: unknown = await (await post(broker, session.token, rpc("tools/list"))).json();
     expect(list).toMatchObject({ result: { tools: toolNames.map((name) => ({ name, inputSchema: { type: "object" } })) } });
     expect(list).toMatchObject({ result: { tools: expect.arrayContaining([
+      expect.objectContaining({ name: "uya_get_workbench", annotations: expect.objectContaining({ readOnlyHint: true }) }),
       expect.objectContaining({ name: "uya_open_file", inputSchema: expect.objectContaining({ required: ["path"] }) }),
     ]) } });
+    for (const name of ["uya_run_verify", "uya_consult_specialist", "uya_red_team", "uya_use_capability"]) {
+      expect(list).not.toMatchObject({ result: { tools: expect.arrayContaining([
+        expect.objectContaining({ name, annotations: expect.objectContaining({ readOnlyHint: true }) }),
+      ]) } });
+    }
 
-    const workbench = resultText(await call(broker, session.token, "uya_get_workbench"));
+    const workbench = resultText(await call(broker, session.token, "uya_get_workbench", { toolSummary: "Inspect workbench" }));
     expect(JSON.parse(workbench)).toMatchObject({
       snapshot, recommendations: { code: recommendation }, verifyPresets: [verifyPreset],
       capabilities: [{ id: capability.id, inputs: capability.rest?.inputSchema }],
@@ -341,6 +358,7 @@ test("awareness shows peer splits, ranked specialists, and enabled capability in
   const info = { snapshot, recommendations, capabilities: [capability, disabledCapability] };
   const native = buildSynapseAwarenessPrompt({ ...info, hasNativeMcp: true });
   expect(native).toContain("You are running inside Uya.");
+  expect(native).toContain("Workspace — /fixture, branch main, active file src/app.ts");
   expect(native).toContain("Reviewer (Fixture Reviewer/fixture-v1, idle)");
   expect(native).toContain("Arena Elo 1350, 75% local verify pass");
   expect(native.indexOf("code Fixture Reviewer")).toBeLessThan(native.indexOf("text Lower ranked"));
@@ -356,6 +374,147 @@ test("awareness shows peer splits, ranked specialists, and enabled capability in
   });
   expect(fallback.length).toBeLessThanOrEqual(1400);
   expect(extractSynapseFallbackActions(fallback)).toEqual([{ tool: "uya_get_workbench", arguments: {} }]);
+});
+
+test("team awareness keeps image tools and benchmark evidence visible under the prompt limits", () => {
+  const image: SpecialistRecommendation = {
+    domain: "image", providerId: "codex", providerName: "Codex", model: "gpt-6.2-sol", effort: "medium",
+    elo: 1458, arenaModel: "gpt-image-1", arenaRank: 1, reason: "#1 installed for image",
+  };
+  const recommendations: Partial<Record<CapabilityDomain, SpecialistRecommendation>> = { image };
+  for (const domain of ["code", "webdev", "text", "vision", "search"] as const) {
+    recommendations[domain] = { ...recommendation, domain, model: "fixture-v1".repeat(30), elo: 1490 };
+  }
+  const teamRoster = [
+    ...Array.from({ length: 5 }, (_, i) => ({ id: `fixture-${i}`, name: "Fixture", models: ["model".repeat(50)] })),
+    { id: "antigravity", name: "Antigravity", nativeCapabilities: ["image"] as const, nativeTools: ["image-generator"] },
+    { id: "codex", name: "Codex", nativeCapabilities: ["image"] as const, nativeTools: ["image_generation"] },
+  ];
+  for (const hasNativeMcp of [true, false]) {
+    const prompt = buildSynapseAwarenessPrompt({
+      snapshot, recommendations, teamRoster, capabilities: [], hasNativeMcp, orchestratorMode: "team", parentAccessMode: "agent",
+    });
+    expect(prompt.length).toBeLessThanOrEqual(3400);
+    expect(prompt).toContain("Top specialists — image Codex/gpt-6.2-sol, Arena Elo 1458 (gpt-image-1, #1), native image_generation");
+    expect(prompt).toContain("native: image/image_generation");
+    expect(prompt).toContain("native: image/image-generator");
+    if (!hasNativeMcp) expect(prompt).toContain('|"audio"|"image"|"video"');
+  }
+});
+
+test("a lead can discover and delegate image generation through Uya and receive safe workspace artifacts", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "uya-image-consult-"));
+  const history = new History(directory);
+  const providers = new Providers(history);
+  const workspace = new Workspace({ globalPromptsDir: join(directory, "prompts") });
+  const runs = new Runs(history, providers, workspace, () => {});
+  try {
+    const project = join(directory, "project");
+    await mkdir(project);
+    const { path } = await workspace.open({ path: project });
+    const installed: Provider[] = [
+      {
+        id: "antigravity", name: "Antigravity", kind: "cli", available: true, structured: true, terminal: true,
+        defaultModel: "gemini-4-neon", supportedModes: ["agent"], nativeCapabilities: ["image"], nativeTools: ["image-generator"],
+        supportsImageInput: true,
+      },
+      {
+        id: "codex", name: "Codex", kind: "cli", available: true, structured: true, terminal: true,
+        defaultModel: "gpt-6.2-sol", supportedModes: ["agent"], nativeCapabilities: ["image"], nativeTools: ["image_generation"],
+      },
+    ];
+    providers.list = async () => installed;
+    const leadPrompts: string[] = [];
+    const leadMedia: AdapterRequest["mediaAttachments"][] = [];
+    const childRequests: AdapterRequest[] = [];
+    const childArgs: string[][] = [];
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/8xoAAAAASUVORK5CYII=", "base64");
+    const mediaAttachments = [{ name: "reference.png", mimeType: "image/png", base64: png.toString("base64"), bytes: png.length }];
+    const outside = join(directory, "outside.png");
+    await writeFile(outside, png);
+    const checkAction = { tool: "uya_get_workbench", arguments: {} };
+    const imageAction = { tool: "uya_consult_specialist", arguments: { domain: "image", accessMode: "agent", task: "Create an icon." } };
+    providers.run = async (request) => {
+      if (request.provider.id === "antigravity") {
+        leadPrompts.push(request.prompt);
+        leadMedia.push(request.mediaAttachments);
+        if (leadPrompts.length === 1) {
+          request.output.emit("text", [checkAction, imageAction]
+            .map((action) => "```uya-action\n" + JSON.stringify(action) + "\n```").join("\n\n"));
+        } else {
+          request.output.emit("text", "The fixture icon is ready.");
+        }
+        return {};
+      }
+      childRequests.push(request);
+      const invocation = await prepareCodex(request, directory, {});
+      childArgs.push(invocation.args);
+      await mkdir(join(path, "generated_images"));
+      await mkdir(join(path, "assets"));
+      await writeFile(join(path, "native.png"), png);
+      await writeFile(join(path, "generated_images", "unreported.png"), png);
+      await writeFile(join(path, "assets", "linked icon.png"), png);
+      if (process.platform !== "win32") await symlink(outside, join(path, "symlink.png"));
+      const reportImage = (id: string, savedPath: string) => invocation.parse?.(JSON.stringify({
+        type: "item.completed", item: { type: "image_generation_call", id, status: "completed", saved_path: savedPath },
+      }));
+      reportImage("native", join(path, "native.png"));
+      reportImage("outside", outside);
+      reportImage("symlink", "symlink.png");
+      reportImage("protected", "var/ai/protected.png");
+      invocation.parse?.(JSON.stringify({
+        type: "item.completed", item: {
+          type: "agent_message", id: "reply", text: "Saved [the icon](assets/linked%20icon.png) and [a draft](./native.png).",
+        },
+      }));
+      return {};
+    };
+    const unexpectedStep = async () => { throw new Error("Unexpected mission step."); };
+    runs.attachSynapse({
+      mcpUrl: () => undefined,
+      broker: new SynapseBroker(),
+      matrix: new CapabilityMatrixEngine(history),
+      capabilities: new CapabilityHub(directory, history),
+      missions: new MissionCoordinator(history, {
+        recommendSpecialist: () => null, executeAgentStep: unexpectedStep,
+        executeCapabilityStep: unexpectedStep, executeVerifyStep: unexpectedStep,
+      }),
+      verify: new VerifyManager(),
+    });
+    const finished = await runs.startAndWait({
+      workspacePath: path, providerId: "antigravity", mode: "manual", accessMode: "agent", orchestratorMode: "team",
+      teamProviderIds: ["antigravity", "codex"], prompt: "Generate a fixture icon.", mediaAttachments,
+    });
+
+    expect(finished.run.status).toBe("succeeded");
+    expect(leadMedia).toEqual([mediaAttachments, undefined]);
+    expect(childRequests[0]?.mediaAttachments).toBeUndefined();
+    expect(leadPrompts[0]).toContain("image Codex/gpt-6.2-sol, Arena Elo 1458 (gpt-image-1, #1), native image_generation");
+    const toolReply = (tool: string) => {
+      const reply = leadPrompts[1].split("\n\n").find((part) => part.startsWith(`${tool}: `));
+      return JSON.parse(reply?.slice(tool.length + 2) ?? "null") as unknown;
+    };
+    expect(toolReply(checkAction.tool)).toMatchObject({
+      arenaSource: "builtin-seed",
+      teamCapabilities: expect.arrayContaining([
+        { id: "codex", name: "Codex", nativeCapabilities: ["image"], nativeTools: ["image_generation"] },
+      ]),
+      recommendations: { image: { providerId: "codex", model: "gpt-6.2-sol", elo: 1458, arenaModel: "gpt-image-1", arenaRank: 1 } },
+    });
+    expect(childRequests).toHaveLength(1);
+    expect(childRequests[0]).toMatchObject({ provider: { id: "codex" }, model: "gpt-6.2-sol", accessMode: "agent" });
+    expect(childRequests[0].prompt).toContain("use image_generation");
+    expect(childArgs[0]).toContain("image_generation");
+    expect(childArgs[0]).toContain("workspace-write");
+    expect(finished.artifacts.map(({ path }) => path).sort()).toEqual(["assets/linked icon.png", "generated_images/unreported.png", "native.png"]);
+    expect(toolReply(imageAction.tool)).toMatchObject({
+      providerId: "codex", accessMode: "agent", artifacts: finished.artifacts,
+    });
+  } finally {
+    await runs.shutdown();
+    history.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("fallback actions ignore malformed payloads and action examples inside other code fences", () => {
@@ -429,7 +588,7 @@ const exchanges = [
     message: rpc("initialize", { protocolVersion: "2024-11-05" }, "hello 🌱"),
     reply: {
       jsonrpc: "2.0", id: "hello 🌱",
-      result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "uya", version: "0.5.0" } },
+      result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "uya", version: uyaVersion } },
     },
   },
   { message: { jsonrpc: "2.0", method: "notifications/initialized" } },
@@ -564,3 +723,44 @@ for (const framing of ["newline", "content-length"] as const) {
     }
   });
 }
+
+test("isolated awareness warns against shell/write tools and empty runs after tool errors fail clearly", async () => {
+  const awareness = buildSynapseAwarenessPrompt({
+    recommendations: {},
+    capabilities: [],
+    hasNativeMcp: false,
+    orchestratorMode: "team",
+    parentAccessMode: "isolated",
+  });
+  expect(awareness).toContain("Access mode — isolated");
+  expect(awareness).toContain("shell commands and file writes are disabled");
+
+  const directory = await mkdtemp(join(tmpdir(), "uya-isolated-empty-"));
+  const history = new History(directory);
+  const providers = new Providers(history);
+  const workspace = new Workspace({ globalPromptsDir: join(directory, "prompts") });
+  const runs = new Runs(history, providers, workspace, () => {});
+  try {
+    const installed: Provider[] = [{
+      id: "antigravity", name: "Antigravity", kind: "cli", available: true, structured: true, terminal: true,
+      defaultModel: "gemini-4-neon", supportedModes: ["isolated", "read-only", "agent"],
+    }];
+    providers.list = async () => installed;
+    providers.run = async (request) => {
+      request.output.emit("tool", "gemini-api whoami", {
+        id: "call-1", name: "run_command", kind: "shell", status: "error",
+        output: 'permission check failed for command "gemini-api whoami": user denied permission',
+      });
+      return { inputTokens: 100, outputTokens: 25 };
+    };
+    const finished = await runs.startAndWait({
+      workspacePath: null, providerId: "antigravity", mode: "manual", accessMode: "isolated",
+      prompt: "Help me make an intro video",
+    });
+    expect(finished.run.status).toBe("failed");
+    expect(finished.run.error).toContain("изолированном режиме");
+    expect(finished.run.outputTokens).toBe(25);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

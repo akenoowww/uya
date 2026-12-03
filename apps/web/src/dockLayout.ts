@@ -31,6 +31,7 @@ function isRun(id: string) {
 
 export function createDockLayout(store: WorkbenchStore) {
   let api: DockviewApi | undefined;
+  let pendingTool: (() => void) | undefined;
   let nextPane = 0;
   let nextDiff = 0;
   let nextReveal = 0;
@@ -145,6 +146,8 @@ export function createDockLayout(store: WorkbenchStore) {
       if (lastChatPaneId === panel.id) lastChatPaneId = undefined;
       sync();
     });
+    pendingTool?.();
+    pendingTool = undefined;
     sync();
     save();
   }
@@ -208,7 +211,10 @@ export function createDockLayout(store: WorkbenchStore) {
   }
 
   function openTool(tool: "prompts" | "terminal" | "history", title: string, runId?: string) {
-    if (!api) return;
+    if (!api) {
+      if (store.getState().uiMode === "classic") pendingTool = () => openTool(tool, title, runId);
+      return;
+    }
     const id = tool === "history" ? `history-${runId}` : tool;
     const existing = api.getPanel(id);
     if (existing) {

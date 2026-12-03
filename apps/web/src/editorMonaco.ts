@@ -4,7 +4,8 @@ import JsonWorker from "monaco-editor/esm/vs/language/json/json.worker.js?worker
 import CssWorker from "monaco-editor/esm/vs/language/css/css.worker.js?worker";
 import HtmlWorker from "monaco-editor/esm/vs/language/html/html.worker.js?worker";
 import TypeScriptWorker from "monaco-editor/esm/vs/language/typescript/ts.worker.js?worker";
-import { themeTokens } from "./theme";
+import { monacoThemeName, paletteForScheme, resolveColorScheme, subscribeColorScheme } from "./theme";
+import type { ResolvedColorScheme } from "./theme";
 
 const workerTypes = new Map([
   ["json", JsonWorker],
@@ -25,23 +26,32 @@ self.MonacoEnvironment = {
   },
 };
 
-const color = themeTokens();
-monaco.editor.defineTheme("workbench-dark", {
-  base: "vs-dark",
-  inherit: true,
-  rules: [],
-  colors: {
-    "editor.background": color("background"),
-    "editor.foreground": color("text"),
-    "editor.lineHighlightBackground": color("surface"),
-    "editorLineNumber.foreground": color("code-line-number"),
-    "editorLineNumber.activeForeground": color("accent"),
-    "editor.selectionBackground": color("code-selection"),
-    "editor.inactiveSelectionBackground": color("code-selection-inactive"),
-    "editorWidget.background": color("panel"),
-    "editorWidget.border": color("border"),
-    "editorCursor.foreground": color("accent"),
-  },
+function defineWorkbenchTheme(scheme: ResolvedColorScheme) {
+  const p = paletteForScheme(scheme);
+  monaco.editor.defineTheme(monacoThemeName(scheme), {
+    base: scheme === "light" ? "vs" : "vs-dark",
+    inherit: true,
+    rules: [],
+    colors: {
+      "editor.background": p.background,
+      "editor.foreground": p.text,
+      "editor.lineHighlightBackground": p.surface,
+      "editorLineNumber.foreground": p.codeLineNumber,
+      "editorLineNumber.activeForeground": p.accent,
+      "editor.selectionBackground": p.codeSelection,
+      "editor.inactiveSelectionBackground": p.codeSelectionInactive,
+      "editorWidget.background": p.panel,
+      "editorWidget.border": p.border,
+      "editorCursor.foreground": p.accent,
+    },
+  });
+}
+
+defineWorkbenchTheme("dark");
+defineWorkbenchTheme("light");
+monaco.editor.setTheme(monacoThemeName(resolveColorScheme()));
+subscribeColorScheme(({ resolved }) => {
+  monaco.editor.setTheme(monacoThemeName(resolved));
 });
 
 export { monaco };

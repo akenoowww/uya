@@ -5,17 +5,19 @@ interface Props {
   commands: SlashCommand[];
   selectedIndex: number;
   onSelect: (command: SlashCommand) => void;
+  listboxId?: string;
 }
 
-export function SlashMenu({ commands, selectedIndex, onSelect }: Props) {
+export function SlashMenu({ commands, selectedIndex, onSelect, listboxId = "slash-menu-listbox" }: Props) {
   if (!commands.length) return null;
   return (
-    <Paper className="slash-menu" role="listbox" aria-label="Slash commands" shadow="lg" radius="md" withBorder p={4}>
+    <Paper id={listboxId} className="slash-menu" role="listbox" aria-label="Команды чата" shadow="lg" radius="md" withBorder p={4}>
       <ScrollArea.Autosize mah={220} type="auto">
         <Stack gap={1}>
           {commands.map((command, index) => (
             <UnstyledButton
               key={command.name}
+              id={`${listboxId}-option-${index}`}
               role="option"
               aria-selected={index === selectedIndex}
               className={`slash-item${index === selectedIndex ? " selected" : ""}`}
@@ -25,7 +27,7 @@ export function SlashMenu({ commands, selectedIndex, onSelect }: Props) {
               }}
             >
               <Group justify="space-between" gap="xs" wrap="nowrap" w="100%">
-                <Code bg="dark.8" c="iris.2" fz="11px">{command.usage}</Code>
+                <Code fz="xs">{command.usage}</Code>
                 <Text size="xs" c="dimmed" truncate="end">{command.description}</Text>
               </Group>
             </UnstyledButton>

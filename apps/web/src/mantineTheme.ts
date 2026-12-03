@@ -1,67 +1,190 @@
-import { createTheme } from "@mantine/core";
-import type { MantineColorsTuple } from "@mantine/core";
+import { createTheme, defaultVariantColorsResolver } from "@mantine/core";
+import type { CSSVariablesResolver, MantineColorsTuple, VariantColorsResolver } from "@mantine/core";
 
-const obsidian: MantineColorsTuple = [
-  "#eceef4", // 0: primary text
-  "#c6cad8", // 1: secondary text
-  "#9ea2b2", // 2: muted text
-  "#7d8294", // 3: quiet text
-  "#454857", // 4: border hover
-  "#2f323d", // 5: border
-  "#22242c", // 6: control surface
-  "#191a20", // 7: panel / card surface
-  "#15161b", // 8: deep surface
-  "#111216", // 9: deepest background
+/**
+ * Pure neutral charcoal ramp calibrated to Mantine's dark-mode semantic slots:
+ * 0: primary text, 1: secondary text, 2: dimmed, 3: placeholder,
+ * 4: default border, 5: hover surface, 6: elevated card/control,
+ * 7: main canvas body, 8: sidebar recessed, 9: deepest code/terminal.
+ */
+const graphite: MantineColorsTuple = [
+  "#ededf0",
+  "#cacbd2",
+  "#a2a5af",
+  "#898c96",
+  "#353740",
+  "#2e3037",
+  "#232429",
+  "#17181b",
+  "#1b1c20",
+  "#121316",
 ];
 
-const iris: MantineColorsTuple = [
-  "#f4f1ff",
-  "#e4ddff",
-  "#cfc2ff",
-  "#b4a2ff",
-  "#9c85fa",
-  "#8468f2",
-  "#6e52e0",
-  "#573ec4",
-  "#44309e",
-  "#322375",
+/** Pure achromatic neutral ramp (zero purple/blue cast). */
+const neutral: MantineColorsTuple = [
+  "#f4f4f6",
+  "#e4e5e9",
+  "#cfd1d8",
+  "#b0b2bc",
+  "#8e909a",
+  "#6d7079",
+  "#50525c",
+  "#383a42",
+  "#27282e",
+  "#18191d",
 ];
+
+/** Calm macOS / Codex / Antigravity cool blue (links, focus, active checkboxes). */
+const brand: MantineColorsTuple = [
+  "#eef5ff",
+  "#d8e8ff",
+  "#b2d1ff",
+  "#85b6ff",
+  "#60a5fa",
+  "#4c8bf5",
+  "#3b76db",
+  "#2d60bc",
+  "#224b96",
+  "#183870",
+];
+
+/** High-contrast neutral CTA ramp (ink[5] off-white for dark mode, ink[6] charcoal for light mode). */
+const ink: MantineColorsTuple = [
+  "#ffffff",
+  "#fafafa",
+  "#f4f4f6",
+  "#ededf0",
+  "#e4e5ea",
+  "#f5f5f7",
+  "#181a1f",
+  "#2c2f38",
+  "#3e424e",
+  "#121316",
+];
+
+const semanticSurfaceVars = {
+  "--mantine-color-body": "var(--uya-bg-canvas)",
+  "--mantine-color-text": "var(--uya-text-primary)",
+  "--mantine-color-dimmed": "var(--uya-text-muted)",
+  "--mantine-color-placeholder": "var(--uya-text-subtle)",
+  "--mantine-color-anchor": "var(--uya-accent-text)",
+  "--mantine-color-default": "var(--uya-bg-control)",
+  "--mantine-color-default-hover": "var(--uya-bg-hover)",
+  "--mantine-color-default-color": "var(--uya-text-primary)",
+  "--mantine-color-default-border": "var(--uya-border-default)",
+  "--mantine-color-disabled": "var(--uya-bg-elevated)",
+  "--mantine-color-disabled-color": "var(--uya-text-subtle)",
+  "--mantine-color-disabled-border": "var(--uya-border-subtle)",
+  "--mantine-color-ink-filled": "var(--uya-action-bg)",
+  "--mantine-color-ink-filled-hover": "var(--uya-action-bg-hover)",
+  "--mantine-color-ink-contrast": "var(--uya-action-fg)",
+};
+
+export const uyaCssVariablesResolver: CSSVariablesResolver = () => ({
+  variables: {
+    "--mantine-font-family": "var(--uya-font-sans)",
+    "--mantine-font-family-monospace": "var(--uya-font-mono)",
+    "--mantine-font-family-headings": "var(--uya-font-sans)",
+    "--mantine-heading-font-weight": "600",
+    "--mantine-line-height": "var(--uya-lh-body)",
+  },
+  light: semanticSurfaceVars,
+  dark: semanticSurfaceVars,
+});
+
+const uyaVariantColorResolver: VariantColorsResolver = (input) => {
+  const defaultResolved = defaultVariantColorsResolver(input);
+  if (input.color === "ink") {
+    if (input.variant === "filled") {
+      return {
+        ...defaultResolved,
+        background: "var(--uya-action-bg)",
+        hover: "var(--uya-action-bg-hover)",
+        color: "var(--uya-action-fg)",
+        border: "1px solid transparent",
+      };
+    }
+    if (input.variant === "light") {
+      return {
+        ...defaultResolved,
+        background: "var(--uya-bg-active)",
+        hover: "var(--uya-bg-hover)",
+        color: "var(--uya-text-primary)",
+        border: "1px solid var(--uya-border-default)",
+      };
+    }
+  }
+  return defaultResolved;
+};
 
 export const uyaTheme = createTheme({
-  primaryColor: "iris",
-  primaryShade: { dark: 3, light: 5 },
-  defaultRadius: "sm",
+  primaryColor: "brand",
+  primaryShade: { dark: 5, light: 6 },
+  autoContrast: true,
+  luminanceThreshold: 0.35,
+  variantColorResolver: uyaVariantColorResolver,
+  white: "#f4f4f6",
+  black: "#121214",
+  defaultRadius: "md",
   cursorType: "pointer",
-  fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif',
-  fontFamilyMonospace: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace',
+  focusRing: "auto",
+  fontSmoothing: true,
+  fontFamily: "var(--uya-font-sans)",
+  fontFamilyMonospace: "var(--uya-font-mono)",
+  headings: {
+    fontFamily: "var(--uya-font-sans)",
+    fontWeight: "600",
+    textWrap: "balance",
+  },
   fontSizes: {
-    xs: "11px",
-    sm: "12px",
-    md: "13px",
-    lg: "15px",
-    xl: "17px",
+    xs: "0.75rem",
+    sm: "0.8125rem",
+    md: "0.875rem",
+    lg: "1rem",
+    xl: "1.25rem",
+  },
+  lineHeights: {
+    xs: "1.4",
+    sm: "1.45",
+    md: "1.55",
+    lg: "1.5",
+    xl: "1.35",
+  },
+  radius: {
+    xs: "0.25rem",
+    sm: "0.375rem",
+    md: "0.5rem",
+    lg: "0.75rem",
+    xl: "1rem",
   },
   colors: {
-    dark: obsidian,
-    iris,
+    dark: graphite,
+    gray: neutral,
+    brand,
+    ink,
   },
   components: {
     Button: {
       defaultProps: {
         size: "xs",
-        radius: "sm",
+        radius: "md",
       },
       styles: {
         root: {
-          fontWeight: 560,
+          fontWeight: 500,
         },
       },
     },
     ActionIcon: {
       defaultProps: {
         size: "sm",
-        radius: "sm",
+        radius: "md",
         variant: "subtle",
+        color: "gray",
+      },
+    },
+    Loader: {
+      defaultProps: {
         color: "gray",
       },
     },
@@ -69,15 +192,54 @@ export const uyaTheme = createTheme({
       defaultProps: {
         radius: "sm",
       },
+      styles: {
+        root: {
+          fontWeight: 500,
+          textTransform: "none",
+        },
+      },
+    },
+    Code: {
+      styles: {
+        root: {
+          backgroundColor: "var(--uya-bg-control)",
+          color: "var(--uya-text-primary)",
+          fontFamily: "var(--uya-font-mono)",
+        },
+      },
     },
     Paper: {
       defaultProps: {
-        radius: "sm",
+        radius: "md",
       },
     },
     ScrollArea: {
       defaultProps: {
-        scrollbarSize: 6,
+        scrollbarSize: 8,
+      },
+    },
+    Checkbox: {
+      defaultProps: {
+        color: "ink",
+        radius: "xs",
+      },
+      styles: {
+        input: {
+          borderColor: "var(--uya-border-strong)",
+        },
+        icon: {
+          color: "var(--uya-action-fg)",
+        },
+      },
+    },
+    Switch: {
+      defaultProps: {
+        color: "ink",
+      },
+      styles: {
+        track: {
+          borderColor: "var(--uya-border-default)",
+        },
       },
     },
     Menu: {
@@ -88,41 +250,56 @@ export const uyaTheme = createTheme({
       },
       styles: {
         dropdown: {
-          backgroundColor: "#1b1d25",
-          borderColor: "#3c3f50",
+          backgroundColor: "var(--uya-bg-elevated)",
+          borderColor: "var(--uya-border-default)",
+          boxShadow: "var(--uya-shadow-popover)",
+          padding: "4px",
+        },
+        label: {
+          fontSize: "var(--uya-text-2xs)",
+          fontWeight: 600,
+          color: "var(--uya-text-subtle)",
         },
         item: {
-          fontSize: "12px",
+          fontSize: "var(--uya-text-xs)",
+          borderRadius: "var(--uya-radius-sm)",
+        },
+        divider: {
+          borderColor: "var(--uya-border-subtle)",
         },
       },
     },
     SegmentedControl: {
       defaultProps: {
         size: "xs",
-        radius: "sm",
+        radius: "md",
       },
       styles: {
         root: {
-          backgroundColor: "#14151b",
-          border: "1px solid #272933",
+          backgroundColor: "var(--uya-bg-canvas)",
+          border: "1px solid var(--uya-border-subtle)",
+        },
+        indicator: {
+          backgroundColor: "var(--uya-bg-control)",
+          boxShadow: "none",
         },
       },
     },
     Tooltip: {
       defaultProps: {
-        openDelay: 360,
+        openDelay: 380,
         closeDelay: 80,
         withArrow: false,
         offset: 6,
       },
       styles: {
         tooltip: {
-          backgroundColor: "#20222b",
-          border: "1px solid #3d4052",
-          color: "#eceef4",
-          fontSize: "11px",
-          padding: "5px 8px",
-          boxShadow: "0 10px 26px rgba(0, 0, 0, 0.52)",
+          backgroundColor: "var(--uya-bg-control)",
+          border: "1px solid var(--uya-border-default)",
+          color: "var(--uya-text-primary)",
+          fontSize: "var(--uya-text-xs)",
+          padding: "4px 8px",
+          boxShadow: "var(--uya-shadow-tooltip)",
         },
       },
     },
@@ -132,38 +309,39 @@ export const uyaTheme = createTheme({
       },
       styles: {
         root: {
-          backgroundColor: "#22242e",
-          borderColor: "#3a3d4c",
-          color: "#c5c9d8",
-          fontSize: "10px",
+          backgroundColor: "var(--uya-bg-control)",
+          borderColor: "var(--uya-border-default)",
+          color: "var(--uya-text-muted)",
+          fontSize: "var(--uya-text-2xs)",
           padding: "1px 5px",
-          lineHeight: 1.25,
+          lineHeight: 1.3,
         },
       },
     },
     Modal: {
       defaultProps: {
         centered: true,
-        radius: "md",
+        radius: "lg",
         overlayProps: {
-          backgroundOpacity: 0.65,
-          blur: 3,
+          backgroundOpacity: 0.62,
+          blur: 2,
         },
       },
       styles: {
         content: {
-          backgroundColor: "#1b1c24",
-          border: "1px solid #414355",
-          boxShadow: "0 22px 60px rgba(0, 0, 0, 0.7)",
+          backgroundColor: "var(--uya-bg-elevated)",
+          border: "1px solid var(--uya-border-default)",
+          boxShadow: "var(--uya-shadow-modal)",
         },
         header: {
-          backgroundColor: "#1b1c24",
-          borderBottom: "1px solid #272933",
-          padding: "12px 16px",
+          backgroundColor: "var(--uya-bg-elevated)",
+          borderBottom: "1px solid var(--uya-border-subtle)",
+          padding: "14px 18px",
         },
         title: {
-          fontSize: "14px",
-          fontWeight: 640,
+          fontSize: "var(--uya-text-md)",
+          fontWeight: 600,
+          color: "var(--uya-text-primary)",
         },
       },
     },
@@ -174,28 +352,46 @@ export const uyaTheme = createTheme({
       },
       styles: {
         dropdown: {
-          backgroundColor: "#1b1d25",
-          border: "1px solid #3c3f50",
+          backgroundColor: "var(--uya-bg-elevated)",
+          border: "1px solid var(--uya-border-default)",
+          boxShadow: "var(--uya-shadow-popover)",
         },
       },
     },
     Select: {
       defaultProps: {
         size: "xs",
-        radius: "sm",
+        radius: "md",
         allowDeselect: false,
         checkIconPosition: "right",
       },
       styles: {
+        input: {
+          backgroundColor: "var(--uya-bg-control)",
+          borderColor: "var(--uya-border-default)",
+        },
         dropdown: {
-          backgroundColor: "#1b1d25",
-          border: "1px solid #3c3f50",
+          backgroundColor: "var(--uya-bg-elevated)",
+          border: "1px solid var(--uya-border-default)",
+          boxShadow: "var(--uya-shadow-popover)",
+        },
+      },
+    },
+    TextInput: {
+      defaultProps: {
+        size: "xs",
+        radius: "md",
+      },
+      styles: {
+        input: {
+          backgroundColor: "var(--uya-bg-control)",
+          borderColor: "var(--uya-border-default)",
         },
       },
     },
     Tabs: {
       defaultProps: {
-        color: "iris",
+        color: "brand",
       },
     },
   },

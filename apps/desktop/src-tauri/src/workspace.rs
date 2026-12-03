@@ -11,7 +11,7 @@ use tauri_plugin_dialog::DialogExt;
 const RECENT_WORKSPACE_LIMIT: usize = 10;
 const PICK_FOLDER_FIRST: &str = "Choose this folder with the folder picker first.";
 
-fn canonicalize_clean(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn canonicalize_clean(path: &Path) -> std::io::Result<PathBuf> {
     let canonical = std::fs::canonicalize(path)?;
     #[cfg(windows)]
     {

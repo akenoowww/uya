@@ -1,17 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod attachments;
 mod sidecar;
 mod terminal;
 mod updater;
 mod workspace;
 
+use attachments::PendingDrops;
 use sidecar::{Connection, Sidecar};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Instant;
 use tauri::webview::NewWindowResponse;
-use tauri::{Manager, RunEvent, State, WebviewWindowBuilder};
+use tauri::{DragDropEvent, Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent};
 use terminal::Terminals;
 use workspace::Workspace;
 
@@ -98,6 +101,14 @@ fn main() {
         .manage(Arc::new(Sidecar::default()))
         .manage(Arc::new(Terminals::default()))
         .manage(Workspace::default())
+        .manage(Arc::new(PendingDrops::default()))
+        .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+                window
+                    .state::<Arc<PendingDrops>>()
+                    .record(window.label(), paths, Instant::now());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_core_connection,
             open_external_url,
@@ -110,6 +121,8 @@ fn main() {
             workspace::list_recent_workspaces,
             workspace::prepare_recent_workspace,
             workspace::activate_workspace,
+            attachments::select_attachments,
+            attachments::read_dropped_attachments,
             terminal::pty_open,
             terminal::pty_write,
             terminal::pty_resize,

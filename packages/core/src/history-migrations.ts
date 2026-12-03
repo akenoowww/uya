@@ -137,6 +137,24 @@ const migrations = [
     SELECT id, workspace, created_at, updated_at, status, value FROM missions LIMIT 0;
     SELECT id, updated_at, value FROM capabilities LIMIT 0;
   `,
+  `
+    CREATE TABLE IF NOT EXISTS conversation_titles (
+      workspace TEXT NOT NULL,
+      conversation_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace, conversation_id)
+    );
+    CREATE TRIGGER IF NOT EXISTS conversation_title_cleanup
+    AFTER DELETE ON conversation_runs
+    WHEN NOT EXISTS (
+      SELECT 1 FROM conversation_runs WHERE workspace = OLD.workspace AND conversation_id = OLD.conversation_id
+    )
+    BEGIN
+      DELETE FROM conversation_titles WHERE workspace = OLD.workspace AND conversation_id = OLD.conversation_id;
+    END;
+    SELECT workspace, conversation_id, title, updated_at FROM conversation_titles LIMIT 0;
+  `,
 ] as const;
 
 const errorMessages = {

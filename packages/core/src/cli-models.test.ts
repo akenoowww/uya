@@ -5,7 +5,9 @@ import { access, mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { version as clientVersion } from "../package.json";
-import { discoverCliModels, isSafeCliModelName, normalizeEffortLevel, type CliModelDiscovery } from "./cli-models";
+import {
+  discoverCliModels, isSafeCliModelName, normalizeEffortLevel, parseCodexFeaturesOutput, type CliModelDiscovery,
+} from "./cli-models";
 
 const codexFallback: EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
 const claudeEfforts: EffortLevel[] = ["low", "medium", "high", "max"];
@@ -57,15 +59,25 @@ test("normalizes only known effort levels", () => {
   }
 });
 
+test("reads the Codex image generation column without inferring support from other feature rows", () => {
+  expect(parseCodexFeaturesOutput("hooks  stable  false\r\n image_generation\tstable\ttrue\r\nplugins  stable  true")).toBe(true);
+  expect(parseCodexFeaturesOutput("image_generation  stable  false")).toBe(false);
+  expect(parseCodexFeaturesOutput("other_image_generation  stable  true\nimage_generation  stable  unknown")).toBeUndefined();
+});
+
 test("discovers Codex models live via paginated app-server model/list and strips secrets", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "uya-cli-codex-"));
   try {
     const command = await createFakeCli(fixture, "codex", `
 import readline from "node:readline";
 const args = process.argv.slice(2);
-if (!args.includes("app-server") || !args.includes("stdio://")) process.exit(2);
 if (process.env.IDE_SESSION_TOKEN) process.exit(3);
 if (process.env.NO_BROWSER !== "true") process.exit(4);
+if (args.join(" ") === "features list") {
+  console.log("image_generation  stable  true");
+  process.exit(0);
+}
+if (!args.includes("app-server") || !args.includes("stdio://")) process.exit(2);
 let sawInitialized = false;
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
@@ -128,6 +140,8 @@ rl.on("line", (line) => {
       models: ["gpt-6.2-sol", "gpt-6.2-astra"],
       defaultEffort: "medium",
       supportedEfforts: ["low", "medium", "high", "xhigh"],
+      nativeCapabilities: ["image"],
+      nativeTools: ["image_generation"],
       modelEfforts: {
         "gpt-6.2-sol": ["medium", "high"],
         "gpt-6.2-astra": ["low", "high", "xhigh"],
@@ -293,12 +307,16 @@ rl.on("line", (line) => {
   }
 });
 
-test("discovers Antigravity models and exact per-model efforts via ACP configOptions and availableModels", async () => {
+test("discovers Antigravity models, exact per-model efforts, and its built-in image generator", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "uya-cli-antigravity-acp-"));
   try {
     const command = await createFakeCli(fixture, "agy", `
 import readline from "node:readline";
 const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log("1.5.18");
+  process.exit(0);
+}
 if (args[0] !== "acp" || !args.includes("--sandbox") || !args.includes("--disable-telemetry")) process.exit(2);
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
@@ -364,6 +382,8 @@ rl.on("line", (line) => {
       defaultEffort: "high",
       models: ["gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator-neon", "gpt-oss-120b-medium"],
       supportedEfforts: ["low", "medium", "high", "xhigh"],
+      nativeCapabilities: ["image"],
+      nativeTools: ["image-generator"],
       modelEfforts: {
         "gemini-4-neon": ["low", "high", "xhigh"],
         "gemini-4-carbon": ["medium", "high"],
@@ -382,6 +402,10 @@ test("falls back to agy models output when Antigravity ACP is unavailable", asyn
     const command = await createFakeCli(fixture, "agy", `
 const args = process.argv.slice(2);
 if (args[0] === "acp") process.exit(2);
+if (args[0] === "--version") {
+  console.log("1.2.15");
+  process.exit(0);
+}
 if (args[0] === "models") {
   console.log("\\r⠋ Fetching available models...\\rgemini-4-neon-high\\tGemini 4 Neon (High)");
   console.log("gemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)");

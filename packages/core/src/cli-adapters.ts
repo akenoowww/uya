@@ -1,15 +1,15 @@
-import type { ExecutionMode, ToolKind, ToolMeta } from "@ide/protocol";
+import type { ExecutionMode, MediaAttachment, ToolKind, ToolMeta } from "@ide/protocol";
 import { lstatSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { runAcpCli } from "./acp-runner";
 import { CliResponseError, type CliPrepare } from "./agents";
 import { claudeIsolationArgs, mcpServersForMode } from "./claude";
 import { classifyCliDiagnostic } from "./cli-diagnostics";
 import { isSafeCliModelName } from "./cli-models";
 import { customCliCommand, customStructuredBlockReason } from "./custom-cli";
-import { buildGeminiInteractionBody, geminiCliInvocation, geminiHasUnmanagedSettings } from "./gemini";
+import { buildGeminiInteractionBody, GEMINI_ISOLATED_MEDIA_ERROR, geminiCliInvocation, geminiHasUnmanagedSettings } from "./gemini";
 import { AdapterError, normalizeEffortLevel, type AdapterOutput, type AdapterRequest, type Usage } from "./provider-adapter";
 
 const codexFeatureArgs = [
@@ -132,14 +132,36 @@ function codexTextEmitter(output: AdapterOutput) {
 
 function codexToolMeta(item: JsonObject, id: string | undefined, completed: boolean): ToolMeta | undefined {
   const type = stringValue(item.type);
-  if (!type || (!type.endsWith("_call") && !["command_execution", "file_change", "web_search"].includes(type))) return;
+  if (!type) return;
   const name = stringValue(item.tool) ?? stringValue(item.name) ?? type;
   const input = record(item.arguments ?? item.input);
+  const failed = item.status === "failed" || item.status === "error" || item.status === "declined"
+    || Boolean(item.error) || (typeof item.exit_code === "number" && item.exit_code !== 0);
+  if (/image_?generation/iu.test(type) || name === "image_gen" || name === "image_generation") {
+    const result = record(item.result ?? item.output);
+    const path = [
+      item.saved_path, item.savedPath, item.output_path, item.outputPath,
+      result.saved_path, result.savedPath, result.output_path, result.outputPath,
+      toolPath(result), toolPath(item), item.output, item.result,
+    ].find((value): value is string => typeof value === "string" && value.length <= 4096
+      && /\.(?:png|jpe?g|webp|gif)$/iu.test(value) && !/[\x00-\x1f\x7f]/u.test(value));
+    const args = typeof item.arguments === "string" ? parseLine(item.arguments) : input;
+    const prompt = stringValue(item.revised_prompt) ?? stringValue(item.revisedPrompt)
+      ?? stringValue(result.revised_prompt) ?? stringValue(item.prompt) ?? stringValue(args.prompt);
+    const imageFailed = failed || Boolean(item.failure) || item.status === "cancelled" || item.status === "incomplete";
+    const status = completed ? (imageFailed ? "error" : "done") : "running";
+    // Codex may send the image itself as base64 in result.
+    return {
+      id, name: "image_generation", kind: "other", status, path,
+      summary: truncateToolOutput(prompt) ?? "Generate image",
+      output: truncateToolOutput(status === "done" && path ? `Saved image to ${path}`
+        : status === "error" ? stringValue(record(item.error).message) ?? "Image generation failed." : undefined),
+    };
+  }
+  if (!type.endsWith("_call") && !["command_execution", "file_change", "web_search"].includes(type)) return;
   const change = Array.isArray(item.changes) ? record(item.changes[0]) : {};
   const path = toolPath(item) ?? stringValue(change.path) ?? toolPath(input);
   const command = stringValue(item.command) ?? stringValue(input.command);
-  const failed = item.status === "failed" || item.status === "error" || item.status === "declined"
-    || Boolean(item.error) || (typeof item.exit_code === "number" && item.exit_code !== 0);
   const result = stringValue(item.aggregated_output) ?? stringValue(item.output) ?? stringValue(item.result)
     ?? extractCodexText(record(item.result)) ?? stringValue(record(item.error).message) ?? stringValue(item.error);
   return {
@@ -184,6 +206,9 @@ function codexParser(output: AdapterOutput, usage: Usage, args: readonly string[
         const meta = codexToolMeta(item, itemId, event.type === "item.completed");
         if (meta) output.emit("tool", meta.summary ?? meta.name.replaceAll("_", " "), meta);
       }
+    } else if (event.type === "image_generation_begin" || event.type === "image_generation_end") {
+      const meta = codexToolMeta(event, stringValue(event.call_id), event.type === "image_generation_end");
+      if (meta) output.emit("tool", meta.summary ?? "Generate image", meta);
     }
     return false;
   };
@@ -427,15 +452,40 @@ function cliAccess({ accessMode = "isolated", workingDirectory, workspacePath }:
   mode: ExecutionMode; cwd?: string;
 } {
   const cwd = accessMode === "isolated" ? undefined : workingDirectory ?? workspacePath;
-  return cwd ? { mode: accessMode, cwd } : { mode: "isolated" };
+  return { mode: accessMode, cwd };
 }
 
 function safeSessionId(id: string | undefined): string | undefined {
   return id && !id.startsWith("-") && /^[A-Za-z0-9_-]{4,128}$/.test(id) ? id : undefined;
 }
 
-export const prepareCodex: CliPrepare = (request, _cwd, usage) => {
+const mediaExtensions = new Map([
+  ["image/png", ".png"], ["image/jpeg", ".jpg"], ["image/webp", ".webp"], ["image/gif", ".gif"],
+  ["application/pdf", ".pdf"],
+]);
+
+async function stageMediaAttachments(scratchDir: string, attachments?: readonly MediaAttachment[]): Promise<string[]> {
+  if (!attachments?.length) return [];
+  const directory = join(scratchDir, "attachments");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const paths: string[] = [];
+  for (const [index, { name, mimeType, base64 }] of attachments.entries()) {
+    const extension = mediaExtensions.get(mimeType);
+    if (!extension) throw new AdapterError("Unsupported media attachment format.");
+    const originalExtension = extname(name);
+    const stem = name.slice(0, name.length - originalExtension.length).replace(/[^A-Za-z0-9._-]/gu, "_")
+      .slice(0, 120) || "attachment";
+    const suffix = mimeType === "image/jpeg" && originalExtension.toLowerCase() === ".jpeg" ? ".jpeg" : extension;
+    const path = join(directory, `${index}-${stem}${suffix}`);
+    await writeFile(path, Buffer.from(base64, "base64"), { mode: 0o600, flag: "wx" });
+    paths.push(path);
+  }
+  return paths;
+}
+
+export const prepareCodex: CliPrepare = async (request, scratchDir, usage) => {
   const { mode, cwd } = cliAccess(request);
+  const isolated = mode === "isolated";
   const sessionId = cwd ? safeSessionId(request.providerSessionId) : undefined;
   const effort = normalizeEffortLevel(request.effort);
   const level = effort === "minimal" ? "low" : effort;
@@ -455,19 +505,26 @@ export const prepareCodex: CliPrepare = (request, _cwd, usage) => {
     "-c", `mcp_servers.${name}.args=[${args.map(tomlString).join(",")}]`,
   ]);
   const sandbox = ["--sandbox", mode === "agent" ? "workspace-write" : "read-only", ...(cwd ? ["-C", cwd] : [])];
-  // Codex's resume subcommand accepts JSON output but takes sandbox and cwd from its parent.
+  // Codex's resume subcommand accepts JSON output and inherits sandbox and cwd.
   const exec = sessionId
     ? [...sandbox, "exec", "resume", sessionId, "--json"]
     : ["exec", "--json", ...sandbox];
+  if (request.mediaAttachments?.some(({ mimeType }) => !mimeType.startsWith("image/"))) {
+    throw new AdapterError("Codex only supports image attachments.");
+  }
+  // Both subcommands accept -i. End its variadic arguments before the stdin prompt marker.
+  const images = await stageMediaAttachments(scratchDir, request.mediaAttachments);
   const args = [
     ...modelArgs(request), "--ask-for-approval", "never",
-    ...(mode === "isolated" ? ["--disable", "shell_tool"] : []),
-    ...codexFeatureArgs, "-c", `web_search=${tomlString("disabled")}`,
+    ...(isolated ? ["--disable", "shell_tool"] : []),
+    ...(request.provider.nativeCapabilities?.includes("image") ? ["--enable", "image_generation"] : []),
+    ...(isolated ? [...codexFeatureArgs, "-c", `web_search=${tomlString("disabled")}`] : []),
     ...(level ? ["-c", `model_reasoning_effort=${tomlString(level)}`] : []),
     ...mcpArgs,
-    ...exec, "--skip-git-repo-check",
+    ...exec, ...images.flatMap((path) => ["-i", path]), "--skip-git-repo-check",
     ...(!cwd || !request.conversationKey ? ["--ephemeral"] : []),
-    "--ignore-user-config", "--ignore-rules", "-",
+    ...(isolated ? ["--ignore-user-config", "--ignore-rules"] : []),
+    "-",
   ];
   return {
     args, cwd, useSingleTurnPrompt: Boolean(sessionId),
@@ -477,6 +534,7 @@ export const prepareCodex: CliPrepare = (request, _cwd, usage) => {
 
 export const prepareClaude: CliPrepare = async (request, scratchDir, usage) => {
   const { mode, cwd } = cliAccess(request);
+  const isolated = mode === "isolated";
   const sessionId = cwd ? safeSessionId(request.providerSessionId) : undefined;
   const isolationArgs = await claudeIsolationArgs(scratchDir, mode, request.mcpServers);
   const accessArgs = cwd && request.conversationKey
@@ -485,15 +543,34 @@ export const prepareClaude: CliPrepare = async (request, scratchDir, usage) => {
   let effort = normalizeEffortLevel(request.effort);
   if (effort === "minimal") effort = "low";
   if (effort === "xhigh") effort = "high";
+  const media = request.mediaAttachments;
   const args = [
     ...modelArgs(request), ...(effort ? ["--effort", effort] : []),
     "-p", "--output-format", "stream-json", "--verbose",
+    ...(media?.length ? ["--input-format", "stream-json"] : []),
     "--include-partial-messages", ...accessArgs,
     ...(sessionId ? ["--resume", sessionId] : []),
   ];
   return {
     args, cwd, configDir: scratchDir, useSingleTurnPrompt: Boolean(sessionId),
-    env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
+    ...(media?.length ? {
+      encode: (text: string) => JSON.stringify({
+        type: "user",
+        session_id: "",
+        parent_tool_use_id: null,
+        message: {
+          role: "user",
+          content: [
+            ...media.map(({ mimeType, base64 }) => ({
+              type: mimeType === "application/pdf" ? "document" : "image",
+              source: { type: "base64", media_type: mimeType, data: base64 },
+            })),
+            { type: "text", text },
+          ],
+        },
+      }) + "\n",
+    } : {}),
+    ...(isolated ? { env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } } : {}),
     parse: messageStreamParser(request.provider.name, request.output, usage, args),
   };
 };
@@ -528,11 +605,24 @@ export function geminiBlocked() {
 
 export const prepareGeminiCli: CliPrepare = async (request, scratchDir, usage) => {
   const { mode, cwd } = cliAccess(request);
-  const invocation = await geminiCliInvocation(scratchDir, "stream-json", request.effort, mode, request.mcpServers);
+  if (mode === "isolated" && request.mediaAttachments?.length) {
+    throw new AdapterError(GEMINI_ISOLATED_MEDIA_ERROR);
+  }
+  const files = await stageMediaAttachments(scratchDir, request.mediaAttachments);
+  // Include only Uya's private media copies. File references in the prompt use the CLI's existing access.
+  const directories = files.length ? [join(scratchDir, "attachments")] : [];
+  const invocation = await geminiCliInvocation(scratchDir, "stream-json", request.effort, mode, request.mcpServers, directories);
   const args = [...modelArgs(request), ...invocation.args];
+  const references = files.map((path) => {
+    if (process.platform === "win32") {
+      const forwardPath = path.replaceAll("\\", "/");
+      return /[\s,;!?()[\]{}"'`]/u.test(forwardPath) ? `@"${forwardPath}"` : `@${forwardPath}`;
+    }
+    return `@${path.replace(/[ \t,;!?()[\]{}"'`\\]/gu, "\\$&")}`;
+  });
   return {
     args, cwd, configDir: scratchDir,
-    encode: literalPrompt,
+    encode: references.length ? (text) => [...references, "", literalPrompt(text)].join("\n") : literalPrompt,
     env: {
       GEMINI_CLI_SYSTEM_SETTINGS_PATH: invocation.settingsPath,
       GEMINI_CLI_TRUST_WORKSPACE: "true",
@@ -597,7 +687,7 @@ export function openCodeBlocked() {
   if (paths.some(mayExist)) return notice;
 }
 
-export const prepareOpenCode: CliPrepare = (request, scratchDir, usage) => {
+export const prepareOpenCode: CliPrepare = async (request, scratchDir, usage) => {
   const { mode, cwd } = cliAccess(request);
   const activeMcpServers = mcpServersForMode(mode, request.mcpServers);
   // OpenCode uses the last matching rule, so list the default before the exceptions.
@@ -609,9 +699,12 @@ export const prepareOpenCode: CliPrepare = (request, scratchDir, usage) => {
   };
   const agent = `uya-structured-${crypto.randomUUID()}`;
   const variant = normalizeEffortLevel(request.effort);
+  // OpenCode's --file immediately invokes its Read tool. General files stay as paths in the prompt.
+  const files = await stageMediaAttachments(scratchDir, request.mediaAttachments);
   const args = [
     "--pure", "run", "--format", "json", "--thinking", "--agent", agent, "--title", "Uya run",
     ...modelArgs(request), ...(variant ? ["--variant", variant] : []),
+    ...files.flatMap((path) => ["--file", path]),
   ];
   return {
     args, cwd, configDir: scratchDir,

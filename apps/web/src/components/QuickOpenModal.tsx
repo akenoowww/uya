@@ -58,7 +58,7 @@ export function QuickOpenModal({ opened, onClose, root, rpc, onOpenFile }: Props
         size="sm"
         value={query}
         onChange={(event) => setQuery(event.currentTarget.value)}
-        placeholder={root ? "Open file by name…" : "Open a project folder first"}
+        placeholder={root ? "Открыть файл по имени…" : "Сначала откройте папку проекта"}
         leftSection={<MagnifyingGlass size={15} />}
         spellCheck={false}
         onKeyDown={(event) => {
@@ -77,7 +77,7 @@ export function QuickOpenModal({ opened, onClose, root, rpc, onOpenFile }: Props
       />
       <ScrollArea.Autosize mah={320} mt="xs" type="auto">
         {files.length ? (
-          <Stack gap={2} role="listbox" aria-label="Matching workspace files">
+          <Stack gap={2} role="listbox" aria-label="Файлы проекта">
             {files.map((path, index) => {
               const name = path.split("/").at(-1) ?? path;
               const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
@@ -90,7 +90,7 @@ export function QuickOpenModal({ opened, onClose, root, rpc, onOpenFile }: Props
                   onClick={() => openSelected(path)}
                 >
                   <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-                    <FileCode size={14} weight="duotone" color="#92adc9" />
+                    <FileCode size={14} weight="duotone" color="var(--uya-info)" />
                     <Text size="xs" fw={560} truncate="end">{name}</Text>
                     {dir && <Text size="11px" c="dimmed" truncate="end">{dir}</Text>}
                   </Group>
@@ -100,7 +100,7 @@ export function QuickOpenModal({ opened, onClose, root, rpc, onOpenFile }: Props
           </Stack>
         ) : (
           <Text size="xs" c="dimmed" ta="center" py="md">
-            {root ? "No matching files." : "Open a project folder to browse files."}
+            {root ? "Подходящие файлы не найдены." : "Откройте папку проекта для поиска файлов."}
           </Text>
         )}
       </ScrollArea.Autosize>

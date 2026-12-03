@@ -63,7 +63,7 @@ function DirectoryRows(props: RowsProps) {
     return (
       <Group gap="xs" p="xs" role="alert">
         <Text size="xs" c="red">{error}</Text>
-        <Button size="compact-xs" variant="subtle" color="iris" onClick={() => setRetry((value) => value + 1)}>
+        <Button size="compact-xs" variant="subtle" color="brand" onClick={() => setRetry((value) => value + 1)}>
           Retry
         </Button>
       </Group>
@@ -318,7 +318,7 @@ export function ProjectExplorer({ root, onChooseProject, refreshKey = 0, ...prop
             {mutationError && <Text size="xs" c="red" mb="sm">{mutationError}</Text>}
             <Group justify="flex-end" gap="xs">
               <Button variant="default" disabled={busy} onClick={() => setMutation(null)}>Cancel</Button>
-              <Button type="submit" color="iris" loading={busy} disabled={!inputValue.trim()}>
+              <Button type="submit" color="brand" loading={busy} disabled={!inputValue.trim()}>
                 {mutation?.kind === "rename" ? "Rename" : "Create"}
               </Button>
             </Group>

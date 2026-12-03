@@ -134,7 +134,7 @@ export function AppUpdateDialog({ update }: { update: ReturnType<typeof useAppUp
       withCloseButton={!locked}
     >
       <Group gap="xs" align="center" mb="md" role="status">
-        {(kind === "checking" || kind === "installing") && <Loader size="xs" color="iris" />}
+        {(kind === "checking" || kind === "installing") && <Loader size="xs" color="brand" />}
         <Text size="sm" c="dimmed">{message}</Text>
       </Group>
       {!locked && (
@@ -143,7 +143,7 @@ export function AppUpdateDialog({ update }: { update: ReturnType<typeof useAppUp
             {kind === "ready" || kind === "terminals-open" ? "Later" : "Close"}
           </Button>
           {(kind === "ready" || kind === "terminals-open") && (
-            <Button size="xs" color="iris" onClick={() => void restart(kind === "terminals-open")}>
+            <Button size="xs" color="brand" onClick={() => void restart(kind === "terminals-open")}>
               Restart to Update
             </Button>
           )}

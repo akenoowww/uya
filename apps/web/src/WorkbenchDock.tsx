@@ -122,7 +122,7 @@ function HistoryTool({ id }: { id: string | undefined }) {
   if (!detail) {
     return (
       <Stack align="center" justify="center" gap="xs" flex={1} p="lg">
-        <Loader size="xs" color="iris" />
+        <Loader size="xs" color="brand" />
         <Text size="xs" c="dimmed">Loading run…</Text>
       </Stack>
     );
@@ -183,7 +183,7 @@ function ChatTool({ id }: { id: string }) {
       promptHistory: state.panePromptHistory[id] ?? emptyHistory,
       busy: pane ? isPaneBusy(state, pane) : false,
       choosingProject: state.choosingProject,
-      contextCount: state.contextPaths.length + state.attachments.length,
+      contextCount: state.contextPaths.length + state.attachments.length + state.mediaAttachments.length + state.fileAttachments.length,
       hasSelection: Boolean(state.selection),
       missionsById: state.missionsById,
       panes,

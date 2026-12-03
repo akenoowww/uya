@@ -38,17 +38,21 @@ const LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
   patch: "plaintext",
 };
 
+import { monacoThemeName, resolveColorScheme } from "./theme";
+
 const MAX_CACHE = 180;
 const highlightCache = new Map<string, string>();
 let themeStylesBootstrapped = false;
 
 function ensureMonacoThemeStyles(monaco: typeof import("./editorMonaco")["monaco"]) {
-  if (themeStylesBootstrapped || typeof document === "undefined") return;
+  if (typeof document === "undefined") return;
+  const activeTheme = monacoThemeName(resolveColorScheme());
+  monaco.editor.setTheme(activeTheme);
+  if (themeStylesBootstrapped) return;
   themeStylesBootstrapped = true;
-  monaco.editor.setTheme("workbench-dark");
   if (!document.querySelector("style.monaco-colors")) {
     const probe = document.createElement("div");
-    const instance = monaco.editor.create(probe, { model: null, theme: "workbench-dark" });
+    const instance = monaco.editor.create(probe, { model: null, theme: activeTheme });
     instance.dispose();
   }
 }

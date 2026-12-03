@@ -15,6 +15,7 @@ import { errorMessage } from "./bridge";
 import { JudgeModal } from "./components/JudgeModal";
 import { UyaBrandMark } from "./components/ProviderIcon";
 import { SynapseModal } from "./components/SynapseModal";
+import { TeamModal } from "./components/TeamModal";
 import { HintTooltip } from "./components/Tooltip";
 import { GitPanel } from "./GitPanel";
 import { HistoryPanel } from "./HistoryPanel";
@@ -22,7 +23,7 @@ import { ProjectExplorer } from "./ProjectExplorer";
 import { SearchPanel } from "./SearchPanel";
 import { SettingsDialog } from "./SettingsDialog";
 import { formatShortcut, isMac } from "./shortcuts";
-import type { SynapseModalTab } from "./workbench";
+import type { ProjectConfirmRequest, SynapseModalTab } from "./workbench";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
 import { formatDurationCompact, unavailable, workspaceLabel } from "./workbenchStore";
 
@@ -57,9 +58,9 @@ function VerifyPopoverButton() {
   if (!workspace) return null;
 
   const status = activeVerify?.status;
-  const color = status === "passed" ? "teal" : status === "failed" ? "red" : status === "running" ? "iris" : "gray";
+  const color = status === "passed" ? "teal" : status === "failed" ? "red" : status === "running" ? "brand" : "gray";
   const icon = status === "running"
-    ? <Loader size={11} color="iris" />
+    ? <Loader size={11} color="brand" />
     : status === "passed"
       ? <CheckCircle size={13} weight="fill" color="var(--positive)" />
       : status === "failed"
@@ -99,7 +100,7 @@ function VerifyPopoverButton() {
                   key={preset.id}
                   size="compact-xs"
                   variant={command === preset.command ? "light" : "default"}
-                  color={command === preset.command ? "iris" : "gray"}
+                  color={command === preset.command ? "brand" : "gray"}
                   onClick={() => {
                     setCommand(preset.command);
                     void core.startVerify(preset.command);
@@ -140,7 +141,7 @@ function VerifyPopoverButton() {
                 <Button
                   type="submit"
                   size="xs"
-                  color="iris"
+                  color="brand"
                   disabled={!command.trim()}
                   leftSection={<Play size={12} weight="fill" />}
                 >
@@ -162,7 +163,7 @@ function VerifyPopoverButton() {
                   <Button
                     size="compact-xs"
                     variant="light"
-                    color="iris"
+                    color="brand"
                     leftSection={<Bug size={12} weight="duotone" />}
                     onClick={() => {
                       sendVerifyFailureToAgent();
@@ -261,7 +262,7 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
 
       <Group justify="flex-end" gap={6} wrap="nowrap">
         {onRestartToUpdate && (
-          <Button color="iris" size="compact-xs" onClick={onRestartToUpdate}>Restart to Update</Button>
+          <Button color="brand" size="compact-xs" onClick={onRestartToUpdate}>Restart to Update</Button>
         )}
         <VerifyPopoverButton />
         <HintTooltip label="New model split" shortcut={formatShortcut("new-split")}>
@@ -280,7 +281,7 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
             variant="default"
             size="compact-xs"
             leftSection={<Brain size={13} weight="duotone" color="var(--accent)" />}
-            rightSection={activeMissionCount > 0 ? <Badge size="xs" variant="light" color="iris" px={5}>{activeMissionCount}</Badge> : undefined}
+            rightSection={activeMissionCount > 0 ? <Badge size="xs" variant="light" color="brand" px={5}>{activeMissionCount}</Badge> : undefined}
             onClick={() => openSynapse(activeMissionCount > 0 ? "missions" : "matrix")}
           >
             Synapse
@@ -291,7 +292,7 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
             variant="default"
             size="compact-xs"
             leftSection={<PlugsConnected size={13} weight="duotone" />}
-            rightSection={providerCount > 0 ? <Badge size="xs" variant="light" color="iris" px={5}>{providerCount}</Badge> : undefined}
+            rightSection={providerCount > 0 ? <Badge size="xs" variant="light" color="brand" px={5}>{providerCount}</Badge> : undefined}
             onClick={openProviders}
           >
             Providers
@@ -312,11 +313,11 @@ export function ActivityRail() {
   return (
     <Stack component="nav" className="activity-rail" align="center" gap={4} aria-label="Workspace tools">
       <HintTooltip label="Explorer" shortcut={formatShortcut("toggle-explorer")} side="right">
-        <Indicator disabled={contextCount === 0} label={contextCount} size={14} offset={3} color="iris" fw={700}>
+        <Indicator disabled={contextCount === 0} label={contextCount} size={14} offset={3} color="brand" fw={700}>
           <ActionIcon
             size="lg"
             variant={sidebar === "explorer" ? "light" : "subtle"}
-            color={sidebar === "explorer" ? "iris" : "gray"}
+            color={sidebar === "explorer" ? "brand" : "gray"}
             className="rail-action"
             aria-label="Explorer"
             aria-pressed={sidebar === "explorer"}
@@ -330,7 +331,7 @@ export function ActivityRail() {
         <ActionIcon
           size="lg"
           variant={sidebar === "search" ? "light" : "subtle"}
-          color={sidebar === "search" ? "iris" : "gray"}
+          color={sidebar === "search" ? "brand" : "gray"}
           className="rail-action"
           aria-label="Search workspace"
           aria-pressed={sidebar === "search"}
@@ -340,11 +341,11 @@ export function ActivityRail() {
         </ActionIcon>
       </HintTooltip>
       <HintTooltip label="Git changes" shortcut={formatShortcut("toggle-git")} side="right">
-        <Indicator disabled={gitChangeCount === 0} label={gitChangeCount > 99 ? "99" : gitChangeCount} size={14} offset={3} color="iris" fw={700}>
+        <Indicator disabled={gitChangeCount === 0} label={gitChangeCount > 99 ? "99" : gitChangeCount} size={14} offset={3} color="brand" fw={700}>
           <ActionIcon
             size="lg"
             variant={sidebar === "git" ? "light" : "subtle"}
-            color={sidebar === "git" ? "iris" : "gray"}
+            color={sidebar === "git" ? "brand" : "gray"}
             className="rail-action"
             aria-label="Git changes"
             aria-pressed={sidebar === "git"}
@@ -370,7 +371,7 @@ export function ActivityRail() {
         <ActionIcon
           size="lg"
           variant={sidebar === "history" ? "light" : "subtle"}
-          color={sidebar === "history" ? "iris" : "gray"}
+          color={sidebar === "history" ? "brand" : "gray"}
           className="rail-action"
           aria-label="History & Threads"
           aria-pressed={sidebar === "history"}
@@ -613,7 +614,7 @@ export function WorkbenchStatus({ version }: { version?: string }) {
                 <Group gap={5} wrap="nowrap">
                   <GitBranch size={12} weight="duotone" />
                   <Text size="11px" lh={1}>{gitBranch}</Text>
-                  {gitChangeCount > 0 && <Badge size="xs" variant="light" color="iris" px={5}>{gitChangeCount}</Badge>}
+                  {gitChangeCount > 0 && <Badge size="xs" variant="light" color="brand" px={5}>{gitChangeCount}</Badge>}
                 </Group>
               </UnstyledButton>
             </Menu.Target>
@@ -640,7 +641,7 @@ export function WorkbenchStatus({ version }: { version?: string }) {
 
       <Group gap="sm" wrap="nowrap">
         {busyRuns > 0 && (
-          <Badge size="xs" variant="light" color="iris" leftSection={<Loader size={9} color="iris" />}>
+          <Badge size="xs" variant="light" color="brand" leftSection={<Loader size={9} color="brand" />}>
             {busyRuns} {busyRuns === 1 ? "run" : "runs"} active
           </Badge>
         )}
@@ -651,12 +652,12 @@ export function WorkbenchStatus({ version }: { version?: string }) {
 }
 
 export function WorkbenchDialogs() {
-  const { core, settings, projectConfirm, judgeDialog, synapseDialog, pickProject, setRules, runJudge } = useWorkbench();
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [pendingRecent, setPendingRecent] = useState<string | undefined>(undefined);
+  const { core, settings, projectConfirm, judgeDialog, synapseDialog, teamDialog, setRules, runJudge } = useWorkbench();
+  const [confirmRequest, setConfirmRequest] = useState<ProjectConfirmRequest | null>(null);
   const [judgeOpen, setJudgeOpen] = useState(false);
   const [synapseOpen, setSynapseOpen] = useState(false);
   const [synapseTab, setSynapseTab] = useState<SynapseModalTab>("matrix");
+  const [teamOpen, setTeamOpen] = useState(false);
   const { providers, rules, rpc, workspacePath, lastBroadcastRunIds, details, activeArena } = useWorkbenchState(useShallow((state) => ({
     providers: state.providers,
     rules: state.rules,
@@ -672,9 +673,8 @@ export function WorkbenchDialogs() {
     .filter((detail): detail is NonNullable<typeof detail> => Boolean(detail && detail.run.status === "succeeded"));
 
   useEffect(() => {
-    projectConfirm.current = (recentPath?: string) => {
-      setPendingRecent(recentPath);
-      setConfirmOpen(true);
+    projectConfirm.current = (request: ProjectConfirmRequest) => {
+      setConfirmRequest(request);
     };
     return () => { projectConfirm.current = null; };
   }, [projectConfirm]);
@@ -692,9 +692,15 @@ export function WorkbenchDialogs() {
     return () => { synapseDialog.current = null; };
   }, [synapseDialog]);
 
+  useEffect(() => {
+    teamDialog.current = () => setTeamOpen(true);
+    return () => { teamDialog.current = null; };
+  }, [teamDialog]);
+
   return (
     <>
       <SettingsDialog controls={settings} providers={providers} rules={rules} rpc={rpc} onRefresh={core.refreshProviders} onRules={setRules} />
+      <TeamModal opened={teamOpen} onClose={() => setTeamOpen(false)} />
       <SynapseModal
         opened={synapseOpen}
         initialTab={synapseTab}
@@ -712,26 +718,25 @@ export function WorkbenchDialogs() {
         onRunJudge={(options) => void runJudge(options)}
       />
       <Modal
-        opened={confirmOpen}
-        onClose={() => setConfirmOpen(false)}
-        title="Open another project?"
+        opened={Boolean(confirmRequest)}
+        onClose={() => setConfirmRequest(null)}
+        title={confirmRequest?.title ?? "Переключить проект?"}
         size="sm"
       >
         <Text size="xs" c="dimmed" mb="md">
-          Opening a different project discards unsaved file drafts in this workspace.
+          {confirmRequest?.description ?? "В текущем проекте есть несохранённые правки. При переключении они будут потеряны."}
         </Text>
         <Group justify="flex-end" gap="xs">
-          <Button variant="default" onClick={() => setConfirmOpen(false)} autoFocus>Keep editing</Button>
+          <Button variant="default" onClick={() => setConfirmRequest(null)} autoFocus>Продолжить правку</Button>
           <Button
-            color="iris"
+            color="brand"
             onClick={() => {
-              const target = pendingRecent;
-              setConfirmOpen(false);
-              setPendingRecent(undefined);
-              void pickProject(true, target);
+              const action = confirmRequest?.onConfirm;
+              setConfirmRequest(null);
+              action?.();
             }}
           >
-            {pendingRecent ? "Open project" : "Choose folder"}
+            {confirmRequest?.confirmLabel ?? "Переключить"}
           </Button>
         </Group>
       </Modal>

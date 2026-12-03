@@ -80,9 +80,9 @@ function ArtifactPreview({ artifact, workspacePath, rpc, deferred }: {
   if (attempt === 0 || preview?.error) {
     return (
       <Group gap="xs">
-        {preview?.error && <Text size="xs" c="red.4" role="alert">{preview.error}</Text>}
+        {preview?.error && <Text size="xs" c="var(--uya-danger)" role="alert">{preview.error}</Text>}
         <Button size="compact-xs" variant="light" onClick={() => setAttempt((current) => current + 1)}>
-          {preview?.error ? "Retry preview" : `Load ${kind} preview`}
+          {preview?.error ? "Повторить загрузку" : "Загрузить превью"}
         </Button>
       </Group>
     );
@@ -92,7 +92,7 @@ function ArtifactPreview({ artifact, workspacePath, rpc, deferred }: {
     return (
       <Group gap={6} role="status">
         <Loader size={12} aria-hidden="true" />
-        <Text size="xs" c="dimmed">Loading preview…</Text>
+        <Text size="xs" c="dimmed">Загрузка превью…</Text>
       </Group>
     );
   }
@@ -175,16 +175,16 @@ export function ArtifactCard({ artifact, workspacePath, rpc, onOpenFile, onAttac
   const isMedia = kind === "audio" || kind === "image" || kind === "video";
   const deferred = bytes !== undefined && bytes > AUTO_PREVIEW_LIMIT;
   const pathText = (
-    <Text component="span" size="xs" ff="monospace" c={isMedia && onOpenFile ? "iris.3" : "dimmed"} style={{ overflowWrap: "anywhere" }}>
+    <Text component="span" size="xs" ff="monospace" c={isMedia && onOpenFile ? "var(--uya-accent-text)" : "dimmed"} style={{ overflowWrap: "anywhere" }}>
       {path}
     </Text>
   );
 
   return (
-    <Paper withBorder bg="dark.8" radius="sm" p="xs" my={6}>
+    <Paper withBorder bg="var(--uya-bg-sidebar)" radius="sm" p="xs" my={6}>
       <Stack gap={6}>
         <Group gap={8}>
-          <ThemeIcon color="iris" variant="light" size="sm" aria-hidden="true">
+          <ThemeIcon color="brand" variant="light" size="sm" aria-hidden="true">
             <Icon size={14} weight="duotone" />
           </ThemeIcon>
           <Text size="sm" fw={600} style={{ overflowWrap: "anywhere" }}>{label}</Text>
@@ -208,18 +208,18 @@ export function ArtifactCard({ artifact, workspacePath, rpc, onOpenFile, onAttac
           <Group gap={6}>
             {!isMedia && (
               <Button size="compact-xs" variant="default" disabled={!onOpenFile} onClick={() => onOpenFile?.(path)}>
-                Open in editor
+                Открыть
               </Button>
             )}
             <Button
               size="compact-xs"
               variant="light"
-              color="iris"
+              color="brand"
               leftSection={<Paperclip size={12} aria-hidden="true" />}
               disabled={!onAttachFile}
               onClick={() => onAttachFile?.(path)}
             >
-              Attach @file
+              Прикрепить @файл
             </Button>
           </Group>
         </Group>

@@ -5,12 +5,12 @@ import type { EffortLevel, Provider } from "@ide/protocol";
 const AUTO_VALUE = "__uya_effort_auto__";
 
 export const EFFORT_META: Readonly<Record<EffortLevel, { short: string; label: string; hint: string }>> = {
-  minimal: { short: "Min", label: "Minimal", hint: "Fastest, minimal or no thinking" },
-  low: { short: "Low", label: "Low", hint: "Quick responses with light reasoning" },
-  medium: { short: "Med", label: "Medium", hint: "Balanced speed and reasoning depth" },
-  high: { short: "High", label: "High", hint: "Deep reasoning for complex tasks" },
-  xhigh: { short: "XHigh", label: "Extra High", hint: "Extended deep reasoning" },
-  max: { short: "Max", label: "Max", hint: "Maximum reasoning depth" },
+  minimal: { short: "Мин.", label: "Минимальное", hint: "Максимальная скорость, почти без рассуждения" },
+  low: { short: "Низк.", label: "Низкое", hint: "Быстрые ответы с лёгким рассуждением" },
+  medium: { short: "Сред.", label: "Среднее", hint: "Баланс скорости и глубины анализа" },
+  high: { short: "Выс.", label: "Высокое", hint: "Глубокое рассуждение для сложных задач" },
+  xhigh: { short: "Очень выс.", label: "Очень высокое", hint: "Расширенный глубокий анализ" },
+  max: { short: "Макс.", label: "Максимальное", hint: "Максимальная глубина рассуждения" },
 };
 
 export const ALL_EFFORTS: readonly EffortLevel[] = ["minimal", "low", "medium", "high", "xhigh", "max"];
@@ -66,7 +66,7 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
         <Button
           size="compact-xs"
           variant={activeEffort ? "light" : "default"}
-          color={activeEffort ? "iris" : "gray"}
+          color={activeEffort ? "brand" : "gray"}
           className="mantine-effort-trigger"
           data-effort-trigger={paneId}
           aria-label="Reasoning effort for split"
@@ -93,7 +93,7 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
                 </Text>
                 <Text size="10px" c="dimmed">Use provider default</Text>
               </div>
-              {!activeEffort && <Check size={12} weight="bold" color="var(--accent)" />}
+              {!activeEffort && <Check size={12} weight="bold" color="var(--uya-accent-text)" />}
             </Group>
           </Combobox.Option>
           {supported.map((level) => {
@@ -106,7 +106,7 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
                     <Text size="xs" fw={550}>{meta.label}</Text>
                     <Text size="10px" c="dimmed">{meta.hint}</Text>
                   </div>
-                  {selected && <Check size={12} weight="bold" color="var(--accent)" />}
+                  {selected && <Check size={12} weight="bold" color="var(--uya-accent-text)" />}
                 </Group>
               </Combobox.Option>
             );

@@ -1,5 +1,6 @@
 import type {
-  ConversationSummary, EditorSelection, EffortLevel, OriginActor, RenderedPrompt, RoutingRule, RunInput,
+  ConversationSummary, EditorSelection, EffortLevel, ExecutionMode, FileAttachment, MediaAttachment,
+  OriginActor, Provider, RenderedPrompt, RoutingRule, RunInput, RunSummary, TextContext,
 } from "@ide/protocol";
 import type { SettingsControls } from "./SettingsDialog";
 import { errorMessage } from "./bridge";
@@ -9,34 +10,96 @@ import { buildJudgePrompt, extractRunReplyText } from "./components/JudgeModal";
 import type { JudgePreset } from "./components/JudgeModal";
 import type { ApplyPreviewRequest } from "./components/MarkdownView";
 import { createCoreSession } from "./coreSession";
-import { createDockLayout } from "./dockLayout";
+import { createDockLayout, newConversationId } from "./dockLayout";
+import type { DiffTarget } from "./DiffEditorPanel";
 import { hasPendingEditorSaves, hasUnsavedEditorDrafts } from "./editorDrafts";
+import {
+  clipUtf8Text, convertNativePickedFiles, dedupeAttachmentName, importBrowserFiles,
+  localizeNativeAttachmentError, MAX_FILE_ATTACHMENTS, MAX_MEDIA_ATTACHMENTS,
+  MAX_TEXT_ATTACHMENT_BYTES, MAX_TEXT_ATTACHMENTS, MAX_TOTAL_MEDIA_BYTES, workspaceAttachmentPath,
+} from "./fileAttachments";
+import type { ComposerFileAttachment, ComposerMediaAttachment, ImportedAttachments } from "./fileAttachments";
 import { parseSlashInvocation } from "./slashCommands";
 import { readLatestTerminalOutput } from "./terminalBuffer";
 import {
   activeChatPane, buildWorkbenchSnapshot, conversationKey, createWorkbenchStore, hasBusyDestination,
-  isPaneBusy, paneAlias, providerForPane, resolveAccessMode, resolveModel, routingTargets, utf8Bytes,
+  isPaneBusy, paneAlias, providerForPane, resolveAccessMode, resolveLeadProvider, resolveModel,
+  resolveRaceProviders, resolveTeamProviders, routingTargets, saveAgentPrefs, utf8Bytes,
 } from "./workbenchStore";
-import type { ChatPane, SidebarView } from "./workbenchStore";
+import type { ChatPane, RightPanelView, RunMediaPreview, SidebarView, UiLayoutMode, WorkMode } from "./workbenchStore";
 
 export type SynapseModalTab = "matrix" | "capabilities" | "missions";
+
+export interface ProjectConfirmRequest {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+}
 
 export function createWorkbench() {
   const store = createWorkbenchStore();
   const dock = createDockLayout(store);
   const core = createCoreSession(store);
   const settings: { current: SettingsControls | null } = { current: null };
-  const projectConfirm: { current: ((pendingRecentPath?: string) => void) | null } = { current: null };
+  const projectConfirm: { current: ((request: ProjectConfirmRequest) => void) | null } = { current: null };
   const judgeDialog: { current: (() => void) | null } = { current: null };
   const synapseDialog: { current: ((tab?: SynapseModalTab) => void) | null } = { current: null };
+  const teamDialog: { current: (() => void) | null } = { current: null };
+  const filePickerFallback: { current: (() => void) | null } = { current: null };
+
+  function persistPrefs() {
+    const s = store.getState();
+    saveAgentPrefs({
+      uiMode: s.uiMode,
+      workMode: s.workMode,
+      leadProviderId: s.leadProviderId,
+      leadModel: s.leadModel,
+      leadEffort: s.leadEffort,
+      teamProviderIds: s.teamProviderIds,
+      raceProviderIds: s.raceProviderIds,
+      ...(s.permissionModeExplicit ? { permissionMode: s.permissionMode } : {}),
+      rightPanelOpen: s.rightPanelPreference,
+    });
+  }
+
+  function openFileInApp(path: string, line?: number) {
+    const state = store.getState();
+    if (!state.workspace || state.choosingProject) return;
+    if (state.uiMode === "classic") {
+      dock.openFile(path, line);
+      return;
+    }
+    store.setState((current) => ({
+      rightPanelOpen: true,
+      rightPanelView: "file",
+      inspectorFilePath: path,
+      inspectorFileLine: line,
+      inspectorFileNonce: current.inspectorFileNonce + 1,
+    }));
+  }
+
+  function openDiffInApp(target: DiffTarget) {
+    const state = store.getState();
+    if (!state.workspace || state.choosingProject) return;
+    if (state.uiMode === "classic") {
+      dock.openDiff(target);
+      return;
+    }
+    store.setState({
+      rightPanelOpen: true,
+      rightPanelView: "diff",
+      inspectorDiffTarget: target,
+    });
+  }
 
   core.setUiCommandHandler((command) => {
     switch (command.action) {
       case "open_file":
-        if (command.path) dock.openFile(command.path, command.line);
+        if (command.path) openFileInApp(command.path, command.line);
         break;
       case "open_diff":
-        if (command.path) dock.openDiff({ mode: "git", path: command.path, staged: false });
+        if (command.path) openDiffInApp({ mode: "git", path: command.path, staged: false });
         break;
       case "focus_split": {
         if (!command.paneId) break;
@@ -111,25 +174,291 @@ export function createWorkbench() {
     }
   }
 
-  async function attachGitDiff(staged = false) {
-    const { bridge, workspace } = store.getState();
-    if (!bridge || !workspace) {
-      core.reportError("Open a Git project folder first.");
+  function pushAgentPromptHistory(prompt: string) {
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
+    store.setState((state) => {
+      const prev = state.agentPromptHistory;
+      const next = prev.at(-1) === trimmed ? prev : [...prev, trimmed].slice(-30);
+      return { agentPromptHistory: next };
+    });
+  }
+
+  function captureAttachmentScope() {
+    const state = store.getState();
+    const activePane = activeChatPane(state.dock);
+    const conversationScope = state.uiMode === "classic"
+      ? (activePane ? `${activePane.id}:${activePane.config.conversationId ?? ""}` : "classic:none")
+      : state.activeConversationId;
+    return {
+      root: state.workspace?.path ?? null,
+      uiMode: state.uiMode,
+      conversationScope,
+    };
+  }
+
+  function applyImportedAttachments(
+    imported: ImportedAttachments,
+    expected: { root: string | null; uiMode: UiLayoutMode; conversationScope: string },
+  ) {
+    const currentScope = captureAttachmentScope();
+    if (
+      currentScope.root !== expected.root
+      || currentScope.uiMode !== expected.uiMode
+      || currentScope.conversationScope !== expected.conversationScope
+    ) {
       return;
     }
+
+    const current = store.getState();
+    const errors = [...imported.errors];
+    const nextContextPaths = [...current.contextPaths];
+    const newlyAddedContext: string[] = [];
+    for (const path of imported.contextPaths) {
+      if (!nextContextPaths.includes(path)) {
+        if (nextContextPaths.length >= 20) {
+          errors.push(`${path}: достигнут лимит 20 файлов проекта в контексте.`);
+          continue;
+        }
+        nextContextPaths.push(path);
+        newlyAddedContext.push(path);
+      }
+    }
+
+    const nextTextAttachments = [...current.attachments];
+    const usedTextPaths = new Set(nextTextAttachments.map((entry) => entry.path));
+    for (const item of imported.textAttachments) {
+      const isSpecialVirtual = item.path.startsWith("@git") || item.path.startsWith("@terminal");
+      if (isSpecialVirtual) {
+        const existingIdx = nextTextAttachments.findIndex((entry) => entry.path === item.path);
+        if (existingIdx >= 0) {
+          nextTextAttachments[existingIdx] = item;
+          continue;
+        }
+      }
+      if (nextTextAttachments.length >= MAX_TEXT_ATTACHMENTS) {
+        errors.push(`${item.path}: достигнут лимит ${MAX_TEXT_ATTACHMENTS} текстовых вложений.`);
+        continue;
+      }
+      const uniquePath = isSpecialVirtual ? item.path : dedupeAttachmentName(item.path, usedTextPaths);
+      usedTextPaths.add(uniquePath);
+      nextTextAttachments.push({ path: uniquePath, text: item.text });
+    }
+
+    const nextMediaAttachments = [...current.mediaAttachments];
+    let totalMediaBytes = nextMediaAttachments.reduce((sum, item) => sum + item.bytes, 0);
+    for (const item of imported.mediaAttachments) {
+      if (nextMediaAttachments.length >= MAX_MEDIA_ATTACHMENTS) {
+        errors.push(`${item.name}: можно прикрепить максимум ${MAX_MEDIA_ATTACHMENTS} медиафайлов.`);
+        continue;
+      }
+      if (totalMediaBytes + item.bytes > MAX_TOTAL_MEDIA_BYTES) {
+        errors.push(`${item.name}: превышен общий лимит медиавложений 20 МБ.`);
+        continue;
+      }
+      nextMediaAttachments.push(item);
+      totalMediaBytes += item.bytes;
+    }
+
+    const nextFileAttachments = [...current.fileAttachments];
+    for (const item of imported.fileAttachments) {
+      if (nextFileAttachments.some((existing) => existing.path === item.path && existing.name === item.name)) {
+        continue;
+      }
+      if (nextFileAttachments.length >= MAX_FILE_ATTACHMENTS) {
+        errors.push(`${item.name}: можно прикрепить максимум ${MAX_FILE_ATTACHMENTS} файлов.`);
+        continue;
+      }
+      nextFileAttachments.push(item);
+    }
+
+    store.setState({
+      contextPaths: nextContextPaths,
+      attachments: nextTextAttachments,
+      mediaAttachments: nextMediaAttachments,
+      fileAttachments: nextFileAttachments,
+      error: errors.length ? errors.join(" · ") : "",
+    });
+    for (const path of newlyAddedContext) {
+      void measureContextFile(path);
+    }
+  }
+
+  async function attachNativeFiles() {
+    const state = store.getState();
+    const scope = captureAttachmentScope();
+    if (!state.bridge) {
+      filePickerFallback.current?.();
+      return;
+    }
+    try {
+      const picked = await state.bridge.pickAttachments(scope.root);
+      if (!picked.length) return;
+      applyImportedAttachments(convertNativePickedFiles(picked), scope);
+    } catch (reason) {
+      // Fall back to HTML file input if running outside Tauri or picker unavailable.
+      if (filePickerFallback.current) {
+        filePickerFallback.current();
+      } else {
+        core.reportError(localizeNativeAttachmentError(errorMessage(reason)));
+      }
+    }
+  }
+
+  async function attachBrowserFiles(files: readonly File[], options?: { fromClipboard?: boolean }) {
+    if (!files.length) return;
+    const state = store.getState();
+    const scope = captureAttachmentScope();
+    const existingMediaBytes = state.mediaAttachments.reduce((sum, item) => sum + item.bytes, 0);
+    const imported = await importBrowserFiles(files, {
+      ...options,
+      existingMediaCount: state.mediaAttachments.length,
+      existingMediaBytes,
+    });
+    applyImportedAttachments(imported, scope);
+  }
+
+  async function attachDroppedPaths(paths: readonly string[]) {
+    if (!paths.length) return;
+    const state = store.getState();
+    const { bridge } = state;
+    if (!bridge) return;
+    const scope = captureAttachmentScope();
+    try {
+      const read = await bridge.readDroppedAttachments([...paths], scope.root);
+      if (!read.length) return;
+      applyImportedAttachments(convertNativePickedFiles(read), scope);
+    } catch (reason) {
+      core.reportError(localizeNativeAttachmentError(errorMessage(reason)));
+    }
+  }
+
+  function removeMediaAttachment(id: string) {
+    store.setState((state) => ({
+      mediaAttachments: state.mediaAttachments.filter((item) => item.id !== id),
+    }));
+  }
+
+  function removeFileAttachment(id: string) {
+    store.setState((state) => ({
+      fileAttachments: state.fileAttachments.filter((item) => item.id !== id),
+    }));
+  }
+
+  function clearComposerAttachments() {
+    store.setState({
+      contextPaths: [],
+      attachments: [],
+      mediaAttachments: [],
+      fileAttachments: [],
+      selection: null,
+    });
+  }
+
+  function validateProviderMedia(provider: Provider, media: readonly ComposerMediaAttachment[]): string | null {
+    if (!media.length) return null;
+    const hasImages = media.some((item) => item.mimeType.startsWith("image/"));
+    const hasDocs = media.some((item) => item.mimeType === "application/pdf");
+    if (hasImages && !provider.supportsImageInput) {
+      return `«${provider.name}» не поддерживает изображения. Выберите Codex, Claude Code, Antigravity, Gemini или vision-модель.`;
+    }
+    if (hasDocs && !provider.supportsDocumentInput) {
+      return `«${provider.name}» не поддерживает PDF-документы. Выберите Claude Code, Gemini или OpenCode.`;
+    }
+    return null;
+  }
+
+  function toProtocolFiles(files: readonly ComposerFileAttachment[]): FileAttachment[] | undefined {
+    if (!files.length) return undefined;
+    return files.map(({ name, path, bytes, mimeType }) => ({
+      name,
+      path,
+      bytes,
+      ...(mimeType ? { mimeType } : {}),
+    }));
+  }
+
+  function toProtocolMedia(media: readonly ComposerMediaAttachment[]): MediaAttachment[] | undefined {
+    if (!media.length) return undefined;
+    return media.map(({ name, mimeType, base64, bytes, kind }) => ({
+      name,
+      mimeType,
+      base64,
+      bytes,
+      ...(kind ? { kind } : {}),
+    }));
+  }
+
+  const MAX_PREVIEW_RUNS = 16;
+  const MAX_PREVIEW_TOTAL_CHARS = 24 * 1024 * 1024;
+
+  function recordRunMediaPreviews(runId: string, media: readonly ComposerMediaAttachment[]) {
+    const previews: RunMediaPreview[] = media
+      .filter((item): item is ComposerMediaAttachment & { previewUrl: string } => Boolean(item.previewUrl))
+      .map(({ name, mimeType, previewUrl }) => ({ name, mimeType, previewUrl }));
+    if (!previews.length) return;
+    store.setState((state) => {
+      const entries = Object.entries(state.runMediaPreviews).filter(([id]) => id !== runId);
+      entries.push([runId, previews]);
+      let totalChars = entries.reduce(
+        (sum, [, list]) => sum + list.reduce((inner, item) => inner + item.previewUrl.length, 0),
+        0,
+      );
+      while (entries.length > MAX_PREVIEW_RUNS || (entries.length > 1 && totalChars > MAX_PREVIEW_TOTAL_CHARS)) {
+        const evicted = entries.shift();
+        if (evicted) {
+          totalChars -= evicted[1].reduce((inner, item) => inner + item.previewUrl.length, 0);
+        }
+      }
+      return { runMediaPreviews: Object.fromEntries(entries) };
+    });
+  }
+
+  function consumeSentAttachments(snapshot: {
+    contextPaths: readonly string[];
+    attachments: readonly TextContext[];
+    mediaAttachments: readonly ComposerMediaAttachment[];
+    fileAttachments: readonly ComposerFileAttachment[];
+    selection: EditorSelection | null;
+  }) {
+    const sentContextSet = new Set(snapshot.contextPaths);
+    const sentAttachmentKeys = new Set(snapshot.attachments.map((item) => `${item.path}\0${item.text}`));
+    const sentMediaIds = new Set(snapshot.mediaAttachments.map((item) => item.id));
+    const sentFileIds = new Set(snapshot.fileAttachments.map((item) => item.id));
+    store.setState((current) => ({
+      contextPaths: current.contextPaths.filter((path) => !sentContextSet.has(path)),
+      attachments: current.attachments.filter((item) => !sentAttachmentKeys.has(`${item.path}\0${item.text}`)),
+      mediaAttachments: current.mediaAttachments.filter((item) => !sentMediaIds.has(item.id)),
+      fileAttachments: current.fileAttachments.filter((item) => !sentFileIds.has(item.id)),
+      selection: current.selection === snapshot.selection ? null : current.selection,
+    }));
+  }
+
+  async function attachGitDiff(staged = false) {
+    const { bridge, workspace, activeConversationId } = store.getState();
+    if (!bridge || !workspace) {
+      core.reportError("Сначала откройте папку Git-проекта.");
+      return;
+    }
+    const expectedRoot = workspace.path;
+    const expectedConv = activeConversationId;
     core.reportError("");
     try {
-      const result = await bridge.rpc("git.diff", { staged, workspacePath: workspace.path });
+      const result = await bridge.rpc("git.diff", { staged, workspacePath: expectedRoot });
+      const latest = store.getState();
+      if (latest.workspace?.path !== expectedRoot || latest.activeConversationId !== expectedConv) return;
       if (!result.diff.trim()) {
-        core.reportError(staged ? "No staged Git diff to attach." : "Working tree has no unstaged diff to attach.");
+        core.reportError(staged ? "Нет подготовленных (staged) правок Git." : "В рабочем дереве нет несохранённых правок Git.");
         return;
       }
       const label = staged ? "@git-staged" : "@git-diff";
+      const clipped = clipUtf8Text(result.diff, MAX_TEXT_ATTACHMENT_BYTES);
       store.setState((state) => ({
         attachments: [
           ...state.attachments.filter((item) => item.path !== label),
-          { path: label, text: result.diff },
+          { path: label, text: clipped.text },
         ],
+        ...(clipped.truncated ? { error: `Diff обрезан до 128 КБ для вложения ${label}.` } : {}),
       }));
     } catch (reason) {
       core.reportError(errorMessage(reason));
@@ -139,15 +468,16 @@ export function createWorkbench() {
   function attachTerminal() {
     const snapshot = readLatestTerminalOutput();
     if (!snapshot) {
-      core.reportError("No terminal output captured yet.");
+      core.reportError("Вывод терминала пока пуст.");
       return;
     }
     core.reportError("");
     const label = `@terminal (${snapshot.title})`;
+    const clipped = clipUtf8Text(snapshot.text, MAX_TEXT_ATTACHMENT_BYTES);
     store.setState((state) => ({
       attachments: [
         ...state.attachments.filter((item) => !item.path.startsWith("@terminal")),
-        { path: label, text: snapshot.text },
+        { path: label, text: clipped.text },
       ],
     }));
   }
@@ -175,7 +505,7 @@ export function createWorkbench() {
       return;
     }
     if (request.multiFiles && request.multiFiles.length > 1) {
-      dock.openDiff({
+      openDiffInApp({
         mode: "apply",
         path: request.multiFiles[0].path,
         proposedCode: request.code,
@@ -184,12 +514,12 @@ export function createWorkbench() {
       });
       return;
     }
-    const targetPath = request.suggestedPath ?? state.dock.filePath;
+    const targetPath = request.suggestedPath ?? state.inspectorFilePath ?? state.dock.filePath;
     if (!targetPath) {
       core.reportError("Open a target file in the editor (or include its path) to preview this diff.");
       return;
     }
-    dock.openDiff({
+    openDiffInApp({
       mode: "apply",
       path: targetPath,
       proposedCode: request.code,
@@ -209,6 +539,7 @@ export function createWorkbench() {
     const trimmed = query?.trim();
     store.setState((state) => ({
       sidebar: "search",
+      ...(state.uiMode === "agent" ? { rightPanelOpen: true, rightPanelView: "search" as RightPanelView } : {}),
       searchQuerySeed: trimmed ? { query: trimmed, nonce: Date.now() } : state.searchQuerySeed,
     }));
   }
@@ -216,8 +547,13 @@ export function createWorkbench() {
   function runInTerminal(command: string) {
     const trimmed = command.trim();
     if (!trimmed) return;
-    store.setState({ pendingTerminalCommand: { command: trimmed, nonce: Date.now() } });
-    dock.openTool("terminal", "Terminal");
+    store.setState((state) => ({
+      pendingTerminalCommand: { command: trimmed, nonce: Date.now() },
+      ...(state.uiMode === "agent" ? { terminalOpen: true } : {}),
+    }));
+    if (store.getState().uiMode === "classic") {
+      dock.openTool("terminal", "Terminal");
+    }
   }
 
   function sendVerifyFailureToAgent() {
@@ -232,6 +568,13 @@ export function createWorkbench() {
         { path: label, text: header + verify.output },
       ],
     }));
+    if (state.uiMode === "agent") {
+      store.setState((current) => ({
+        composer: current.composer.trim() ? current.composer : `Исправь падающую проверку в ${label}.`,
+      }));
+      requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+      return;
+    }
     const target = getActiveChatPane();
     if (target) {
       dock.activate(target.id);
@@ -310,11 +653,54 @@ export function createWorkbench() {
       ?? getActiveChatPane();
 
     core.reportError("");
+    const isAgent = state.uiMode === "agent";
+    const lead = resolveLeadProvider(state.providers, state.leadProviderId);
+
     switch (command.name) {
       case "new":
-        if (target) startNewConversation(target.id);
+        if (isAgent) startNewThread();
+        else if (target) startNewConversation(target.id);
+        return true;
+      case "attach":
+        void attachNativeFiles();
+        return true;
+      case "team":
+        if (arg.toLowerCase() === "config" || arg.toLowerCase() === "settings") {
+          teamDialog.current?.();
+        } else {
+          setWorkMode("team");
+        }
+        return true;
+      case "single":
+        setWorkMode("single");
         return true;
       case "model": {
+        if (isAgent) {
+          if (!lead) {
+            core.reportError("Нет доступных моделей. Откройте настройки провайдеров.");
+            return true;
+          }
+          if (!arg) {
+            document.querySelector<HTMLButtonElement>("[data-agent-model-trigger]")?.click();
+            return true;
+          }
+          if (arg.toLowerCase() === "default" || arg.toLowerCase() === "auto") {
+            if (lead.kind === "cli") setLeadProvider(lead.id, undefined, state.leadEffort);
+            return true;
+          }
+          if (lead.kind === "runtime" && lead.models?.length && !lead.models.includes(arg)) {
+            const matched = lead.models.find((item) => item.toLowerCase().includes(arg.toLowerCase()));
+            if (!matched) {
+              core.reportError(`Локальная модель «${arg}» не найдена в ${lead.name}.`);
+              return true;
+            }
+            setLeadProvider(lead.id, matched, state.leadEffort);
+            return true;
+          }
+          const matched = lead.models?.find((item) => item.toLowerCase() === arg.toLowerCase()) ?? arg;
+          setLeadProvider(lead.id, matched, state.leadEffort);
+          return true;
+        }
         if (!target) return true;
         const index = state.dock.chatPanes.findIndex((pane) => pane.id === target.id);
         const provider = providerForPane(state.providers, target.config, index);
@@ -341,6 +727,34 @@ export function createWorkbench() {
         return true;
       }
       case "effort": {
+        if (isAgent) {
+          if (!lead) return true;
+          const activeModel = resolveModel(lead, lead.id === state.leadProviderId ? state.leadModel : undefined);
+          const supported = resolveSupportedEfforts(lead, activeModel ?? lead.defaultModel ?? lead.models?.[0]);
+          if (!arg) {
+            document.querySelector<HTMLButtonElement>("[data-agent-model-trigger]")?.click();
+            return true;
+          }
+          const parsedEffort = parseEffortArg(arg);
+          if (!parsedEffort) {
+            core.reportError(`Неизвестный уровень «${arg}». Используйте auto, minimal, low, medium, high, xhigh или max.`);
+            return true;
+          }
+          if (parsedEffort === "auto") {
+            setLeadProvider(lead.id, lead.id === state.leadProviderId ? state.leadModel : undefined, undefined);
+            return true;
+          }
+          if (!supported.length) {
+            core.reportError(`${lead.name} не поддерживает настройку глубины рассуждений.`);
+            return true;
+          }
+          if (!supported.includes(parsedEffort)) {
+            core.reportError(`${lead.name} поддерживает уровни: ${supported.join(", ")}.`);
+            return true;
+          }
+          setLeadProvider(lead.id, lead.id === state.leadProviderId ? state.leadModel : undefined, parsedEffort);
+          return true;
+        }
         if (!target) return true;
         const index = state.dock.chatPanes.findIndex((pane) => pane.id === target.id);
         const provider = providerForPane(state.providers, target.config, index);
@@ -372,7 +786,6 @@ export function createWorkbench() {
         return true;
       }
       case "provider": {
-        if (!target) return true;
         if (!arg) {
           settings.current?.showProviders();
           return true;
@@ -381,13 +794,40 @@ export function createWorkbench() {
         const found = state.providers.find((provider) =>
           provider.available && (provider.id.toLowerCase() === query || provider.name.toLowerCase().includes(query)));
         if (!found) {
-          core.reportError(`No available provider matching "${arg}".`);
+          core.reportError(`Не найден доступный провайдер «${arg}».`);
           return true;
         }
+        if (isAgent) {
+          if (!found.structured) {
+            core.reportError(`${found.name} доступен только в интерактивном терминале.`);
+            return true;
+          }
+          setLeadProvider(found.id, undefined, undefined);
+          return true;
+        }
+        if (!target) return true;
         dock.configure(target.id, { providerId: found.id, model: undefined, effort: undefined, mode: found.structured ? "structured" : "terminal" });
         return true;
       }
       case "mode": {
+        if (isAgent) {
+          if (!arg) {
+            document.querySelector<HTMLButtonElement>("[data-agent-perm-trigger]")?.click();
+            return true;
+          }
+          const parsedMode = parseAccessModeArg(arg);
+          if (!parsedMode) {
+            core.reportError(`Неизвестный режим «${arg}». Используйте isolated, read-only (explore) или agent.`);
+            return true;
+          }
+          const supported = lead?.supportedModes ?? ["isolated", "read-only", "agent"];
+          if (!supported.includes(parsedMode)) {
+            core.reportError(`${lead?.name ?? "Текущая модель"} поддерживает только: ${supported.join(", ")}.`);
+            return true;
+          }
+          setPermissionMode(parsedMode);
+          return true;
+        }
         if (!target) return true;
         const index = state.dock.chatPanes.findIndex((pane) => pane.id === target.id);
         const provider = providerForPane(state.providers, target.config, index);
@@ -417,7 +857,12 @@ export function createWorkbench() {
         const lower = arg.trim().toLowerCase();
         if (lower === "discard") {
           if (state.activeArena) void core.discardArena(state.activeArena.id);
-          else core.reportError("No active Worktree Arena to discard.");
+          else core.reportError("Нет активной арены для сброса.");
+          return true;
+        }
+        if (isAgent) {
+          const nextMode: WorkMode = lower === "off" ? "team" : lower === "on" ? "race" : (state.workMode === "race" ? "team" : "race");
+          setWorkMode(nextMode);
           return true;
         }
         if (!state.workspace || !state.gitBranch) {
@@ -434,7 +879,7 @@ export function createWorkbench() {
       case "verify": {
         const cmd = arg.trim() || state.verifyPresets[0]?.command;
         if (!cmd) {
-          core.reportError("No verify presets detected. Try /verify <command>.");
+          core.reportError("Команды проверки не обнаружены. Введите /verify <команда>.");
           return true;
         }
         void core.startVerify(cmd);
@@ -443,22 +888,32 @@ export function createWorkbench() {
       case "undo": {
         const candidate = state.checkpoints.find((cp) => !cp.restoredAt) ?? state.checkpoints[0];
         if (!candidate) {
-          core.reportError("No saved checkpoints available to restore.");
+          core.reportError("Нет сохранённых чекпоинтов для отката.");
           return true;
         }
         void core.restoreCheckpoint(candidate.id);
         return true;
       }
       case "terminal":
-        if (target) {
+        if (isAgent) {
+          store.setState((current) => ({ terminalOpen: !current.terminalOpen }));
+        } else if (target) {
           dock.configure(target.id, { mode: target.config.mode === "terminal" ? "structured" : "terminal" });
         }
         return true;
       case "split":
-        dock.newSplit();
+        if (isAgent) {
+          toggleRightPanel();
+        } else {
+          dock.newSplit();
+        }
         return true;
       case "broadcast":
-        store.setState((current) => ({ broadcast: !current.broadcast, broadcastCollapsed: false }));
+        if (isAgent) {
+          setWorkMode(state.workMode === "race" ? "team" : "race");
+        } else {
+          store.setState((current) => ({ broadcast: !current.broadcast, broadcastCollapsed: false }));
+        }
         return true;
       case "judge":
         judgeDialog.current?.();
@@ -474,10 +929,17 @@ export function createWorkbench() {
         synapseDialog.current?.("missions");
         return true;
       case "git":
-        store.setState((current) => ({ sidebar: current.sidebar === "git" ? null : "git" }));
+        if (state.uiMode === "agent") {
+          store.setState((current) => ({
+            rightPanelOpen: current.rightPanelOpen && current.rightPanelView === "git" ? false : true,
+            rightPanelView: "git" as RightPanelView,
+          }));
+        } else {
+          store.setState((current) => ({ sidebar: current.sidebar === "git" ? null : "git" }));
+        }
         return true;
       case "prompts":
-        dock.openTool("prompts", "Prompt Library");
+        openPromptLibrary();
         return true;
       case "providers":
         settings.current?.showProviders();
@@ -512,7 +974,7 @@ export function createWorkbench() {
     }
     const changed = project.path !== state.workspace?.path;
     if (changed) dock.closeEditors();
-    const recentWorkspaces = await bridge.listRecentFolders();
+    const recentWorkspaces = await bridge.listRecentFolders().catch(() => state.recentWorkspaces);
     store.setState((current) => ({
       workspace: project,
       recentWorkspaces,
@@ -520,42 +982,124 @@ export function createWorkbench() {
       refreshKey: current.refreshKey + 1,
       ...(changed
         ? {
+            composer: "",
             selection: null,
+            template: null,
             contextPaths: [],
             contextSizes: {},
             attachments: [],
+            mediaAttachments: [],
+            fileAttachments: [],
             editorDrafts: new Map(),
             activeVerify: null,
             activeArena: null,
             arenaEnabled: false,
+            raceRunIds: [],
             searchQuerySeed: null,
+            activeConversationId: newConversationId(),
+            rightPanelView: "overview" as RightPanelView,
+            openSubagentTabs: [],
+            activeSubagentTabId: null,
+            inspectorFilePath: null,
+            inspectorDiffTarget: null,
           }
         : {}),
     }));
     void core.refreshWorkspaceMetadata(project.path);
   }
 
-  async function pickProject(discardConfirmed = false, recentPath?: string) {
+  async function pickProject(discardConfirmed = false, recentPath?: string, afterSwitch?: () => void) {
     const state = store.getState();
     const bridge = state.bridge;
     if (!bridge || state.choosingProject || state.submitting || state.submittingPanes.length > 0) return;
     if (hasPendingEditorSaves(state.editorDrafts)) {
-      core.reportError("Wait for the current save to finish before opening another project.");
+      core.reportError("Дождитесь завершения сохранения перед сменой проекта.");
       return;
     }
     if (!discardConfirmed && hasUnsavedEditorDrafts(state.editorDrafts)) {
-      projectConfirm.current?.(recentPath);
+      projectConfirm.current?.({
+        title: "Открыть другой проект?",
+        description: "В текущем проекте есть несохранённые правки в редакторе. При переключении они будут потеряны.",
+        confirmLabel: recentPath ? "Открыть проект" : "Выбрать папку",
+        onConfirm: () => { void pickProject(true, recentPath, afterSwitch); },
+      });
       return;
     }
     store.setState({ choosingProject: true, error: "" });
     try {
       if (recentPath) {
         await openFolderPath(recentPath, true);
+        afterSwitch?.();
       } else {
         const path = await bridge.chooseFolder();
         if (!path) return;
         await openFolderPath(path, false);
+        afterSwitch?.();
       }
+    } catch (reason) {
+      core.reportError(errorMessage(reason));
+    } finally {
+      store.setState({ choosingProject: false });
+    }
+  }
+
+  async function closeProject(discardConfirmed = false, afterClose?: () => void) {
+    const state = store.getState();
+    const bridge = state.bridge;
+    if (!bridge || state.choosingProject || state.submitting || state.submittingPanes.length > 0) return;
+    if (hasPendingEditorSaves(state.editorDrafts)) {
+      core.reportError("Дождитесь завершения сохранения перед закрытием проекта.");
+      return;
+    }
+    if (!state.workspace) {
+      if (afterClose) afterClose();
+      else startNewThread();
+      return;
+    }
+    if (!discardConfirmed && hasUnsavedEditorDrafts(state.editorDrafts)) {
+      projectConfirm.current?.({
+        title: "Перейти в режим «Без проекта»?",
+        description: "В текущем проекте есть несохранённые правки в редакторе. При закрытии папки они будут потеряны.",
+        confirmLabel: "Закрыть проект",
+        onConfirm: () => { void closeProject(true, afterClose); },
+      });
+      return;
+    }
+    store.setState({ choosingProject: true, error: "" });
+    try {
+      if (state.activeConversationId) {
+        void core.closeConversationSession(state.activeConversationId);
+      }
+      await bridge.rpc("workspace.close", { path: state.workspace.path });
+      dock.closeEditors();
+      store.setState((current) => ({
+        workspace: null,
+        refreshKey: current.refreshKey + 1,
+        selection: null,
+        contextPaths: [],
+        contextSizes: {},
+        attachments: [],
+        mediaAttachments: [],
+        fileAttachments: [],
+        editorDrafts: new Map(),
+        activeVerify: null,
+        activeArena: null,
+        arenaEnabled: false,
+        raceRunIds: [],
+        searchQuerySeed: null,
+        composer: "",
+        activeConversationId: newConversationId(),
+        rightPanelView: "overview" as RightPanelView,
+        openSubagentTabs: [],
+        activeSubagentTabId: null,
+        inspectorFilePath: null,
+        inspectorDiffTarget: null,
+        highlightedCallId: null,
+        ...(current.workMode === "race" ? { workMode: "team" as WorkMode } : {}),
+      }));
+      void core.refreshWorkspaceMetadata(null);
+      afterClose?.();
+      requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
     } catch (reason) {
       core.reportError(errorMessage(reason));
     } finally {
@@ -674,14 +1218,21 @@ export function createWorkbench() {
   async function sendToPane(paneId: string, promptOverride?: string, originActor?: OriginActor) {
     const state = store.getState();
     const {
-      bridge, choosingProject, contextPaths, attachments, selection, template,
+      bridge, choosingProject, contextPaths, attachments, mediaAttachments, fileAttachments, selection, template,
       includeProjectRules, projectRules, synapseEnabled,
     } = state;
     const rawDraft = promptOverride ?? state.paneDrafts[paneId] ?? "";
     const prompt = rawDraft.trim();
-    if (!prompt) return;
+    const hasAttached = promptOverride === undefined && (
+      contextPaths.length > 0
+      || attachments.length > 0
+      || mediaAttachments.length > 0
+      || fileAttachments.length > 0
+      || Boolean(selection)
+    );
+    if (!prompt && !hasAttached) return;
 
-    if (executeSlashCommand(prompt, paneId)) {
+    if (prompt && executeSlashCommand(prompt, paneId)) {
       if (promptOverride === undefined) setPaneDraft(paneId, "");
       return;
     }
@@ -692,6 +1243,21 @@ export function createWorkbench() {
     if (!bridge || choosingProject || !pane || !provider?.structured || pane.config.mode === "terminal" || isPaneBusy(state, pane)) {
       return;
     }
+
+    const mediaToSend = promptOverride === undefined ? mediaAttachments : [];
+    const mediaError = validateProviderMedia(provider, mediaToSend);
+    if (mediaError) {
+      core.reportError(mediaError);
+      return;
+    }
+
+    const sentSnapshot = {
+      contextPaths: promptOverride === undefined ? [...contextPaths] : [],
+      attachments: promptOverride === undefined ? [...attachments] : [],
+      mediaAttachments: [...mediaToSend],
+      fileAttachments: promptOverride === undefined ? [...fileAttachments] : [],
+      selection: promptOverride === undefined ? selection : null,
+    };
 
     store.setState((current) => ({
       error: "",
@@ -720,16 +1286,20 @@ export function createWorkbench() {
         createCheckpoint: root && accessMode === "agent" ? true : undefined,
         includeProjectRules: includeProjectRules && projectRules.length > 0 ? true : undefined,
         prompt,
-        contextPaths,
-        attachments: attachments.length ? attachments : undefined,
-        selection: selection ?? undefined,
+        contextPaths: sentSnapshot.contextPaths,
+        attachments: sentSnapshot.attachments.length ? sentSnapshot.attachments : undefined,
+        mediaAttachments: toProtocolMedia(sentSnapshot.mediaAttachments),
+        fileAttachments: toProtocolFiles(sentSnapshot.fileAttachments),
+        selection: sentSnapshot.selection ?? undefined,
         mode: "manual",
         promptVersion: template?.text.trim() === prompt ? template.revision : undefined,
       };
       const run = await bridge.rpc("runs.start", request);
+      recordRunMediaPreviews(run.id, sentSnapshot.mediaAttachments);
       core.addRun(bridge, root, pane.config.conversationId, run);
-      pushPromptHistory(paneId, prompt);
+      if (prompt) pushPromptHistory(paneId, prompt);
       if (promptOverride === undefined) {
+        consumeSentAttachments(sentSnapshot);
         store.setState((current) => ({
           paneDrafts: (current.paneDrafts[paneId] ?? "").trim() === prompt
             ? { ...current.paneDrafts, [paneId]: "" }
@@ -749,20 +1319,43 @@ export function createWorkbench() {
   async function sendPrompt() {
     const state = store.getState();
     const {
-      bridge, choosingProject, submitting, composer, contextPaths, attachments, selection, tags,
-      fallbackIds, template, routing, broadcast, broadcastTargets, includeProjectRules, projectRules,
-      includeWorkspaceMap, arenaEnabled, gitBranch,
+      bridge, choosingProject, submitting, composer, contextPaths, attachments, mediaAttachments,
+      fileAttachments, selection, tags, fallbackIds, template, routing, broadcast, broadcastTargets,
+      includeProjectRules, projectRules, includeWorkspaceMap, arenaEnabled, gitBranch,
     } = state;
     const prompt = composer.trim();
-    if (!prompt) return;
+    const hasAttached = contextPaths.length > 0
+      || attachments.length > 0
+      || mediaAttachments.length > 0
+      || fileAttachments.length > 0
+      || Boolean(selection);
+    if (!prompt && !hasAttached) return;
 
-    if (executeSlashCommand(prompt)) {
+    if (prompt && executeSlashCommand(prompt)) {
       store.setState({ composer: "" });
       return;
     }
 
     const { useBroadcast, destinations } = routingTargets(state.providers, state.dock, broadcast, broadcastTargets);
     if (!bridge || choosingProject || submitting || !destinations.length || hasBusyDestination(state, destinations)) return;
+
+    if (mediaAttachments.length) {
+      const incompat = destinations
+        .map(({ provider }) => validateProviderMedia(provider, mediaAttachments))
+        .filter((msg): msg is string => Boolean(msg));
+      if (incompat.length === destinations.length) {
+        core.reportError(incompat[0]);
+        return;
+      }
+    }
+
+    const sentSnapshot = {
+      contextPaths: [...contextPaths],
+      attachments: [...attachments],
+      mediaAttachments: [...mediaAttachments],
+      fileAttachments: [...fileAttachments],
+      selection,
+    };
     const destIds = destinations.map((pane) => pane.id);
     const broadcastGroupId = useBroadcast && destinations.length > 1 ? crypto.randomUUID() : undefined;
     const root = state.workspace?.path ?? null;
@@ -781,7 +1374,7 @@ export function createWorkbench() {
         try {
           const arena = await bridge.rpc("arena.create", {
             workspacePath: root,
-            prompt,
+            prompt: prompt || "Analyze attached files",
             includeDirty: true,
             slots: destinations.map(({ id, config, provider }) => {
               const model = resolveModel(provider, config.model);
@@ -800,13 +1393,13 @@ export function createWorkbench() {
       }
 
       const outcomes = await Promise.allSettled(destinations.map(async ({ id, config, provider }) => {
+        const mediaError = validateProviderMedia(provider, sentSnapshot.mediaAttachments);
+        if (mediaError) throw new Error(mediaError);
         const model = resolveModel(provider, config.model);
         const supported = resolveSupportedEfforts(provider, model);
         const effort = config.effort && supported.includes(config.effort) ? config.effort : undefined;
         const arenaSlotId = slotByPane.get(id);
-        const accessMode = activeArenaId && arenaSlotId
-          ? ((provider.supportedModes ?? ["isolated"]).includes("agent") ? "agent" : resolveAccessMode(provider, config.accessMode, Boolean(root)))
-          : resolveAccessMode(provider, config.accessMode, Boolean(root));
+        const accessMode = resolveAccessMode(provider, config.accessMode, Boolean(root));
         const request: RunInput = {
           conversationId: config.conversationId,
           workspacePath: root,
@@ -824,22 +1417,26 @@ export function createWorkbench() {
           broadcastGroupId,
           includeProjectRules: includeProjectRules && projectRules.length > 0 ? true : undefined,
           prompt,
-          contextPaths,
-          attachments: attachments.length ? attachments : undefined,
-          selection: selection ?? undefined,
+          contextPaths: sentSnapshot.contextPaths,
+          attachments: sentSnapshot.attachments.length ? sentSnapshot.attachments : undefined,
+          mediaAttachments: toProtocolMedia(sentSnapshot.mediaAttachments),
+          fileAttachments: toProtocolFiles(sentSnapshot.fileAttachments),
+          selection: sentSnapshot.selection ?? undefined,
           mode: useBroadcast ? "manual" : routing,
           tags: tags.split(",").map((tag) => tag.trim()).filter(Boolean),
           fallbackIds: fallbackIds.filter((entry) => entry !== provider.id),
           promptVersion: template?.text.trim() === prompt ? template.revision : undefined,
         };
         const run = await bridge.rpc("runs.start", request);
+        recordRunMediaPreviews(run.id, sentSnapshot.mediaAttachments);
         startedRunIds.push(run.id);
         core.addRun(bridge, root, config.conversationId, run);
-        pushPromptHistory(id, prompt);
+        if (prompt) pushPromptHistory(id, prompt);
       }));
       const failures = outcomes.flatMap((result, index) => result.status === "rejected"
         ? [`${destinations[index].provider.name}: ${errorMessage(result.reason)}`] : []);
       if (failures.length < outcomes.length) {
+        consumeSentAttachments(sentSnapshot);
         store.setState((current) => ({
           composer: current.composer.trim() === prompt ? "" : current.composer,
           template: current.template === template ? null : current.template,
@@ -916,6 +1513,16 @@ export function createWorkbench() {
 
     const judgeProvider = state.providers.find((provider) => provider.id === options.providerId);
     const preferredMode = resolveAccessMode(judgeProvider, "read-only", Boolean(state.workspace));
+    if (state.uiMode === "agent") {
+      await sendAgentMessage(judgePrompt, {
+        forceMode: "single",
+        providerIdOverride: options.providerId,
+        modelOverride: options.model,
+        effortOverride: options.effort,
+        accessModeOverride: preferredMode,
+      });
+      return;
+    }
     const newPaneId = dock.newSplit({
       providerId: options.providerId,
       model: options.model,
@@ -925,6 +1532,585 @@ export function createWorkbench() {
     });
     if (!newPaneId) return;
     await sendToPane(newPaneId, judgePrompt);
+  }
+
+  function startNewThread() {
+    const state = store.getState();
+    if (state.activeConversationId) {
+      void core.closeConversationSession(state.activeConversationId);
+    }
+    store.setState((current) => ({
+      activeConversationId: newConversationId(),
+      raceRunIds: [],
+      composer: "",
+      contextPaths: [],
+      contextSizes: {},
+      attachments: [],
+      mediaAttachments: [],
+      fileAttachments: [],
+      selection: null,
+      template: null,
+      error: "",
+      highlightedCallId: null,
+      openSubagentTabs: [],
+      activeSubagentTabId: null,
+      ...(current.workMode === "race" ? { workMode: "team" as WorkMode } : {}),
+      ...(current.rightPanelView === "subagent" ? { rightPanelView: "subagents" as RightPanelView } : {}),
+    }));
+    requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+  }
+
+  async function startNewThreadInProject(workspacePath: string | null) {
+    const state = store.getState();
+    if (workspacePath === null) {
+      await closeProject(false, () => startNewThread());
+      return;
+    }
+    if (state.workspace?.path !== workspacePath) {
+      await pickProject(false, workspacePath, () => {
+        store.setState((current) => ({
+          raceRunIds: [],
+          composer: "",
+          contextPaths: [],
+          contextSizes: {},
+          attachments: [],
+          mediaAttachments: [],
+          fileAttachments: [],
+          selection: null,
+          template: null,
+          error: "",
+          highlightedCallId: null,
+          openSubagentTabs: [],
+          activeSubagentTabId: null,
+          ...(current.workMode === "race" ? { workMode: "team" as WorkMode } : {}),
+        }));
+        requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+      });
+      return;
+    }
+    startNewThread();
+  }
+
+  function activateThreadSummary(summary: ConversationSummary) {
+    const state = store.getState();
+    store.setState((current) => ({
+      activeConversationId: summary.id,
+      workMode: state.workMode === "race" ? "team" : state.workMode,
+      raceRunIds: [],
+      composer: "",
+      contextPaths: [],
+      contextSizes: {},
+      attachments: [],
+      mediaAttachments: [],
+      fileAttachments: [],
+      selection: null,
+      template: null,
+      error: "",
+      highlightedCallId: null,
+      openSubagentTabs: [],
+      activeSubagentTabId: null,
+      ...(current.rightPanelView === "subagent" ? { rightPanelView: "subagents" as RightPanelView } : {}),
+    }));
+    const nextState = store.getState();
+    if (nextState.bridge) {
+      core.hydrate(nextState.bridge, nextState.workspace?.path ?? null, [summary.id]);
+    }
+  }
+
+  async function openThread(summary: ConversationSummary) {
+    const state = store.getState();
+    if (!state.bridge) return;
+    const currentRoot = state.workspace?.path ?? null;
+    const targetRoot = summary.workspacePath ?? null;
+    if (targetRoot !== currentRoot) {
+      if (targetRoot) {
+        await pickProject(false, targetRoot, () => activateThreadSummary(summary));
+      } else {
+        await closeProject(false, () => activateThreadSummary(summary));
+      }
+      return;
+    }
+    activateThreadSummary(summary);
+  }
+
+  async function renameConversation(id: string, workspacePath: string | null, title: string): Promise<boolean> {
+    const { bridge } = store.getState();
+    const cleaned = title.trim().slice(0, 120);
+    if (!bridge || !cleaned) return false;
+    core.reportError("");
+    try {
+      const updated = await bridge.rpc("runs.renameConversation", { id, workspacePath, title: cleaned });
+      core.invalidateHistoryRequests();
+      store.setState((state) => ({
+        conversations: state.conversations.map((item) => (
+          item.id === id && item.workspacePath === workspacePath ? { ...item, title: updated.title } : item
+        )),
+        allConversations: state.allConversations.map((item) => (
+          item.id === id && item.workspacePath === workspacePath ? { ...item, title: updated.title } : item
+        )),
+      }));
+      return true;
+    } catch (reason) {
+      core.reportError(errorMessage(reason));
+      return false;
+    }
+  }
+
+  async function forkAgentThread(upToRunId?: string) {
+    const state = store.getState();
+    const { bridge, workspace, activeConversationId } = state;
+    if (!bridge) return;
+    const activeRoot = workspace?.path ?? null;
+    core.reportError("");
+    try {
+      const forked = await bridge.rpc("runs.fork", {
+        conversationId: activeConversationId,
+        upToRunId,
+        workspacePath: activeRoot,
+      });
+      for (const detail of forked.runs) {
+        core.recordDetail(detail);
+      }
+      const key = conversationKey(activeRoot, forked.conversationId);
+      store.setState((current) => ({
+        paneRuns: { ...current.paneRuns, [key]: forked.runs.map(({ run }) => run.id) },
+        activeConversationId: forked.conversationId,
+        workMode: current.workMode === "race" ? "team" : current.workMode,
+        raceRunIds: [],
+        composer: "",
+        contextPaths: [],
+        contextSizes: {},
+        attachments: [],
+        mediaAttachments: [],
+        fileAttachments: [],
+        selection: null,
+        template: null,
+        openSubagentTabs: [],
+        activeSubagentTabId: null,
+      }));
+      void core.refreshHistory();
+      requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+    } catch (reason) {
+      core.reportError(errorMessage(reason));
+    }
+  }
+
+  function editPromptInComposer(promptText: string) {
+    store.setState({ composer: promptText });
+    requestAnimationFrame(() => {
+      const el = document.getElementById("prompt-input") as HTMLTextAreaElement | null;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  }
+
+  async function retryAgentRun(run: RunSummary) {
+    const promptText = run.prompt?.trim() ?? "";
+    const attachments = run.attachments ?? [];
+    const workspaceFiles = attachments.map(workspaceAttachmentPath)
+      .filter((path): path is string => path !== undefined);
+    const hasNonRestorableAttachments = workspaceFiles.length !== attachments.length;
+    if (hasNonRestorableAttachments) {
+      store.setState((current) => ({
+        composer: promptText || current.composer,
+        contextPaths: [...new Set([...current.contextPaths, ...workspaceFiles])],
+      }));
+      core.reportError("Чтобы повторить запрос, прикрепите заново изображения, PDF, внешние файлы и выделенный текст из исходного сообщения.");
+      requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+      return;
+    }
+    if (!promptText && !workspaceFiles.length) return;
+    await sendAgentMessage(promptText, {
+      skipDraftContext: true,
+      contextPathsOverride: workspaceFiles,
+      providerIdOverride: run.providerId,
+      modelOverride: run.model,
+      effortOverride: run.effort,
+      accessModeOverride: run.accessMode,
+    });
+  }
+
+  async function sendAgentMessage(
+    promptOverride?: string,
+    overrides?: {
+      forceMode?: WorkMode;
+      providerIdOverride?: string;
+      modelOverride?: string;
+      effortOverride?: EffortLevel;
+      accessModeOverride?: ExecutionMode;
+      skipDraftContext?: boolean;
+      contextPathsOverride?: readonly string[];
+    },
+  ) {
+    const state = store.getState();
+    const {
+      bridge, choosingProject, submitting, composer, contextPaths, attachments, mediaAttachments,
+      fileAttachments, selection, template, includeProjectRules, projectRules, includeWorkspaceMap,
+      gitBranch, workMode, activeConversationId, leadProviderId, leadModel, leadEffort,
+      teamProviderIds, raceProviderIds, permissionMode, permissionModeExplicit, synapseEnabled,
+    } = state;
+    const rawPrompt = promptOverride ?? composer;
+    const prompt = rawPrompt.trim();
+    const useDraftContext = !overrides?.skipDraftContext && promptOverride === undefined;
+    const activeContextPaths = overrides?.contextPathsOverride
+      ? [...overrides.contextPathsOverride]
+      : useDraftContext ? [...contextPaths] : [];
+    const activeAttachments = useDraftContext ? [...attachments] : [];
+    const activeMedia = useDraftContext ? [...mediaAttachments] : [];
+    const activeFiles = useDraftContext ? [...fileAttachments] : [];
+    const activeSelection = useDraftContext ? selection : null;
+    const hasAttached = activeContextPaths.length > 0
+      || activeAttachments.length > 0
+      || activeMedia.length > 0
+      || activeFiles.length > 0
+      || Boolean(activeSelection);
+    if (!prompt && !hasAttached) return;
+
+    if (prompt && executeSlashCommand(prompt)) {
+      if (promptOverride === undefined) store.setState({ composer: "" });
+      return;
+    }
+
+    if (!bridge || choosingProject || submitting) return;
+    const effectiveMode = overrides?.forceMode ?? workMode;
+    const root = state.workspace?.path ?? null;
+    const effectiveRequestedPermission: ExecutionMode = overrides?.accessModeOverride
+      ?? (root || permissionModeExplicit ? permissionMode : "isolated");
+    const sentSnapshot = {
+      contextPaths: activeContextPaths,
+      attachments: activeAttachments,
+      mediaAttachments: activeMedia,
+      fileAttachments: activeFiles,
+      selection: activeSelection,
+    };
+
+    if (effectiveMode === "race") {
+      const allContenders = resolveRaceProviders(state.providers, raceProviderIds);
+      if (allContenders.length < 2) {
+        core.reportError("Подключите минимум 2 модели в «Команде моделей», чтобы запускать сравнение.");
+        return;
+      }
+      const compatibleContenders = activeMedia.length
+        ? allContenders.filter((provider) => !validateProviderMedia(provider, activeMedia))
+        : allContenders;
+      if (compatibleContenders.length < 2) {
+        const firstReason = allContenders
+          .map((provider) => validateProviderMedia(provider, activeMedia))
+          .find((msg): msg is string => Boolean(msg));
+        core.reportError(
+          firstReason
+            ? `Для сравнения нужно минимум 2 модели с поддержкой этих вложений. ${firstReason}`
+            : "Для сравнения нужно минимум 2 модели с поддержкой прикреплённых вложений.",
+        );
+        return;
+      }
+      const contenders = compatibleContenders;
+      store.setState({ submitting: true, error: "" });
+      const broadcastGroupId = crypto.randomUUID();
+      const startedRunIds: string[] = [];
+      try {
+        let activeArenaId: string | undefined;
+        let slotByProvider = new Map<string, string>();
+        if (root && gitBranch) {
+          try {
+            const arena = await bridge.rpc("arena.create", {
+              workspacePath: root,
+              prompt: prompt || "Analyze attached files",
+              includeDirty: true,
+              slots: contenders.map((provider, idx) => ({
+                paneId: `race-${idx + 1}`,
+                providerId: provider.id,
+                providerName: provider.name,
+                model: resolveModel(provider, undefined),
+              })),
+            });
+            activeArenaId = arena.id;
+            slotByProvider = new Map(arena.slots.map((slot) => [slot.providerId, slot.id]));
+            store.setState({ activeArena: arena });
+          } catch (reason) {
+            core.reportError(`Arena: ${errorMessage(reason)}`);
+            return;
+          }
+        }
+
+        const outcomes = await Promise.allSettled(contenders.map(async (provider) => {
+          const model = resolveModel(provider, undefined);
+          const arenaSlotId = slotByProvider.get(provider.id);
+          const accessMode: ExecutionMode = resolveAccessMode(provider, effectiveRequestedPermission, Boolean(root));
+          const request: RunInput = {
+            conversationId: activeArenaId ? undefined : newConversationId(),
+            workspacePath: root,
+            providerId: provider.id,
+            model,
+            accessMode,
+            synapseEnabled: false,
+            includeWorkspaceMap: root && includeWorkspaceMap ? true : undefined,
+            activeFilePath: root ? (state.inspectorFilePath ?? state.dock.filePath) : undefined,
+            arenaId: activeArenaId,
+            arenaSlotId,
+            broadcastGroupId,
+            includeProjectRules: includeProjectRules && projectRules.length > 0 ? true : undefined,
+            prompt,
+            contextPaths: activeContextPaths,
+            attachments: activeAttachments.length ? activeAttachments : undefined,
+            mediaAttachments: toProtocolMedia(activeMedia),
+            fileAttachments: toProtocolFiles(activeFiles),
+            selection: activeSelection ?? undefined,
+            mode: "manual",
+            promptVersion: template?.text.trim() === prompt ? template.revision : undefined,
+          };
+          const run = await bridge.rpc("runs.start", request);
+          recordRunMediaPreviews(run.id, activeMedia);
+          startedRunIds.push(run.id);
+          core.addRun(bridge, root, run.conversationId, run);
+        }));
+        const failures = outcomes.flatMap((result, index) => result.status === "rejected"
+          ? [`${contenders[index].name}: ${errorMessage(result.reason)}`] : []);
+        if (startedRunIds.length > 0) {
+          if (useDraftContext) consumeSentAttachments(sentSnapshot);
+          if (prompt) pushAgentPromptHistory(prompt);
+          store.setState((current) => ({
+            ...(promptOverride === undefined && current.composer.trim() === prompt ? { composer: "" } : {}),
+            template: current.template === template ? null : current.template,
+            raceRunIds: startedRunIds,
+            lastBroadcastGroupId: broadcastGroupId,
+            lastBroadcastRunIds: startedRunIds,
+          }));
+        }
+        if (activeArenaId) void core.refreshActiveArena(activeArenaId);
+        if (failures.length) core.reportError(failures.join(" · "));
+      } finally {
+        store.setState({ submitting: false });
+      }
+      return;
+    }
+
+    const lead = overrides?.providerIdOverride
+      ? state.providers.find((entry) => entry.id === overrides.providerIdOverride && entry.available && entry.structured)
+        ?? resolveLeadProvider(state.providers, leadProviderId)
+      : resolveLeadProvider(state.providers, leadProviderId);
+    if (!lead) {
+      core.reportError("Нет доступных моделей. Откройте «Настройки» → «Провайдеры», чтобы подключить CLI или локальную модель.");
+      return;
+    }
+
+    const mediaError = validateProviderMedia(lead, activeMedia);
+    if (mediaError) {
+      core.reportError(mediaError);
+      return;
+    }
+
+    const convKey = conversationKey(root, activeConversationId);
+    const activeRunIds = state.paneRuns[convKey] ?? [];
+    if (activeRunIds.some((id) => state.details[id]?.run.status === "running")) {
+      core.reportError("Дождитесь завершения текущего ответа или нажмите «Стоп».");
+      return;
+    }
+
+    const model = resolveModel(lead, overrides?.modelOverride ?? (lead.id === leadProviderId ? leadModel : undefined));
+    const effortLookupModel = model ?? lead.defaultModel ?? lead.models?.[0];
+    const supported = resolveSupportedEfforts(lead, effortLookupModel);
+    const desiredEffort = overrides?.effortOverride ?? (lead.id === leadProviderId ? leadEffort : undefined);
+    const effort = desiredEffort && (supported.length === 0 || supported.includes(desiredEffort)) ? desiredEffort : undefined;
+    const accessMode = resolveAccessMode(lead, effectiveRequestedPermission, Boolean(root));
+    const isTeamMode = effectiveMode === "team";
+    const activeTeam = resolveTeamProviders(state.providers, teamProviderIds);
+    const activeTeamIds = activeTeam.map((entry) => entry.id);
+
+    store.setState({ submitting: true, error: "" });
+    try {
+      const request: RunInput = {
+        conversationId: activeConversationId,
+        workspacePath: root,
+        providerId: lead.id,
+        model,
+        effort,
+        accessMode,
+        synapseEnabled: isTeamMode ? synapseEnabled : false,
+        orchestratorMode: isTeamMode ? "team" : "direct",
+        teamProviderIds: isTeamMode ? activeTeamIds : undefined,
+        ...(isTeamMode ? {
+          workbenchSnapshot: {
+            ...buildWorkbenchSnapshot(state),
+            activeFilePath: root ? (state.inspectorFilePath ?? state.dock.filePath) : undefined,
+            splits: activeTeam.map((provider, idx) => ({
+              paneId: `team-${idx + 1}`,
+              alias: provider.id,
+              role: provider.id === lead.id ? "lead" : "specialist",
+              providerId: provider.id,
+              providerName: provider.name,
+              model: provider.id === lead.id ? model : provider.defaultModel,
+              accessMode: resolveAccessMode(provider, effectiveRequestedPermission, Boolean(root)),
+              busy: false,
+            })),
+          },
+        } : {}),
+        includeWorkspaceMap: root && includeWorkspaceMap ? true : undefined,
+        activeFilePath: root ? (state.inspectorFilePath ?? state.dock.filePath) : undefined,
+        createCheckpoint: root && accessMode === "agent" ? true : undefined,
+        includeProjectRules: includeProjectRules && projectRules.length > 0 ? true : undefined,
+        prompt,
+        contextPaths: activeContextPaths,
+        attachments: activeAttachments.length ? activeAttachments : undefined,
+        mediaAttachments: toProtocolMedia(activeMedia),
+        fileAttachments: toProtocolFiles(activeFiles),
+        selection: activeSelection ?? undefined,
+        mode: "manual",
+        promptVersion: template?.text.trim() === prompt ? template.revision : undefined,
+      };
+      const run = await bridge.rpc("runs.start", request);
+      recordRunMediaPreviews(run.id, activeMedia);
+      core.addRun(bridge, root, activeConversationId, run);
+      if (prompt) pushAgentPromptHistory(prompt);
+      if (useDraftContext) consumeSentAttachments(sentSnapshot);
+      if (promptOverride === undefined) {
+        store.setState((current) => ({
+          composer: current.composer.trim() === prompt ? "" : current.composer,
+          template: current.template === template ? null : current.template,
+        }));
+      }
+    } catch (reason) {
+      core.reportError(`${lead.name}: ${errorMessage(reason)}`);
+    } finally {
+      store.setState({ submitting: false });
+    }
+  }
+
+  function cancelActiveAgentRuns() {
+    const state = store.getState();
+    const root = state.workspace?.path ?? null;
+    const convIds = state.paneRuns[conversationKey(root, state.activeConversationId)] ?? [];
+    const candidateIds = state.workMode === "race" ? [...state.raceRunIds, ...convIds] : convIds;
+    for (const id of candidateIds) {
+      if (state.details[id]?.run.status === "running") {
+        void core.cancelRun(id);
+      }
+    }
+  }
+
+  function setWorkMode(workMode: WorkMode) {
+    store.setState({ workMode });
+    persistPrefs();
+  }
+
+  function setUiMode(uiMode: UiLayoutMode) {
+    store.setState({ uiMode });
+    persistPrefs();
+  }
+
+  function openPromptLibrary() {
+    if (store.getState().uiMode === "agent") setUiMode("classic");
+    dock.openTool("prompts", "Prompt Library");
+  }
+
+  function toggleRightPanel(view?: RightPanelView) {
+    const state = store.getState();
+    if (view) {
+      store.setState({ rightPanelOpen: !state.rightPanelOpen || state.rightPanelView !== view, rightPanelView: view });
+      return;
+    }
+    const nextOpen = !state.rightPanelOpen;
+    store.setState({ rightPanelOpen: nextOpen, rightPanelPreference: nextOpen });
+    persistPrefs();
+  }
+
+  function setLeadProvider(providerId: string, model?: string, effort?: EffortLevel) {
+    store.setState((current) => {
+      const nextTeam = current.teamProviderIds.length && !current.teamProviderIds.includes(providerId)
+        ? [...current.teamProviderIds, providerId]
+        : current.teamProviderIds;
+      return {
+        leadProviderId: providerId,
+        leadModel: model,
+        leadEffort: effort,
+        teamProviderIds: nextTeam,
+      };
+    });
+    persistPrefs();
+  }
+
+  function toggleTeamProvider(providerId: string) {
+    store.setState((current) => {
+      const allAvailableIds = current.providers
+        .filter((entry) => entry.available && entry.structured)
+        .map((entry) => entry.id);
+      const base = current.teamProviderIds.length ? current.teamProviderIds : allAvailableIds;
+      const exists = base.includes(providerId);
+      if (exists && base.length <= 1) return current;
+      const next = exists ? base.filter((id) => id !== providerId) : [...base, providerId];
+      const nextLead = current.leadProviderId && next.includes(current.leadProviderId)
+        ? current.leadProviderId
+        : next[0] ?? null;
+      return { teamProviderIds: next, leadProviderId: nextLead };
+    });
+    persistPrefs();
+  }
+
+  function toggleRaceProvider(providerId: string) {
+    store.setState((current) => {
+      const allAvailableIds = current.providers
+        .filter((entry) => entry.available && entry.structured)
+        .map((entry) => entry.id);
+      const base = current.raceProviderIds.length >= 2
+        ? current.raceProviderIds
+        : allAvailableIds.slice(0, Math.min(3, allAvailableIds.length));
+      const exists = base.includes(providerId);
+      if (exists && base.length <= 2) return current;
+      const next = exists ? base.filter((id) => id !== providerId) : [...base, providerId].slice(0, 4);
+      return { raceProviderIds: next };
+    });
+    persistPrefs();
+  }
+
+  function setPermissionMode(permissionMode: ExecutionMode) {
+    store.setState({ permissionMode, permissionModeExplicit: true });
+    persistPrefs();
+  }
+
+  function openSubagentTab(tab: { id: string; title: string; providerId?: string; childRunIds?: readonly string[] }) {
+    store.setState((current) => {
+      const exists = current.openSubagentTabs.some((item) => item.id === tab.id);
+      const openSubagentTabs = exists
+        ? current.openSubagentTabs.map((item) => item.id === tab.id ? { ...item, title: tab.title, providerId: tab.providerId ?? item.providerId } : item)
+        : [...current.openSubagentTabs, { id: tab.id, title: tab.title, providerId: tab.providerId }].slice(-8);
+      return {
+        rightPanelOpen: true,
+        rightPanelView: "subagent" as RightPanelView,
+        openSubagentTabs,
+        activeSubagentTabId: tab.id,
+      };
+    });
+    for (const runId of tab.childRunIds ?? []) {
+      void core.readRun(runId).catch(() => {});
+    }
+  }
+
+  function closeSubagentTab(tabId: string) {
+    store.setState((current) => {
+      const next = current.openSubagentTabs.filter((item) => item.id !== tabId);
+      const closingActive = current.activeSubagentTabId === tabId;
+      return {
+        openSubagentTabs: next,
+        activeSubagentTabId: closingActive ? (next.at(-1)?.id ?? null) : current.activeSubagentTabId,
+        ...(closingActive && next.length === 0 && current.rightPanelView === "subagent"
+          ? { rightPanelView: "subagents" as RightPanelView }
+          : {}),
+      };
+    });
+  }
+
+  function focusDialogueCall(callId: string) {
+    store.setState({ highlightedCallId: callId });
+    requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>(`[data-synapse-call-id="${CSS.escape(callId)}"]`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    setTimeout(() => {
+      if (store.getState().highlightedCallId === callId) {
+        store.setState({ highlightedCallId: null });
+      }
+    }, 1800);
   }
 
   async function forwardReplyToSplit(
@@ -959,12 +2145,24 @@ export function createWorkbench() {
   }
 
   return {
-    store, core, dock, settings, projectConfirm, judgeDialog, synapseDialog,
-    pickProject, openHistory, resumeConversation, forkConversationToSplit,
-    applyPrompt, sendPrompt, sendToPane, forwardReplyToSplit, runJudge, setPaneDraft, executeSlashCommand,
+    store, core, dock, settings, projectConfirm, judgeDialog, synapseDialog, teamDialog, filePickerFallback,
+    pickProject, closeProject, openHistory, openPromptLibrary, resumeConversation, forkConversationToSplit,
+    renameConversation, forkAgentThread, editPromptInComposer, retryAgentRun,
+    applyPrompt, sendPrompt, sendToPane, sendAgentMessage, startNewThread, startNewThreadInProject, openThread, cancelActiveAgentRuns,
+    forwardReplyToSplit, runJudge, setPaneDraft, executeSlashCommand,
     startNewConversation, openSearch, runInTerminal, sendVerifyFailureToAgent, generateCommitMessage,
+    openFileInApp, openDiffInApp,
+    setWorkMode, setUiMode, setLeadProvider, toggleTeamProvider, toggleRaceProvider, setPermissionMode,
+    focusDialogueCall, openSubagentTab, closeSubagentTab,
+    toggleLeftSidebar: () => store.setState((state) => ({ leftSidebarOpen: !state.leftSidebarOpen })),
+    toggleRightPanel,
+    setRightPanelView: (rightPanelView: RightPanelView) => store.setState({ rightPanelOpen: true, rightPanelView }),
+    toggleRightPanelWide: () => store.setState((state) => ({ rightPanelWide: !state.rightPanelWide })),
+    toggleTerminalDrawer: () => store.setState((state) => ({ terminalOpen: !state.terminalOpen })),
+    openTeamModal: () => teamDialog.current?.(),
     activeRunIdForPane, activeChatPane: getActiveChatPane,
     toggleContext, attachFile, attachGitDiff, attachTerminal, removeAttachment,
+    attachNativeFiles, attachBrowserFiles, attachDroppedPaths, removeMediaAttachment, removeFileAttachment, clearComposerAttachments,
     openExternalUrl, previewDiffFromCode,
     readEditorDrafts: () => store.getState().editorDrafts,
     openProviders: () => settings.current?.showProviders(),
@@ -1000,9 +2198,18 @@ export function createWorkbench() {
       sidebar: state.sidebar === sidebar ? null : sidebar,
     })),
     selectCode(editorId: string, selection: EditorSelection | null) {
-      if (store.getState().dock.editorId === editorId) store.setState({ selection });
+      const state = store.getState();
+      if (state.dock.editorId === editorId || (state.uiMode === "agent" && editorId === "inspector-editor")) {
+        store.setState({ selection });
+      }
     },
   };
 }
 
 export type Workbench = ReturnType<typeof createWorkbench>;
+
+if (import.meta.hot) {
+  import.meta.hot.accept(() => {
+    window.location.reload();
+  });
+}

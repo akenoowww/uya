@@ -5,7 +5,7 @@ import type { editor } from "monaco-editor";
 import type { RpcCall } from "@ide/protocol";
 import { applyUnifiedDiff, isUnifiedDiff } from "./patchApply";
 import type { MultiFilePatchEntry } from "./patchApply";
-import { themeTokens } from "./theme";
+import { monacoThemeName, resolveColorScheme, themeTokens } from "./theme";
 import "./editor.css";
 
 export interface DiffTarget {
@@ -149,7 +149,7 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
       modifiedModel = monaco.editor.createModel(data.modified, undefined, baseUri.with({ query: `diff-mod=${modelId}-${activeFileIndex}-${reloadTick}` }));
 
       diffEditor = monaco.editor.createDiffEditor(container, {
-        theme: "workbench-dark",
+        theme: monacoThemeName(resolveColorScheme()),
         automaticLayout: true,
         renderSideBySide: !inlineModeRef.current,
         originalEditable: false,
@@ -269,7 +269,7 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
         <div className="editor-filename" title={activePath}>
           <GitDiff size={14} weight="duotone" />
           <span>{filename}</span>
-          <Badge size="xs" variant="light" color={target.mode === "arena" ? "teal" : isApply ? "iris" : target.staged ? "teal" : "gray"} radius="sm">
+          <Badge size="xs" variant="light" color={target.mode === "arena" ? "teal" : isApply ? "brand" : target.staged ? "teal" : "gray"} radius="sm">
             {badgeLabel}
           </Badge>
         </div>
@@ -311,7 +311,7 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
           {isApply && (
             <Button
               size="compact-xs"
-              color={savedBanner ? "teal" : "iris"}
+              color={savedBanner ? "teal" : "ink"}
               variant="filled"
               loading={saving}
               disabled={!loaded || (!revision && !isNewFile)}
@@ -324,13 +324,13 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
         </Group>
       </header>
       {multiFiles && (
-        <Group gap={4} px={8} py={5} style={{ borderBottom: "1px solid var(--line)", background: "#1b1c23" }} wrap="wrap">
+        <Group gap={4} px={8} py={5} style={{ borderBottom: "1px solid var(--uya-border-subtle)", background: "var(--uya-bg-elevated)" }} wrap="wrap">
           {multiFiles.map((entry, idx) => (
             <Button
               key={entry.path}
               size="compact-xs"
               variant={idx === activeFileIndex ? "light" : "subtle"}
-              color={idx === activeFileIndex ? "iris" : "gray"}
+              color={idx === activeFileIndex ? "brand" : "gray"}
               onClick={() => setActiveFileIndex(idx)}
             >
               {entry.path}

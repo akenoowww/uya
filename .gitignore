@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-release-*/
 release-assets/
+/output/
 target/
 *.tsbuildinfo
 *.log

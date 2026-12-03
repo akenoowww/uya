@@ -63,6 +63,10 @@ function CodeBlock({
   const multiFiles = !shellBlock && isUnifiedDiff(language, rawCode) ? parseMultiFileUnifiedDiff(rawCode) : [];
   const suggestedPath = multiFiles[0]?.path ?? extractTargetPath(language, rawCode);
 
+  if (language === "uya-action") {
+    return null;
+  }
+
   return (
     <div className="code-block">
       <div className="code-block-header">
@@ -81,16 +85,16 @@ function CodeBlock({
               color="teal"
               leftSection={<TerminalWindow size={12} weight="duotone" />}
               onClick={() => onRunCommand(rawCode.trim())}
-              aria-label="Run shell command in terminal"
+              aria-label="Запустить команду в терминале"
             >
-              Run in Terminal
+              В терминал
             </Button>
           )}
           {!shellBlock && onPreviewDiff && rawCode.trim().length > 0 && (
             <Button
               size="compact-xs"
               variant="subtle"
-              color="iris"
+              color="brand"
               leftSection={<GitDiff size={12} weight="duotone" />}
               onClick={() => onPreviewDiff({
                 code: rawCode,
@@ -98,9 +102,9 @@ function CodeBlock({
                 suggestedPath,
                 ...(multiFiles.length > 1 ? { multiFiles } : {}),
               })}
-              aria-label={multiFiles.length > 1 ? `Preview diff and apply ${multiFiles.length} files` : "Preview diff and apply code block"}
+              aria-label={multiFiles.length > 1 ? `Предпросмотр и применение для ${multiFiles.length} файлов` : "Предпросмотр diff и применение"}
             >
-              {multiFiles.length > 1 ? `Diff / Apply (${multiFiles.length})` : "Diff / Apply"}
+              {multiFiles.length > 1 ? `Diff / Применить (${multiFiles.length})` : "Diff / Применить"}
             </Button>
           )}
           <Button
@@ -109,9 +113,9 @@ function CodeBlock({
             color={clipboard.copied ? "teal" : "gray"}
             leftSection={clipboard.copied ? <Check size={12} weight="bold" /> : <Copy size={12} />}
             onClick={() => clipboard.copy(rawCode)}
-            aria-label="Copy code block"
+            aria-label="Копировать код"
           >
-            {clipboard.copied ? "Copied" : "Copy"}
+            {clipboard.copied ? "Скопировано" : "Копировать"}
           </Button>
         </Group>
       </div>
@@ -170,7 +174,7 @@ export function MarkdownView({
                 <button
                   type="button"
                   className="markdown-file-ref"
-                  title={`Open ${filePath}${line ? ` at line ${line}` : ""}`}
+                  title={`Открыть ${filePath}${line ? ` (строка ${line})` : ""}`}
                   onClick={() => onOpenFile?.(filePath, line)}
                 >
                   <code>{children}</code>

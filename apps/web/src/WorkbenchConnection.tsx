@@ -7,8 +7,14 @@ export function WorkbenchConnection() {
   const bridge = useWorkbenchState((state) => state.bridge);
   const attempt = useWorkbenchState((state) => state.connectionAttempt);
   const root = useWorkbenchState((state) => state.workspace?.path ?? null);
-  const conversationIds = useWorkbenchState(useShallow((state) => state.dock.chatPanes.flatMap(({ config }) =>
-    config.conversationId ? [config.conversationId] : []).sort()));
+  const conversationIds = useWorkbenchState(useShallow((state) => {
+    const ids = new Set<string>();
+    if (state.activeConversationId) ids.add(state.activeConversationId);
+    for (const { config } of state.dock.chatPanes) {
+      if (config.conversationId) ids.add(config.conversationId);
+    }
+    return [...ids].sort();
+  }));
 
   useEffect(() => core.start(), [core, attempt]);
   useEffect(() => {

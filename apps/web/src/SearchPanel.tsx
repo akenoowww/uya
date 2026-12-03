@@ -115,7 +115,7 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
               <ActionIcon
                 size="sm"
                 variant={caseSensitive ? "light" : "subtle"}
-                color={caseSensitive ? "iris" : "gray"}
+                color={caseSensitive ? "brand" : "gray"}
                 aria-label="Match case"
                 aria-pressed={caseSensitive}
                 title="Match case"
@@ -126,7 +126,7 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
               <ActionIcon
                 size="sm"
                 variant={wholeWord ? "light" : "subtle"}
-                color={wholeWord ? "iris" : "gray"}
+                color={wholeWord ? "brand" : "gray"}
                 aria-label="Match whole word"
                 aria-pressed={wholeWord}
                 title="Match whole word"
@@ -137,7 +137,7 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
               <ActionIcon
                 size="sm"
                 variant={regex ? "light" : "subtle"}
-                color={regex ? "iris" : "gray"}
+                color={regex ? "brand" : "gray"}
                 aria-label="Use regular expression"
                 aria-pressed={regex}
                 title="Use regular expression"
@@ -156,7 +156,7 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
                   <Button
                     size="compact-xs"
                     variant="subtle"
-                    color="iris"
+                    color="brand"
                     leftSection={<Paperclip size={11} />}
                     onClick={() => onAttachFiles(response.files.slice(0, 10).map((file) => file.path))}
                   >

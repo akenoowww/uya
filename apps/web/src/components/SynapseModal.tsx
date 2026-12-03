@@ -32,18 +32,24 @@ interface TabProps {
   workspacePath: string | null;
 }
 
-const MATRIX_DOMAINS = ["code", "webdev", "text", "vision", "search"] as const;
-const DOMAINS: readonly CapabilityDomain[] = [...MATRIX_DOMAINS, "audio", "image", "video"];
+const MATRIX_DOMAINS = ["code", "webdev", "text", "vision", "search", "image"] as const;
+const DOMAINS: readonly CapabilityDomain[] = [...MATRIX_DOMAINS, "audio", "video"];
 const DOMAIN_LABELS: Record<CapabilityDomain, string> = {
-  code: "Code", webdev: "Web dev", text: "Text", vision: "Vision", search: "Search",
-  audio: "Audio", image: "Image", video: "Video",
+  code: "Код", webdev: "Веб", text: "Текст", vision: "Зрение", search: "Поиск",
+  audio: "Аудио", image: "Изображения", video: "Видео",
 };
 const OUTPUT_KINDS: readonly CapabilityOutputKind[] = ["text", "json", "audio", "image", "video", "file"];
 const PACK_KINDS = [
-  { value: "rest", label: "REST Pack" },
-  { value: "mcp-stdio", label: "MCP Server (stdio)" },
-  { value: "mcp-http", label: "MCP Server (HTTP)" },
+  { value: "rest", label: "REST API" },
+  { value: "mcp-stdio", label: "MCP-сервер (stdio)" },
+  { value: "mcp-http", label: "MCP-сервер (HTTP)" },
 ] as const;
+
+function friendlySecretLabel(key: string): string {
+  if (/BASE_URL|ENDPOINT/i.test(key)) return "Адрес сервера (URL)";
+  if (/API_KEY|KEY|TOKEN/i.test(key)) return "API-ключ";
+  return key;
+}
 
 function useSynapseQuery<T>(load: () => Promise<T>) {
   const [data, setData] = useState<T>();
@@ -90,7 +96,7 @@ function QueryFeedback({ loading, error, refresh }: {
       <Alert color="red" variant="light" role="alert">
         <Group gap="xs">
           <Text size="xs">{error}</Text>
-          <Button size="compact-xs" variant="default" onClick={() => void refresh()}>Retry</Button>
+          <Button size="compact-xs" variant="default" onClick={() => void refresh()}>Повторить</Button>
         </Group>
       </Alert>
     );
@@ -98,7 +104,7 @@ function QueryFeedback({ loading, error, refresh }: {
   return loading ? (
     <Group gap={6} py="xs" role="status">
       <Loader size={14} aria-hidden="true" />
-      <Text size="xs" c="dimmed">Loading…</Text>
+      <Text size="xs" c="dimmed">Загрузка…</Text>
     </Group>
   ) : null;
 }
@@ -113,7 +119,7 @@ function Disclosure({ label, children }: { label: string; children: ReactNode })
         type="button"
         size="compact-xs"
         variant="subtle"
-        color="iris"
+        color="gray"
         leftSection={<Caret size={12} aria-hidden="true" />}
         aria-expanded={expanded}
         aria-controls={contentId}
@@ -129,18 +135,18 @@ function Disclosure({ label, children }: { label: string; children: ReactNode })
 }
 
 function ModelScoresTable({ models }: { models: ModelCapabilityScore[] }) {
-  if (models.length === 0) return <Text size="sm" c="dimmed">No installed models in the matrix.</Text>;
+  if (models.length === 0) return <Text size="sm" c="dimmed">Нет подключённых моделей в рейтинге.</Text>;
   return (
-    <Table.ScrollContainer minWidth={660} type="native" tabIndex={0} role="region" aria-label="Model scores table">
-      <Table aria-label="Installed model scores" verticalSpacing="xs" horizontalSpacing="xs" striped>
+    <Table.ScrollContainer minWidth={660} type="native" tabIndex={0} role="region" aria-label="Таблица рейтинга моделей">
+      <Table aria-label="Рейтинг подключённых моделей" verticalSpacing="xs" horizontalSpacing="xs" striped>
         <Table.Thead>
           <Table.Tr>
-            <Table.Th scope="col">Model</Table.Th>
-            <Table.Th scope="col">arena.ai Elo</Table.Th>
-            <Table.Th scope="col">Local Verify</Table.Th>
-            <Table.Th scope="col">Arena wins</Table.Th>
-            <Table.Th scope="col">Avg TTFT</Table.Th>
-            <Table.Th scope="col">Effort</Table.Th>
+            <Table.Th scope="col">Модель</Table.Th>
+            <Table.Th scope="col">Рейтинг Elo</Table.Th>
+            <Table.Th scope="col">Проверки</Table.Th>
+            <Table.Th scope="col">Победы</Table.Th>
+            <Table.Th scope="col">Сред. TTFT</Table.Th>
+            <Table.Th scope="col">Усилие</Table.Th>
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -167,9 +173,9 @@ function ModelScoresTable({ models }: { models: ModelCapabilityScore[] }) {
                         <Badge
                           key={domain}
                           size="xs"
-                          color="iris"
-                          variant="light"
-                          title={score.rank === undefined ? undefined : `Rank ${score.rank}`}
+                          color="gray"
+                          variant="default"
+                          title={score.rank === undefined ? undefined : `Место ${score.rank}`}
                         >
                           {DOMAIN_LABELS[domain]} {Math.round(score.elo)}
                         </Badge>
@@ -184,14 +190,14 @@ function ModelScoresTable({ models }: { models: ModelCapabilityScore[] }) {
                       size="xs"
                       color={verifyRate >= 90 ? "teal" : verifyRate >= 70 ? "yellow" : "red"}
                       variant="light"
-                      title={`${row.localVerifyPassed}/${row.localVerifyTotal} checks passed`}
+                      title={`Пройдено проверок: ${row.localVerifyPassed}/${row.localVerifyTotal}`}
                     >
-                      {verifyRate}% verify
+                      {verifyRate}%
                     </Badge>
                   )}
                 </Table.Td>
                 <Table.Td><Text size="xs">{row.localArenaWins}</Text></Table.Td>
-                <Table.Td><Text size="xs">{row.avgTtftMs === undefined ? "—" : `${Math.round(row.avgTtftMs)} ms`}</Text></Table.Td>
+                <Table.Td><Text size="xs">{row.avgTtftMs === undefined ? "—" : `${Math.round(row.avgTtftMs)} мс`}</Text></Table.Td>
                 <Table.Td><Text size="xs">{EFFORT_META[row.recommendedEffort].label}</Text></Table.Td>
               </Table.Tr>
             );
@@ -237,7 +243,7 @@ function MatrixTab({ rpc, workspacePath, providers }: TabProps & { providers: Pr
       modelOptions.set(option.value, option);
     }
   }
-  const options = [{ value: "auto", label: "Auto" }, ...modelOptions.values()];
+  const options = [{ value: "auto", label: "Авто" }, ...modelOptions.values()];
 
   async function changeMatrix(action: CapabilityDomain | "sync", request: () => Promise<CapabilityMatrixSnapshot>) {
     if (busy) return;
@@ -257,30 +263,29 @@ function MatrixTab({ rpc, workspacePath, providers }: TabProps & { providers: Pr
 
   return (
     <Stack gap="sm">
-      <Paper withBorder bg="dark.8" radius="sm" p="sm">
+      <Paper withBorder bg="var(--uya-bg-sidebar)" radius="md" p="sm">
         <Stack gap="sm">
           <Group justify="space-between" gap="xs">
             <Stack gap={2}>
-              <Text size="sm" fw={650}>Best specialists</Text>
+              <Text size="sm" fw={600}>Рекомендуемые модели по задачам</Text>
               <Text size="xs" c="dimmed">
-                {snapshot.source} · {syncedAt ? (
-                  <time dateTime={syncedAt.toISOString()}>{syncedAt.toLocaleString()}</time>
-                ) : "Never synced"}
+                {syncedAt ? (
+                  <>Обновлено: <time dateTime={syncedAt.toISOString()}>{syncedAt.toLocaleString()}</time></>
+                ) : "Синхронизация ещё не выполнялась"}
               </Text>
             </Stack>
             <Button
               size="compact-xs"
-              variant="light"
-              color="iris"
+              variant="default"
               leftSection={<ArrowClockwise size={12} aria-hidden="true" />}
               loading={busy === "sync"}
               disabled={busy !== null && busy !== "sync"}
               onClick={() => void changeMatrix("sync", () => rpc("synapse.syncArena", {}))}
             >
-              Sync Arena Leaderboard
+              Обновить рейтинг
             </Button>
           </Group>
-          <SimpleGrid cols={{ base: 2, sm: 5 }} spacing="xs">
+          <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="sm">
             {MATRIX_DOMAINS.map((domain) => {
               const recommended = snapshot.recommendations[domain];
               const override = snapshot.overrides[domain];
@@ -295,18 +300,23 @@ function MatrixTab({ rpc, workspacePath, providers }: TabProps & { providers: Pr
                   <Group gap={5} wrap="nowrap">
                     {recommended && <ProviderIcon providerId={recommended.providerId} size={12} framed={false} />}
                     <Text size="xs" c="dimmed" truncate title={recommended?.reason}>
-                      {recommended?.providerName ?? "No recommendation"}
+                      {recommended?.providerName ?? "Нет рекомендации"}
                     </Text>
                   </Group>
-                  {recommended?.model && <Text size="xs" c="dimmed" truncate title={recommended.model}>{recommended.model}</Text>}
+                  {(recommended?.arenaModel || recommended?.model) && (
+                    <Text size="xs" c="dimmed" truncate title={recommended.reason}>
+                      {recommended.arenaModel ?? recommended.model}
+                      {recommended.elo !== undefined ? ` · ${Math.round(recommended.elo)}` : ""}
+                    </Text>
+                  )}
                   <Select
                     size="xs"
                     mt="auto"
-                    aria-label={`Pin ${DOMAIN_LABELS[domain]} specialist`}
+                    aria-label={`Выбрать модель для «${DOMAIN_LABELS[domain]}»`}
                     data={pinned && !modelOptions.has(pinned.value) ? [...options, pinned] : options}
                     value={pinned?.value ?? "auto"}
                     searchable
-                    nothingFoundMessage="No matching model"
+                    nothingFoundMessage="Модель не найдена"
                     allowDeselect={false}
                     disabled={busy !== null}
                     onChange={(value) => {
@@ -339,6 +349,7 @@ function SecretKeyInput({ name, configured, disabled, onSave }: {
   const [value, setValue] = useState("");
   const [action, setAction] = useState<"save" | "clear" | null>(null);
   const [error, setError] = useState("");
+  const displayLabel = friendlySecretLabel(name);
 
   async function save(next: string | null) {
     if (disabled || action) return;
@@ -348,7 +359,7 @@ function SecretKeyInput({ name, configured, disabled, onSave }: {
       await onSave(name, next);
       setValue("");
     } catch {
-      setError(next === null ? "Could not clear the key." : "Could not save the key.");
+      setError(next === null ? "Не удалось удалить ключ." : "Не удалось сохранить ключ.");
     } finally {
       setAction(null);
     }
@@ -356,7 +367,7 @@ function SecretKeyInput({ name, configured, disabled, onSave }: {
 
   return (
     <form
-      aria-label={`Vault key ${name}`}
+      aria-label={displayLabel}
       method="post"
       onSubmit={(event) => {
         event.preventDefault();
@@ -367,8 +378,8 @@ function SecretKeyInput({ name, configured, disabled, onSave }: {
         <PasswordInput
           name="value"
           size="xs"
-          label={name}
-          placeholder={configured ? "Enter a replacement key" : "Enter key"}
+          label={displayLabel}
+          placeholder={configured ? "Введите новый ключ для замены" : "Вставьте ключ"}
           autoComplete="new-password"
           maxLength={8192}
           required
@@ -376,35 +387,37 @@ function SecretKeyInput({ name, configured, disabled, onSave }: {
           value={value}
           onChange={(event) => setValue(event.currentTarget.value)}
           visibilityToggleFocusable
-          visibilityToggleButtonProps={{ "aria-label": `Toggle visibility for ${name}` }}
+          visibilityToggleButtonProps={{ "aria-label": `Показать или скрыть ${displayLabel}` }}
           flex="1 1 180px"
         />
         <Group gap={6} mih={30}>
-          {configured && <Badge size="xs" color="teal" variant="light">Configured</Badge>}
+          {configured && <Badge size="xs" color="teal" variant="light">Подключён</Badge>}
           <Button
             type="submit"
             size="compact-xs"
-            variant="light"
+            variant="default"
             disabled={disabled || !value.trim()}
             loading={action === "save"}
           >
-            Save key
+            Сохранить
           </Button>
-          <Button
-            type="button"
-            size="compact-xs"
-            color="red"
-            variant="subtle"
-            disabled={disabled || !configured}
-            loading={action === "clear"}
-            onClick={() => void save(null)}
-            aria-label={`Clear ${name} key`}
-          >
-            Clear
-          </Button>
+          {configured && (
+            <Button
+              type="button"
+              size="compact-xs"
+              color="red"
+              variant="subtle"
+              disabled={disabled}
+              loading={action === "clear"}
+              onClick={() => void save(null)}
+              aria-label={`Удалить ${displayLabel}`}
+            >
+              Удалить
+            </Button>
+          )}
         </Group>
       </Group>
-      {error && <Text size="xs" c="red.4" role="alert">{error}</Text>}
+      {error && <Text size="xs" c="var(--uya-danger)" role="alert">{error}</Text>}
     </form>
   );
 }
@@ -531,14 +544,14 @@ function CapabilityTester({ pack, rpc, workspacePath }: TabProps & { pack: Capab
   }
 
   return (
-    <Disclosure label="Try capability">
-      <form aria-label={`Try ${pack.name}`} method="post" onSubmit={(event) => void run(event)}>
+    <Disclosure label="Проверить работу">
+      <form aria-label={`Проверить ${pack.name}`} method="post" onSubmit={(event) => void run(event)}>
         <Stack gap="xs" align="stretch">
           {isMcp && (
-            <TextInput size="xs" name="tool" label="MCP tool name" required disabled={running || disabled} />
+            <TextInput size="xs" name="tool" label="Имя MCP-инструмента" required disabled={running || disabled} />
           )}
           {fields.length === 0 && (
-            <Textarea size="xs" name="arguments" label="Arguments JSON" placeholder="{}" maxLength={65_536} disabled={running || disabled} />
+            <Textarea size="xs" name="arguments" label="Аргументы (JSON)" placeholder="{}" maxLength={65_536} disabled={running || disabled} />
           )}
           {fields.map((field) => (
             <CapabilityArgument
@@ -549,19 +562,19 @@ function CapabilityTester({ pack, rpc, workspacePath }: TabProps & { pack: Capab
               onChange={(value) => setInputs((current) => ({ ...current, [field.name]: value }))}
             />
           ))}
-          {needsKeys ? <Text size="xs" c="dimmed">Configure the vault keys to run a test.</Text> : (
-            !pack.enabled && <Text size="xs" c="dimmed">Enable this capability to run a test.</Text>
+          {needsKeys ? <Text size="xs" c="dimmed">Сначала добавьте API-ключ выше.</Text> : (
+            !pack.enabled && <Text size="xs" c="dimmed">Включите инструмент, чтобы выполнить проверку.</Text>
           )}
           <Button
             type="submit"
             size="compact-xs"
-            variant="light"
+            variant="default"
             leftSection={<Play size={12} weight="fill" aria-hidden="true" />}
             loading={running}
             disabled={disabled}
             style={{ alignSelf: "flex-start" }}
           >
-            Run test
+            Запустить проверку
           </Button>
           {error && <Alert color="red" variant="light" role="alert">{error}</Alert>}
         </Stack>
@@ -570,7 +583,7 @@ function CapabilityTester({ pack, rpc, workspacePath }: TabProps & { pack: Capab
         result && (
           <ScrollArea.Autosize mah={160}>
             <Text size="xs" role="status" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-              {result.text || "Test completed."}
+              {result.text || "Проверка выполнена."}
             </Text>
           </ScrollArea.Autosize>
         )
@@ -586,51 +599,74 @@ function CapabilityCard({ pack, rpc, workspacePath, pending, onSave, onSaveSecre
   onSaveSecret: (key: string, value: string | null) => Promise<void>;
 }) {
   const [error, setError] = useState("");
+  const [configOpen, setConfigOpen] = useState(false);
   const kind = PACK_KINDS.find(({ value }) => value === pack.kind)?.label;
+  const allKeysConfigured = pack.secretKeys.length === 0
+    || pack.secretKeys.every((key) => pack.configuredSecrets?.includes(key));
 
   async function toggle(enabled: boolean) {
     setError("");
     try {
       await onSave({ ...pack, enabled });
     } catch {
-      setError(`Could not ${enabled ? "enable" : "disable"} the capability.`);
+      setError(enabled ? "Не удалось включить инструмент." : "Не удалось выключить инструмент.");
     }
   }
 
   return (
-    <Paper withBorder bg="dark.8" radius="sm" p="sm">
+    <Paper withBorder bg="var(--uya-bg-sidebar)" radius="md" p="sm">
       <Stack gap="xs">
-        <Group justify="space-between" gap="xs">
-          <Group gap={6}>
-            <Text size="sm" fw={650} style={{ overflowWrap: "anywhere" }}>{pack.name}</Text>
-            <Badge size="xs" color="iris" variant="light">{DOMAIN_LABELS[pack.domain]}</Badge>
-            <Badge size="xs" color="gray" variant="outline">{pack.builtin || pack.scope === "builtin" ? "Built-in" : kind}</Badge>
+        <Group justify="space-between" gap="xs" wrap="nowrap">
+          <Group gap={8} style={{ minWidth: 0, flex: 1 }}>
+            <span className={`mini-dot ${pack.enabled && allKeysConfigured ? "online" : ""}`} />
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <Group gap={6} wrap="nowrap">
+                <Text size="sm" fw={550} truncate="end">{pack.name}</Text>
+                <Badge size="xs" color="gray" variant="default">{DOMAIN_LABELS[pack.domain]}</Badge>
+                {!(pack.builtin || pack.scope === "builtin") && kind && (
+                  <Badge size="xs" color="gray" variant="outline">{kind}</Badge>
+                )}
+              </Group>
+              {pack.description !== pack.name && (
+                <Text size="xs" c="dimmed" truncate="end">{pack.description}</Text>
+              )}
+            </div>
           </Group>
-          <Group gap={6}>
-            {pending === `pack:${pack.id}` && <Loader size={12} aria-label="Saving capability" />}
+          <Group gap={8} wrap="nowrap" style={{ flexShrink: 0 }}>
+            {pending === `pack:${pack.id}` && <Loader size={12} aria-label="Сохранение" />}
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              color="gray"
+              onClick={() => setConfigOpen((v) => !v)}
+            >
+              {configOpen ? "Скрыть" : (allKeysConfigured ? "Настроить" : "Подключить")}
+            </Button>
             <Switch
               size="xs"
-              color="iris"
-              label="Enabled"
-              aria-label={`Enable ${pack.name}`}
+              color="ink"
+              aria-label={`Включить ${pack.name}`}
               checked={pack.enabled}
               disabled={pending !== null}
               onChange={(event) => void toggle(event.currentTarget.checked)}
             />
           </Group>
         </Group>
-        {pack.description !== pack.name && <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>{pack.description}</Text>}
-        {error && <Text size="xs" c="red.4" role="alert">{error}</Text>}
-        {pack.secretKeys.map((key) => (
-          <SecretKeyInput
-            key={key}
-            name={key}
-            configured={pack.configuredSecrets?.includes(key) ?? false}
-            disabled={pending !== null}
-            onSave={onSaveSecret}
-          />
-        ))}
-        <CapabilityTester pack={pack} workspacePath={workspacePath} rpc={rpc} />
+        {error && <Text size="xs" c="var(--uya-danger)" role="alert">{error}</Text>}
+        <Collapse expanded={configOpen}>
+          <Stack gap="xs" pt="xs" style={{ borderTop: "1px solid var(--uya-border-subtle)" }}>
+            {pack.secretKeys.map((key) => (
+              <SecretKeyInput
+                key={key}
+                name={key}
+                configured={pack.configuredSecrets?.includes(key) ?? false}
+                disabled={pending !== null}
+                onSave={onSaveSecret}
+              />
+            ))}
+            <CapabilityTester pack={pack} workspacePath={workspacePath} rpc={rpc} />
+          </Stack>
+        </Collapse>
       </Stack>
     </Paper>
   );
@@ -762,38 +798,38 @@ function AddCapabilityForm({ disabled, onSave }: { disabled: boolean; onSave: (p
   }
 
   return (
-    <Paper withBorder bg="dark.8" radius="sm" p="sm">
-      <Disclosure label="Add Custom Capability">
-        <form key={added?.id ?? "new"} aria-label="Custom capability details" method="post" onSubmit={(event) => void submit(event)}>
+    <Paper withBorder bg="var(--uya-bg-sidebar)" radius="md" p="sm">
+      <Disclosure label="Добавить MCP-сервер или REST API">
+        <form key={added?.id ?? "new"} aria-label="Новый инструмент" method="post" onSubmit={(event) => void submit(event)}>
           <Stack gap="xs">
             <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
               <Select<CapabilityPack["kind"]>
                 name="kind"
                 size="xs"
-                label="Pack type"
+                label="Тип"
                 data={[...PACK_KINDS]}
                 value={kind}
                 onChange={(value) => { if (value) setKind(value); }}
                 allowDeselect={false}
                 disabled={disabled}
               />
-              <TextInput size="xs" name="name" label="Name" required maxLength={100} disabled={disabled} />
+              <TextInput size="xs" name="name" label="Название" required maxLength={100} disabled={disabled} />
               <Select
                 size="xs"
                 name="domain"
-                label="Domain"
+                label="Категория"
                 data={DOMAINS.map((value) => ({ value, label: DOMAIN_LABELS[value] }))}
                 defaultValue="text"
                 allowDeselect={false}
                 required
                 disabled={disabled}
               />
-              <TextInput size="xs" name="description" label="Description" maxLength={1024} disabled={disabled} />
+              <TextInput size="xs" name="description" label="Описание" maxLength={1024} disabled={disabled} />
             </SimpleGrid>
             {kind === "mcp-stdio" ? (
               <>
-                <TextInput size="xs" name="command" label="Command" required maxLength={4096} disabled={disabled} />
-                <Textarea size="xs" name="args" label="Arguments JSON" description="JSON array of strings" placeholder='["server.js", "--stdio"]' disabled={disabled} />
+                <TextInput size="xs" name="command" label="Команда запуска" required maxLength={4096} disabled={disabled} />
+                <Textarea size="xs" name="args" label="Аргументы (JSON)" description="JSON-массив строк" placeholder='["server.js", "--stdio"]' disabled={disabled} />
               </>
             ) : (
               <TextInput
@@ -801,7 +837,7 @@ function AddCapabilityForm({ disabled, onSave }: { disabled: boolean; onSave: (p
                 name="url"
                 label="URL"
                 inputMode="url"
-                description={kind === "rest" ? "HTTP(S) URL or {{VAULT_KEY}}/path" : undefined}
+                description={kind === "rest" ? "HTTP(S) URL или {{KEY_NAME}}/path" : undefined}
                 required
                 maxLength={2048}
                 disabled={disabled}
@@ -810,19 +846,19 @@ function AddCapabilityForm({ disabled, onSave }: { disabled: boolean; onSave: (p
             {kind === "rest" && (
               <>
                 <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
-                  <Select size="xs" name="method" label="Method" data={["GET", "POST"]} defaultValue="POST" allowDeselect={false} required disabled={disabled} />
-                  <Select size="xs" name="outputKind" label="Output kind" data={[...OUTPUT_KINDS]} defaultValue="text" allowDeselect={false} required disabled={disabled} />
+                  <Select size="xs" name="method" label="Метод" data={["GET", "POST"]} defaultValue="POST" allowDeselect={false} required disabled={disabled} />
+                  <Select size="xs" name="outputKind" label="Формат ответа" data={[...OUTPUT_KINDS]} defaultValue="text" allowDeselect={false} required disabled={disabled} />
                 </SimpleGrid>
-                <Textarea size="xs" name="headers" label="Headers JSON" placeholder='{"Content-Type": "application/json"}' disabled={disabled} />
-                <Textarea size="xs" name="bodyTemplate" label="Body template" maxLength={65_536} disabled={disabled} />
-                <TextInput size="xs" name="outputPathTemplate" label="Output path template" maxLength={4096} disabled={disabled} />
+                <Textarea size="xs" name="headers" label="Заголовки (JSON)" placeholder='{"Content-Type": "application/json"}' disabled={disabled} />
+                <Textarea size="xs" name="bodyTemplate" label="Шаблон тела запроса" maxLength={65_536} disabled={disabled} />
+                <TextInput size="xs" name="outputPathTemplate" label="Путь сохранения файла" maxLength={4096} disabled={disabled} />
               </>
             )}
-            <TextInput size="xs" name="secretKeys" label="Vault key names" description="Comma-separated UPPER_SNAKE_CASE names" disabled={disabled} />
+            <TextInput size="xs" name="secretKeys" label="Имена ключей (если нужны)" description="Через запятую, например MY_API_KEY" disabled={disabled} />
             {error && <Alert color="red" variant="light" role="alert">{error}</Alert>}
-            {added && !saving && !error && <Text size="xs" c="teal.4" role="status">Added {added.name}.</Text>}
-            <Button type="submit" size="compact-xs" variant="light" color="iris" loading={saving} disabled={disabled} style={{ alignSelf: "flex-start" }}>
-              Add capability
+            {added && !saving && !error && <Text size="xs" c="var(--uya-positive)" role="status">Добавлено: {added.name}.</Text>}
+            <Button type="submit" size="compact-xs" color="ink" variant="filled" loading={saving} disabled={disabled} style={{ alignSelf: "flex-start" }}>
+              Добавить
             </Button>
           </Stack>
         </form>
@@ -930,16 +966,17 @@ function MissionsTab({ rpc, workspacePath, providers }: TabProps & { providers: 
           <Button
             size="compact-xs"
             variant="subtle"
+            color="gray"
             leftSection={<ArrowClockwise size={12} aria-hidden="true" />}
             loading={loading}
             onClick={() => void refresh()}
           >
-            Refresh missions
+            Обновить
           </Button>
         </Group>
       )}
       <QueryFeedback loading={loading && !missions} error={error} refresh={refresh} />
-      {missions?.length === 0 && <Text size="sm" c="dimmed">No saved missions.</Text>}
+      {missions?.length === 0 && <Text size="sm" c="dimmed">Сохранённых миссий пока нет.</Text>}
       {missions?.map((mission) => (
         <MissionCard key={mission.id} mission={mission} providers={providers} onApprove={approve} onCancel={cancel} />
       ))}
@@ -949,7 +986,7 @@ function MissionsTab({ rpc, workspacePath, providers }: TabProps & { providers: 
 
 export function SynapseModal({ opened, initialTab = "matrix", onClose, workspacePath, providers, rpc }: Props) {
   useFocusReturn({ opened });
-  const unavailable = <Text size="sm" c="dimmed">Connect to the local runtime to use Synapse.</Text>;
+  const unavailable = <Text size="sm" c="dimmed">Подключитесь к локальному ядру для управления инструментами.</Text>;
 
   return (
     <Modal.Stack key={JSON.stringify([opened, workspacePath, initialTab, Boolean(rpc)])}>
@@ -957,28 +994,28 @@ export function SynapseModal({ opened, initialTab = "matrix", onClose, workspace
         stackId="synapse"
         opened={opened}
         onClose={onClose}
-        size={760}
+        size={720}
         returnFocus={false}
-        title="Uya Synapse — Intelligence & Capabilities"
-        closeButtonProps={{ "aria-label": "Close Uya Synapse" }}
+        title="Инструменты и интеграции"
+        closeButtonProps={{ "aria-label": "Закрыть" }}
       >
-        <Tabs defaultValue={initialTab} keepMounted={false}>
-          <Tabs.List aria-label="Synapse views">
-            <Tabs.Tab value="matrix" leftSection={<ChartBar size={14} weight="duotone" aria-hidden="true" />}>
-              Living Capability Matrix
+        <Tabs defaultValue={initialTab} keepMounted={false} color="ink">
+          <Tabs.List aria-label="Разделы инструментов">
+            <Tabs.Tab value="capabilities" leftSection={<PlugsConnected size={14} weight="regular" aria-hidden="true" />}>
+              Инструменты и MCP
             </Tabs.Tab>
-            <Tabs.Tab value="capabilities" leftSection={<PlugsConnected size={14} weight="duotone" aria-hidden="true" />}>
-              Capability Hub &amp; Vault
+            <Tabs.Tab value="matrix" leftSection={<ChartBar size={14} weight="regular" aria-hidden="true" />}>
+              Рейтинг моделей
             </Tabs.Tab>
-            <Tabs.Tab value="missions" leftSection={<ClipboardText size={14} weight="duotone" aria-hidden="true" />}>
-              Active &amp; Saved Missions
+            <Tabs.Tab value="missions" leftSection={<ClipboardText size={14} weight="regular" aria-hidden="true" />}>
+              Миссии
             </Tabs.Tab>
           </Tabs.List>
-          <Tabs.Panel value="matrix" pt="sm">
-            {rpc ? <MatrixTab rpc={rpc} workspacePath={workspacePath} providers={providers} /> : unavailable}
-          </Tabs.Panel>
           <Tabs.Panel value="capabilities" pt="sm">
             {rpc ? <CapabilitiesTab rpc={rpc} workspacePath={workspacePath} /> : unavailable}
+          </Tabs.Panel>
+          <Tabs.Panel value="matrix" pt="sm">
+            {rpc ? <MatrixTab rpc={rpc} workspacePath={workspacePath} providers={providers} /> : unavailable}
           </Tabs.Panel>
           <Tabs.Panel value="missions" pt="sm">
             {rpc ? <MissionsTab rpc={rpc} workspacePath={workspacePath} providers={providers} /> : unavailable}

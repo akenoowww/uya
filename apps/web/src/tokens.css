@@ -1,0 +1,480 @@
+@layer tokens, base, mantine, components, utilities;
+
+@layer tokens {
+  :root {
+    /* ========================================================================
+       Tier 1: Neutral Graphite & Light Paper Primitives (Codex + Antigravity DNA)
+       ======================================================================== */
+    --uya-gray-950: #121316;
+    --uya-gray-900: #17181b;
+    --uya-gray-850: #1b1c20;
+    --uya-gray-800: #232429;
+    --uya-gray-750: #2a2b31;
+    --uya-gray-700: #33353c;
+    --uya-gray-650: #3e4049;
+    --uya-gray-600: #50535e;
+    --uya-gray-500: #6f727d;
+    --uya-gray-400: #898c96;
+    --uya-gray-300: #a2a5af;
+    --uya-gray-200: #cacbd2;
+    --uya-gray-100: #ededf0;
+    --uya-gray-50: #f5f5f7;
+    --uya-ink: #141518;
+
+    /* Restrained cool blue (links, focus ring, checkboxes — never purple) */
+    --uya-blue-300: #93c5fd;
+    --uya-blue-400: #60a5fa;
+    --uya-blue-500: #4c8bf5;
+    --uya-blue-600: #2563eb;
+    --uya-blue-700: #1d4ed8;
+
+    /* Raw light & dark pairs for semantic tokens */
+    --uya-bg-canvas-light: #ffffff;
+    --uya-bg-canvas-dark: var(--uya-gray-900);
+    --uya-bg-sidebar-light: #f4f5f7;
+    --uya-bg-sidebar-dark: var(--uya-gray-850);
+    --uya-bg-shelf-light: #f3f4f6;
+    --uya-bg-shelf-dark: #1d1e23;
+    --uya-bg-elevated-light: #ffffff;
+    --uya-bg-elevated-dark: var(--uya-gray-800);
+    --uya-bg-control-light: #eef0f4;
+    --uya-bg-control-dark: var(--uya-gray-750);
+    --uya-bg-hover-light: #e5e8ef;
+    --uya-bg-hover-dark: var(--uya-gray-700);
+    --uya-bg-active-light: #dde1ea;
+    --uya-bg-active-dark: #2e3037;
+    --uya-bg-code-light: #f7f8fa;
+    --uya-bg-code-dark: #141518;
+    --uya-bg-code-header-light: #eef0f4;
+    --uya-bg-code-header-dark: #1c1d22;
+
+    --uya-border-subtle-light: #e4e7ee;
+    --uya-border-subtle-dark: #282a30;
+    --uya-border-default-light: #cfd4df;
+    --uya-border-default-dark: #353740;
+    --uya-border-strong-light: #a6adbd;
+    --uya-border-strong-dark: #4d505c;
+
+    --uya-text-primary-light: #14161b;
+    --uya-text-primary-dark: var(--uya-gray-100);
+    --uya-text-secondary-light: #2d313b;
+    --uya-text-secondary-dark: var(--uya-gray-200);
+    --uya-text-muted-light: #525866;
+    --uya-text-muted-dark: var(--uya-gray-300);
+    --uya-text-subtle-light: #636978;
+    --uya-text-subtle-dark: var(--uya-gray-400);
+
+    --uya-action-bg-light: #181a1f;
+    --uya-action-bg-dark: var(--uya-gray-50);
+    --uya-action-bg-hover-light: #2c2f38;
+    --uya-action-bg-hover-dark: #ffffff;
+    --uya-action-fg-light: #ffffff;
+    --uya-action-fg-dark: var(--uya-ink);
+
+    --uya-accent-light: var(--uya-blue-600);
+    --uya-accent-dark: var(--uya-blue-500);
+    --uya-accent-text-light: var(--uya-blue-700);
+    --uya-accent-text-dark: var(--uya-blue-400);
+    --uya-focus-ring-light: var(--uya-blue-600);
+    --uya-focus-ring-dark: var(--uya-blue-400);
+
+    --uya-positive-light: #15803d;
+    --uya-positive-dark: #52c987;
+    --uya-warning-light: #a16207;
+    --uya-warning-dark: #e0b566;
+    --uya-danger-light: #c81e32;
+    --uya-danger-dark: #e06c75;
+    --uya-info-light: #1d4ed8;
+    --uya-info-dark: #8fb4d8;
+
+    --uya-diff-add-fg-light: #14532d;
+    --uya-diff-add-fg-dark: #8be0b0;
+    --uya-diff-del-fg-light: #991b1b;
+    --uya-diff-del-fg-dark: #f2a2a7;
+
+    --uya-selection-bg-light: #cce0ff;
+    --uya-selection-bg-dark: #264066;
+    --uya-selection-fg-light: #10203a;
+    --uya-selection-fg-dark: #f1f5fb;
+    --uya-scrollbar-thumb-light: #9ba1b0;
+    --uya-scrollbar-thumb-dark: var(--uya-gray-500);
+
+    --uya-shadow-popover-light: 0 10px 28px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+    --uya-shadow-popover-dark: 0 12px 32px rgba(0, 0, 0, 0.46);
+    --uya-shadow-modal-light: 0 24px 64px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.08);
+    --uya-shadow-modal-dark: 0 24px 64px rgba(0, 0, 0, 0.66);
+    --uya-shadow-tooltip-light: 0 8px 20px rgba(15, 23, 42, 0.14);
+    --uya-shadow-tooltip-dark: 0 10px 24px rgba(0, 0, 0, 0.5);
+
+    /* ========================================================================
+       Tier 2: Semantic UI Tokens (Light defaults + prefers-color-scheme fallback + light-dark())
+       ======================================================================== */
+    --uya-bg-canvas: var(--uya-bg-canvas-light);
+    --uya-bg-sidebar: var(--uya-bg-sidebar-light);
+    --uya-bg-shelf: var(--uya-bg-shelf-light);
+    --uya-bg-elevated: var(--uya-bg-elevated-light);
+    --uya-bg-control: var(--uya-bg-control-light);
+    --uya-bg-hover: var(--uya-bg-hover-light);
+    --uya-bg-active: var(--uya-bg-active-light);
+    --uya-bg-code: var(--uya-bg-code-light);
+    --uya-bg-code-header: var(--uya-bg-code-header-light);
+
+    --uya-border-subtle: var(--uya-border-subtle-light);
+    --uya-border-default: var(--uya-border-default-light);
+    --uya-border-strong: var(--uya-border-strong-light);
+
+    --uya-text-primary: var(--uya-text-primary-light);
+    --uya-text-secondary: var(--uya-text-secondary-light);
+    --uya-text-muted: var(--uya-text-muted-light);
+    --uya-text-subtle: var(--uya-text-subtle-light);
+
+    --uya-action-bg: var(--uya-action-bg-light);
+    --uya-action-bg-hover: var(--uya-action-bg-hover-light);
+    --uya-action-fg: var(--uya-action-fg-light);
+
+    --uya-accent: var(--uya-accent-light);
+    --uya-accent-text: var(--uya-accent-text-light);
+    --uya-accent-soft: color-mix(in oklab, var(--uya-accent) 12%, transparent);
+    --uya-accent-border: color-mix(in oklab, var(--uya-accent) 36%, transparent);
+    --uya-focus-ring: var(--uya-focus-ring-light);
+
+    --uya-positive: var(--uya-positive-light);
+    --uya-warning: var(--uya-warning-light);
+    --uya-danger: var(--uya-danger-light);
+    --uya-info: var(--uya-info-light);
+    --uya-diff-add-fg: var(--uya-diff-add-fg-light);
+    --uya-diff-del-fg: var(--uya-diff-del-fg-light);
+
+    --uya-selection-bg: var(--uya-selection-bg-light);
+    --uya-selection-fg: var(--uya-selection-fg-light);
+    --uya-scrollbar-thumb: var(--uya-scrollbar-thumb-light);
+    --uya-scrollbar-track: transparent;
+
+    --uya-shadow-popover: var(--uya-shadow-popover-light);
+    --uya-shadow-modal: var(--uya-shadow-modal-light);
+    --uya-shadow-tooltip: var(--uya-shadow-tooltip-light);
+
+    /* Typography — strictly rem for font sizes, unitless line-heights, crisp weights */
+    --uya-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    --uya-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    --uya-text-2xs: 0.6875rem;
+    --uya-text-xs: 0.75rem;
+    --uya-text-sm: 0.8125rem;
+    --uya-text-md: 0.875rem;
+    --uya-text-lg: 1rem;
+    --uya-text-xl: 1.25rem;
+    --uya-lh-tight: 1.3;
+    --uya-lh-ui: 1.45;
+    --uya-lh-body: 1.6;
+    --uya-column-max: 52rem;
+    --uya-measure: 80ch;
+
+    /* Radii */
+    --uya-radius-xs: 0.25rem;
+    --uya-radius-sm: 0.375rem;
+    --uya-radius-md: 0.5rem;
+    --uya-radius-lg: 0.75rem;
+    --uya-radius-xl: 1rem;
+
+    /* ========================================================================
+       Tier 3: Legacy & Monaco/xterm Compatibility Aliases (valid hex values)
+       ======================================================================== */
+    --background: #ffffff;
+    --sidebar: #f4f5f7;
+    --panel: #ffffff;
+    --card: #ffffff;
+    --surface: #eef0f4;
+    --chrome: #ffffff;
+    --border: #cfd4df;
+    --line: #e4e7ee;
+    --text: #14161b;
+    --muted: #525866;
+    --quiet: #636978;
+    --accent: #2563eb;
+    --positive: #15803d;
+    --warning: #a16207;
+    --danger: #c81e32;
+    --font-label: var(--uya-text-sm);
+    --font-caption: var(--uya-text-xs);
+    --mono: var(--uya-font-mono);
+    --code-line-number: #8b92a1;
+    --code-selection: #cce0ff;
+    --code-selection-inactive: #e4ecf8;
+    --terminal-background: #f7f8fa;
+    --terminal-selection: #cce0ff;
+
+    /* Fallback for engines without light-dark() + dark Tier 3 hex aliases */
+    @media (prefers-color-scheme: dark) {
+      --uya-bg-canvas: var(--uya-bg-canvas-dark);
+      --uya-bg-sidebar: var(--uya-bg-sidebar-dark);
+      --uya-bg-shelf: var(--uya-bg-shelf-dark);
+      --uya-bg-elevated: var(--uya-bg-elevated-dark);
+      --uya-bg-control: var(--uya-bg-control-dark);
+      --uya-bg-hover: var(--uya-bg-hover-dark);
+      --uya-bg-active: var(--uya-bg-active-dark);
+      --uya-bg-code: var(--uya-bg-code-dark);
+      --uya-bg-code-header: var(--uya-bg-code-header-dark);
+      --uya-border-subtle: var(--uya-border-subtle-dark);
+      --uya-border-default: var(--uya-border-default-dark);
+      --uya-border-strong: var(--uya-border-strong-dark);
+      --uya-text-primary: var(--uya-text-primary-dark);
+      --uya-text-secondary: var(--uya-text-secondary-dark);
+      --uya-text-muted: var(--uya-text-muted-dark);
+      --uya-text-subtle: var(--uya-text-subtle-dark);
+      --uya-action-bg: var(--uya-action-bg-dark);
+      --uya-action-bg-hover: var(--uya-action-bg-hover-dark);
+      --uya-action-fg: var(--uya-action-fg-dark);
+      --uya-accent: var(--uya-accent-dark);
+      --uya-accent-text: var(--uya-accent-text-dark);
+      --uya-focus-ring: var(--uya-focus-ring-dark);
+      --uya-positive: var(--uya-positive-dark);
+      --uya-warning: var(--uya-warning-dark);
+      --uya-danger: var(--uya-danger-dark);
+      --uya-info: var(--uya-info-dark);
+      --uya-diff-add-fg: var(--uya-diff-add-fg-dark);
+      --uya-diff-del-fg: var(--uya-diff-del-fg-dark);
+      --uya-selection-bg: var(--uya-selection-bg-dark);
+      --uya-selection-fg: var(--uya-selection-fg-dark);
+      --uya-scrollbar-thumb: var(--uya-scrollbar-thumb-dark);
+      --uya-shadow-popover: var(--uya-shadow-popover-dark);
+      --uya-shadow-modal: var(--uya-shadow-modal-dark);
+      --uya-shadow-tooltip: var(--uya-shadow-tooltip-dark);
+
+      --background: #17181b;
+      --sidebar: #1b1c20;
+      --panel: #232429;
+      --card: #232429;
+      --surface: #2a2b31;
+      --chrome: #17181b;
+      --border: #353740;
+      --line: #282a30;
+      --text: #ececef;
+      --muted: #a0a2ab;
+      --quiet: #878992;
+      --accent: #4c8bf5;
+      --positive: #52c987;
+      --warning: #e0b566;
+      --danger: #e06c75;
+      --code-line-number: #6d7079;
+      --code-selection: #264066;
+      --code-selection-inactive: #202b3d;
+      --terminal-background: #131416;
+      --terminal-selection: #264066;
+    }
+
+    /* Native light-dark() follows computed color-scheme (including manual <meta> overrides) */
+    @supports (color: light-dark(white, black)) {
+      --uya-bg-canvas: light-dark(var(--uya-bg-canvas-light), var(--uya-bg-canvas-dark));
+      --uya-bg-sidebar: light-dark(var(--uya-bg-sidebar-light), var(--uya-bg-sidebar-dark));
+      --uya-bg-shelf: light-dark(var(--uya-bg-shelf-light), var(--uya-bg-shelf-dark));
+      --uya-bg-elevated: light-dark(var(--uya-bg-elevated-light), var(--uya-bg-elevated-dark));
+      --uya-bg-control: light-dark(var(--uya-bg-control-light), var(--uya-bg-control-dark));
+      --uya-bg-hover: light-dark(var(--uya-bg-hover-light), var(--uya-bg-hover-dark));
+      --uya-bg-active: light-dark(var(--uya-bg-active-light), var(--uya-bg-active-dark));
+      --uya-bg-code: light-dark(var(--uya-bg-code-light), var(--uya-bg-code-dark));
+      --uya-bg-code-header: light-dark(var(--uya-bg-code-header-light), var(--uya-bg-code-header-dark));
+      --uya-border-subtle: light-dark(var(--uya-border-subtle-light), var(--uya-border-subtle-dark));
+      --uya-border-default: light-dark(var(--uya-border-default-light), var(--uya-border-default-dark));
+      --uya-border-strong: light-dark(var(--uya-border-strong-light), var(--uya-border-strong-dark));
+      --uya-text-primary: light-dark(var(--uya-text-primary-light), var(--uya-text-primary-dark));
+      --uya-text-secondary: light-dark(var(--uya-text-secondary-light), var(--uya-text-secondary-dark));
+      --uya-text-muted: light-dark(var(--uya-text-muted-light), var(--uya-text-muted-dark));
+      --uya-text-subtle: light-dark(var(--uya-text-subtle-light), var(--uya-text-subtle-dark));
+      --uya-action-bg: light-dark(var(--uya-action-bg-light), var(--uya-action-bg-dark));
+      --uya-action-bg-hover: light-dark(var(--uya-action-bg-hover-light), var(--uya-action-bg-hover-dark));
+      --uya-action-fg: light-dark(var(--uya-action-fg-light), var(--uya-action-fg-dark));
+      --uya-accent: light-dark(var(--uya-accent-light), var(--uya-accent-dark));
+      --uya-accent-text: light-dark(var(--uya-accent-text-light), var(--uya-accent-text-dark));
+      --uya-focus-ring: light-dark(var(--uya-focus-ring-light), var(--uya-focus-ring-dark));
+      --uya-positive: light-dark(var(--uya-positive-light), var(--uya-positive-dark));
+      --uya-warning: light-dark(var(--uya-warning-light), var(--uya-warning-dark));
+      --uya-danger: light-dark(var(--uya-danger-light), var(--uya-danger-dark));
+      --uya-info: light-dark(var(--uya-info-light), var(--uya-info-dark));
+      --uya-diff-add-fg: light-dark(var(--uya-diff-add-fg-light), var(--uya-diff-add-fg-dark));
+      --uya-diff-del-fg: light-dark(var(--uya-diff-del-fg-light), var(--uya-diff-del-fg-dark));
+      --uya-selection-bg: light-dark(var(--uya-selection-bg-light), var(--uya-selection-bg-dark));
+      --uya-selection-fg: light-dark(var(--uya-selection-fg-light), var(--uya-selection-fg-dark));
+      --uya-scrollbar-thumb: light-dark(var(--uya-scrollbar-thumb-light), var(--uya-scrollbar-thumb-dark));
+    }
+  }
+
+  /* Explicit <meta name="color-scheme"> overrides for non-color tokens (shadows) & hex aliases */
+  :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+    --uya-shadow-popover: var(--uya-shadow-popover-dark);
+    --uya-shadow-modal: var(--uya-shadow-modal-dark);
+    --uya-shadow-tooltip: var(--uya-shadow-tooltip-dark);
+    --uya-accent-soft: color-mix(in oklab, var(--uya-accent) 15%, transparent);
+    --uya-accent-border: color-mix(in oklab, var(--uya-accent) 42%, transparent);
+
+    --background: #17181b;
+    --sidebar: #1b1c20;
+    --panel: #232429;
+    --card: #232429;
+    --surface: #2a2b31;
+    --chrome: #17181b;
+    --border: #353740;
+    --line: #282a30;
+    --text: #ececef;
+    --muted: #a0a2ab;
+    --quiet: #878992;
+    --accent: #4c8bf5;
+    --positive: #52c987;
+    --warning: #e0b566;
+    --danger: #e06c75;
+    --code-line-number: #6d7079;
+    --code-selection: #264066;
+    --code-selection-inactive: #202b3d;
+    --terminal-background: #131416;
+    --terminal-selection: #264066;
+  }
+
+  :root:has(> head > meta[name="color-scheme"][content="light"]) {
+    --uya-shadow-popover: var(--uya-shadow-popover-light);
+    --uya-shadow-modal: var(--uya-shadow-modal-light);
+    --uya-shadow-tooltip: var(--uya-shadow-tooltip-light);
+    --uya-accent-soft: color-mix(in oklab, var(--uya-accent) 10%, transparent);
+    --uya-accent-border: color-mix(in oklab, var(--uya-accent) 32%, transparent);
+
+    --background: #ffffff;
+    --sidebar: #f4f5f7;
+    --panel: #ffffff;
+    --card: #ffffff;
+    --surface: #eef0f4;
+    --chrome: #ffffff;
+    --border: #cfd4df;
+    --line: #e4e7ee;
+    --text: #14161b;
+    --muted: #525866;
+    --quiet: #636978;
+    --accent: #2563eb;
+    --positive: #15803d;
+    --warning: #a16207;
+    --danger: #c81e32;
+    --code-line-number: #8b92a1;
+    --code-selection: #cce0ff;
+    --code-selection-inactive: #e4ecf8;
+    --terminal-background: #f7f8fa;
+    --terminal-selection: #cce0ff;
+  }
+
+  /* High Contrast / Forced Colors Mode support (WCAG) */
+  @media (forced-colors: active) {
+    :root {
+      --uya-bg-canvas: Canvas;
+      --uya-bg-sidebar: Canvas;
+      --uya-bg-shelf: Canvas;
+      --uya-bg-elevated: Canvas;
+      --uya-bg-control: ButtonFace;
+      --uya-bg-hover: Highlight;
+      --uya-border-subtle: ButtonBorder;
+      --uya-border-default: ButtonBorder;
+      --uya-border-strong: CanvasText;
+      --uya-text-primary: CanvasText;
+      --uya-text-secondary: CanvasText;
+      --uya-text-muted: GrayText;
+      --uya-text-subtle: GrayText;
+      --uya-action-bg: ButtonFace;
+      --uya-action-fg: ButtonText;
+      --uya-accent: Highlight;
+      --uya-accent-text: LinkText;
+      --uya-focus-ring: Highlight;
+    }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+    background-color: var(--uya-bg-canvas);
+    color: var(--uya-text-primary);
+    accent-color: var(--uya-accent);
+    scrollbar-color: var(--uya-scrollbar-thumb) var(--uya-scrollbar-track);
+    font-synthesis: none;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+
+    &:has(> head > meta[name="color-scheme"][content="dark"]) {
+      color-scheme: dark;
+    }
+
+    &:has(> head > meta[name="color-scheme"][content="light"]) {
+      color-scheme: light;
+    }
+  }
+
+  @supports not (scrollbar-color: auto) {
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--uya-scrollbar-thumb);
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+    ::-webkit-scrollbar-track {
+      background: var(--uya-scrollbar-track);
+    }
+  }
+
+  html,
+  body,
+  #root {
+    inline-size: 100%;
+    block-size: 100%;
+    margin: 0;
+    background-color: var(--uya-bg-canvas);
+  }
+
+  body {
+    overscroll-behavior: none;
+    font-family: var(--uya-font-sans);
+    font-size: var(--uya-text-md);
+    line-height: var(--uya-lh-body);
+    color: var(--uya-text-primary);
+    text-align: start;
+  }
+
+  ::selection {
+    background-color: var(--uya-selection-bg);
+    color: var(--uya-selection-fg);
+  }
+
+  svg {
+    flex-shrink: 0;
+  }
+
+  :where(h1, h2, h3, h4) {
+    text-wrap: balance;
+  }
+
+  :where(button, [role="button"], a:any-link, input, textarea, select):focus-visible {
+    outline: 2px solid var(--uya-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  .visually-hidden:where(:not(:focus-within, :active)) {
+    position: absolute !important;
+    clip-path: inset(50%) !important;
+    overflow: hidden !important;
+    width: 1px !important;
+    height: 1px !important;
+    margin: -1px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    white-space: nowrap !important;
+  }
+
+  .toolbar-spacer {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .tooltip-trigger-wrap {
+    display: inline-flex;
+    align-items: center;
+  }
+}

@@ -77,7 +77,7 @@ export function AccessModePicker({
           className="mantine-effort-trigger"
           data-mode-trigger={paneId}
           aria-label={`Workspace access mode: ${meta.label}`}
-          title={hasWorkspace ? `${meta.label}: ${meta.hint}` : "Open a project folder to unlock Explore and Agent modes"}
+          title={`${meta.label}: ${meta.hint}`}
           leftSection={<ModeIcon mode={effective} size={12} />}
           leftSectionWidth={22}
           rightSection={<CaretDown size={10} weight="bold" aria-hidden="true" />}
@@ -91,14 +91,14 @@ export function AccessModePicker({
       <Combobox.Dropdown className="mantine-dropdown">
         <Combobox.Header>
           <Text size="10px" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.05em" }}>
-            Workspace access mode
+            Execution mode
           </Text>
         </Combobox.Header>
         <Combobox.Options>
           {ALL_MODES.map((mode) => {
             const info = ACCESS_MODE_META[mode];
             const modeSupported = supported.includes(mode);
-            const disabled = mode !== "isolated" && (!hasWorkspace || !modeSupported);
+            const disabled = mode !== "isolated" && !modeSupported;
             const selected = effective === mode;
             return (
               <Combobox.Option key={mode} value={mode} disabled={disabled} className="mantine-option">
@@ -109,9 +109,6 @@ export function AccessModePicker({
                       <Text size="xs" fw={selected ? 650 : 500}>{info.label}</Text>
                       {!modeSupported && mode !== "isolated" && (
                         <Text size="10px" c="dimmed">(uses Workspace Map)</Text>
-                      )}
-                      {modeSupported && !hasWorkspace && mode !== "isolated" && (
-                        <Text size="10px" c="dimmed">(open folder)</Text>
                       )}
                     </Group>
                     <Text size="10px" c="dimmed" lh={1.35}>{info.hint}</Text>

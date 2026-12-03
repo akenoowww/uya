@@ -16,7 +16,7 @@ interface Props {
 }
 
 const MISSION_COLORS: Record<MissionPlan["status"], string> = {
-  proposed: "iris",
+  proposed: "brand",
   running: "blue",
   completed: "teal",
   failed: "red",
@@ -154,23 +154,23 @@ function MissionCardContent({ mission, providers, onApprove, onCancel }: Props) 
   }
 
   return (
-    <Paper component="article" withBorder bg="dark.8" p="sm" radius="sm" my={6} aria-label={`Mission ${mission.title}`}>
+    <Paper component="article" withBorder bg="var(--uya-bg-sidebar)" p="sm" radius="sm" my={6} aria-label={`Mission ${mission.title}`}>
       <Stack gap="xs">
         <Group gap={7}>
-          <ClipboardText size={17} weight="duotone" color="var(--mantine-color-iris-4)" aria-hidden="true" />
-          <Text size="sm" fw={650} style={{ overflowWrap: "anywhere" }}>{mission.title}</Text>
+          <ClipboardText size={17} weight="duotone" color="var(--uya-accent-text)" aria-hidden="true" />
+          <Text size="sm" fw={600} style={{ overflowWrap: "anywhere" }}>{mission.title}</Text>
           <Badge size="xs" variant="light" color={MISSION_COLORS[mission.status]}>{mission.status}</Badge>
           <Text size="xs" c="dimmed">{finishedSteps}/{mission.steps.length} steps</Text>
-          {proposed && mission.autonomous && <Badge size="xs" variant="outline" color="iris">Autonomous</Badge>}
+          {proposed && mission.autonomous && <Badge size="xs" variant="outline" color="brand">Autonomous</Badge>}
         </Group>
         <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{mission.objective}</Text>
 
         <Box component="ol" m={0} pl={22} style={{ display: "grid", gap: 6 }}>
           {mission.steps.map((step) => (
-            <Box component="li" key={step.id} bg="dark.9" p="xs" style={{ borderRadius: "var(--mantine-radius-sm)" }}>
+            <Box component="li" key={step.id} bg="var(--uya-bg-code)" p="xs" style={{ borderRadius: "var(--mantine-radius-sm)" }}>
               <Stack gap={5}>
                 <Group gap={6}>
-                  <Badge size="xs" variant="light" color="iris">{step.domain}</Badge>
+                  <Badge size="xs" variant="light" color="brand">{step.domain}</Badge>
                   <Text size="xs" fw={600} style={{ overflowWrap: "anywhere" }}>{step.title}</Text>
                   <Badge
                     size="xs"
@@ -185,7 +185,7 @@ function MissionCardContent({ mission, providers, onApprove, onCancel }: Props) 
                 {step.summary && (
                   <Text
                     size="xs"
-                    c={step.status === "failed" ? "red.3" : "teal.3"}
+                    c={step.status === "failed" ? "var(--uya-danger)" : "var(--uya-positive)"}
                     style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
                   >
                     {step.summary}

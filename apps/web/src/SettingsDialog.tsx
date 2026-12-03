@@ -5,14 +5,16 @@ import {
   Modal, NumberInput, Paper, Progress, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack, Tabs, Text, Textarea, TextInput,
 } from "@mantine/core";
 import {
-  ArrowClockwise, CaretRight, ChartBar, Keyboard, PencilSimple, PlugsConnected,
-  Plus, SlidersHorizontal, Trash,
+  ArrowClockwise, CaretRight, ChartBar, Desktop, Keyboard, Moon, PencilSimple, PlugsConnected,
+  Plus, SlidersHorizontal, Sun, Trash,
 } from "@phosphor-icons/react";
 import type { CustomProviderInput, Provider, RoutingRule, RpcCall, UsageStats } from "@ide/protocol";
 import { errorMessage } from "./bridge";
 import { ProviderIcon } from "./components/ProviderIcon";
 import { isMac, SHORTCUTS } from "./shortcuts";
 import { SLASH_COMMANDS } from "./slashCommands";
+import { useColorScheme } from "./theme";
+import type { ColorSchemePreference } from "./theme";
 
 interface Props {
   providers: Provider[];
@@ -65,27 +67,27 @@ function CustomProviderForm({ provider, busy, onSave, onCancel }: {
       <Divider my="sm" />
       <Stack gap="xs">
         <TextInput
-          label="Display name"
+          label="Название"
           required
           maxLength={100}
           value={name}
           onChange={(event) => setName(event.currentTarget.value)}
-          placeholder="My CLI"
+          placeholder="Мой CLI"
           size="xs"
           autoFocus
         />
         <TextInput
-          label="Executable"
+          label="Исполняемый файл"
           required
           value={command}
           onChange={(event) => setCommand(event.currentTarget.value)}
-          placeholder="command or absolute path"
+          placeholder="команда или абсолютный путь"
           spellCheck={false}
           size="xs"
         />
         <Textarea
-          label="Terminal arguments, one per line"
-          description="Use the CLI’s own sign-in. Keep credentials out of arguments."
+          label="Аргументы терминала (по одному на строку)"
+          description="Используйте авторизацию самого CLI. Не передавайте секреты в аргументах."
           rows={2}
           spellCheck={false}
           value={argsText}
@@ -94,14 +96,14 @@ function CustomProviderForm({ provider, busy, onSave, onCancel }: {
         />
         <Checkbox
           size="xs"
-          label="Enable Structured"
-          description="Trust this executable to read the prompt from stdin and write its reply to stdout inside a local macOS sandbox."
+          label="Включить структурированный режим"
+          description="Команда читает запрос из stdin и возвращает ответ в stdout в локальной песочнице."
           checked={structured}
           onChange={(event) => setStructured(event.currentTarget.checked)}
         />
         {structured && (
           <Textarea
-            label="Structured arguments, one per line"
+            label="Аргументы структурированного режима (по одному на строку)"
             rows={2}
             spellCheck={false}
             value={structuredText}
@@ -110,9 +112,9 @@ function CustomProviderForm({ provider, busy, onSave, onCancel }: {
           />
         )}
         <Group justify="flex-end" gap="xs" pt="xs">
-          <Button variant="default" onClick={onCancel} disabled={busy}>Cancel</Button>
-          <Button type="submit" color="iris" loading={busy}>
-            {provider ? "Save provider" : "Add provider"}
+          <Button variant="default" onClick={onCancel} disabled={busy}>Отмена</Button>
+          <Button type="submit" color="brand" loading={busy}>
+            {provider ? "Сохранить" : "Добавить"}
           </Button>
         </Group>
       </Stack>
@@ -159,49 +161,49 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
     <Stack gap="sm">
       <Group justify="space-between" align="center">
         <Text size="xs" c="dimmed">
-          Local speed, token throughput, and effort usage from your SQLite history.
+          Локальная статистика скорости, токенов и уровней рассуждения из истории SQLite.
         </Text>
         <SegmentedControl
           size="xs"
           value={days}
           onChange={setDays}
           data={[
-            { value: "7", label: "7d" },
-            { value: "30", label: "30d" },
-            { value: "90", label: "90d" },
+            { value: "7", label: "7 дн." },
+            { value: "30", label: "30 дн." },
+            { value: "90", label: "90 дн." },
           ]}
         />
       </Group>
 
       {error && <Alert color="red" variant="light">{error}</Alert>}
-      {!rpc && !error && <Text size="xs" c="dimmed">Connect to the desktop runtime to view local usage metrics.</Text>}
-      {rpc && !stats && !error && <Text size="xs" c="dimmed">Loading metrics…</Text>}
+      {!rpc && !error && <Text size="xs" c="dimmed">Подключитесь к локальному ядру, чтобы увидеть метрики.</Text>}
+      {rpc && !stats && !error && <Text size="xs" c="dimmed">Загрузка метрик…</Text>}
       {stats && (
         <ScrollArea.Autosize mah="46vh" type="auto">
           {!stats.byProvider.length ? (
-            <Text size="xs" c="dimmed" py="md">No runs recorded in the last {stats.days} days.</Text>
+            <Text size="xs" c="dimmed" py="md">За последние {stats.days} дн. запусков не было.</Text>
           ) : (
             <Stack gap="xs">
               <SimpleGrid cols={4} spacing="xs">
-                <Paper p="xs" withBorder bg="dark.8">
-                  <Text size="10px" c="dimmed" tt="uppercase">Runs</Text>
+                <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
+                  <Text size="10px" c="dimmed" tt="uppercase">Запуски</Text>
                   <Text size="md" fw={650} ff="monospace">{stats.totalRuns}</Text>
                 </Paper>
-                <Paper p="xs" withBorder bg="dark.8">
-                  <Text size="10px" c="dimmed" tt="uppercase">Success</Text>
+                <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
+                  <Text size="10px" c="dimmed" tt="uppercase">Успешно</Text>
                   <Text size="md" fw={650} ff="monospace" c={overallSuccess >= 90 ? "teal" : "yellow"}>{overallSuccess}%</Text>
                 </Paper>
-                <Paper p="xs" withBorder bg="dark.8">
-                  <Text size="10px" c="dimmed" tt="uppercase">Avg TTFT</Text>
+                <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
+                  <Text size="10px" c="dimmed" tt="uppercase">Сред. TTFT</Text>
                   <Text size="md" fw={650} ff="monospace">
                     {overallTtft !== undefined
-                      ? overallTtft < 1000 ? `${overallTtft} ms` : `${(overallTtft / 1000).toFixed(1)} s`
+                      ? overallTtft < 1000 ? `${overallTtft} мс` : `${(overallTtft / 1000).toFixed(1)} с`
                       : "—"}
                   </Text>
                 </Paper>
-                <Paper p="xs" withBorder bg="dark.8">
+                <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
                   <Text size="10px" c="dimmed" tt="uppercase">
-                    {totals && totals.costUsd > 0 ? "Est. Cost" : "Tokens"}
+                    {totals && totals.costUsd > 0 ? "Оценка" : "Токены"}
                   </Text>
                   <Text size="md" fw={650} ff="monospace">
                     {totals && totals.costUsd > 0
@@ -209,7 +211,7 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
                       : totals ? totals.tokens.toLocaleString() : 0}
                   </Text>
                   {overallCachePct > 0 && (
-                    <Text size="10px" c="teal.3" ff="monospace">{overallCachePct}% cache hit</Text>
+                    <Text size="10px" c="var(--uya-positive)" ff="monospace">{overallCachePct}% из кэша</Text>
                   )}
                 </Paper>
               </SimpleGrid>
@@ -222,7 +224,7 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
                   : 0;
                 const effortEntries = Object.entries(row.efforts);
                 return (
-                  <Paper key={row.providerId} p="xs" withBorder radius="sm" bg="dark.8">
+                  <Paper key={row.providerId} p="xs" withBorder radius="sm" bg="var(--uya-bg-sidebar)">
                     <Group justify="space-between" wrap="nowrap" mb={4}>
                       <Group gap={8} wrap="nowrap">
                         <ProviderIcon providerId={row.providerId} size={14} framed={false} />
@@ -234,24 +236,24 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
                             ~${row.estimatedCostUsd < 0.01 ? row.estimatedCostUsd.toFixed(4) : row.estimatedCostUsd.toFixed(2)}
                           </Badge>
                         )}
-                        <Badge size="xs" variant="light" color="iris">{row.runs} runs</Badge>
+                        <Badge size="xs" variant="light" color="brand">{row.runs} зап.</Badge>
                         <Badge size="xs" variant="light" color={rate >= 90 ? "teal" : rate >= 70 ? "yellow" : "red"}>
                           {rate}% ok
                         </Badge>
                       </Group>
                     </Group>
-                    <Progress value={share} size={4} color="iris" mb={6} radius="xl" />
+                    <Progress value={share} size={4} color="brand" mb={6} radius="xl" />
                     <Group gap="md" wrap="wrap">
                       <Text size="11px" c="dimmed" ff="monospace">
-                        Avg TTFT: {row.avgTtftMs !== undefined
-                          ? row.avgTtftMs < 1000 ? `${row.avgTtftMs} ms` : `${(row.avgTtftMs / 1000).toFixed(1)} s`
+                        TTFT: {row.avgTtftMs !== undefined
+                          ? row.avgTtftMs < 1000 ? `${row.avgTtftMs} мс` : `${(row.avgTtftMs / 1000).toFixed(1)} с`
                           : "—"}
                       </Text>
                       <Text size="11px" c="dimmed" ff="monospace">
-                        In: {row.inputTokens.toLocaleString()}{rowCachePct > 0 ? ` (${rowCachePct}% cached)` : ""}
+                        Вход: {row.inputTokens.toLocaleString()}{rowCachePct > 0 ? ` (${rowCachePct}% кэш)` : ""}
                       </Text>
                       <Text size="11px" c="dimmed" ff="monospace">
-                        Out: {row.outputTokens.toLocaleString()} tok
+                        Выход: {row.outputTokens.toLocaleString()} tok
                       </Text>
                     </Group>
                     {effortEntries.length > 0 && (
@@ -279,6 +281,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
 }) {
   const [opened, setOpened] = useState(false);
   const [tab, setTab] = useState<SettingsTab>("providers");
+  const { preference: themePreference, system: systemTheme, setPreference: setThemePreference } = useColorScheme();
   const [action, setAction] = useState<ProviderAction | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -335,53 +338,121 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
     setDraft((current) => current.map((rule, i) => i === index ? { ...rule, ...patch } : rule));
   }
 
-  const shortcutCategories = ["Navigation", "Splits & Chat", "Workspace"] as const;
+  const shortcutCategories = ["Навигация", "Чат и агенты", "Рабочая область"] as const;
   const title = action?.kind === "remove"
-    ? `Remove ${action.provider.name}?`
+    ? `Удалить ${action.provider.name}?`
     : tab === "providers"
-      ? "Providers"
+      ? "Настройки и провайдеры"
       : tab === "rules"
-        ? "Routing rules"
+        ? "Правила маршрутизации"
         : tab === "usage"
-          ? "Usage & Speed Insights"
-          : "Keyboard shortcuts";
+          ? "Статистика и скорость"
+          : "Горячие клавиши";
 
   return (
-    <Modal opened={opened} onClose={() => setOpened(false)} title={title} size={660}>
+    <Modal
+      opened={opened}
+      onClose={() => setOpened(false)}
+      title={title}
+      closeButtonProps={{ "aria-label": "Закрыть настройки" }}
+      size={660}
+    >
       {action?.kind === "remove" ? (
         <Stack gap="md" pt="sm">
           <Text size="xs" c="dimmed">
-            This removes the provider registration and any routing rules that select it.
+            Провайдер и связанные с ним правила маршрутизации будут удалены.
           </Text>
           {error && <Alert color="red" variant="light">{error}</Alert>}
           <Group justify="flex-end" gap="xs">
-            <Button variant="default" disabled={busy} onClick={() => setAction(null)}>Keep provider</Button>
+            <Button variant="default" disabled={busy} onClick={() => setAction(null)}>Отмена</Button>
             <Button color="red" variant="light" loading={busy} onClick={() => removeProvider(action.provider)}>
-              Remove provider
+              Удалить провайдер
             </Button>
           </Group>
         </Stack>
       ) : (
-        <Tabs
-          value={tab}
-          onChange={(value) => {
-            if (value) setTab(value as SettingsTab);
-            setAction(null);
-            setError("");
-          }}
-        >
+        <Stack gap="sm">
+          <Group
+            justify="space-between"
+            align="center"
+            gap="sm"
+            wrap="wrap"
+            px="xs"
+            py={8}
+            style={{
+              borderRadius: "var(--uya-radius-md)",
+              border: "1px solid var(--uya-border-subtle)",
+              background: "var(--uya-bg-sidebar)",
+            }}
+          >
+            <div>
+              <Text size="xs" fw={600}>Тема интерфейса</Text>
+              <Text size="xs" c="dimmed">
+                {themePreference === "auto"
+                  ? `Как в системе (сейчас ${systemTheme === "dark" ? "тёмная" : "светлая"})`
+                  : themePreference === "light"
+                    ? "Закреплена светлая тема"
+                    : "Закреплена тёмная тема"}
+              </Text>
+            </div>
+            <SegmentedControl
+              size="xs"
+              value={themePreference}
+              onChange={(value) => setThemePreference(value as ColorSchemePreference)}
+              aria-label="Тема интерфейса"
+              data={[
+                {
+                  value: "auto",
+                  label: (
+                    <Group gap={5} wrap="nowrap">
+                      <Desktop size={12} aria-hidden="true" />
+                      <span>Система</span>
+                    </Group>
+                  ),
+                },
+                {
+                  value: "light",
+                  label: (
+                    <Group gap={5} wrap="nowrap">
+                      <Sun size={12} aria-hidden="true" />
+                      <span>Светлая</span>
+                    </Group>
+                  ),
+                },
+                {
+                  value: "dark",
+                  label: (
+                    <Group gap={5} wrap="nowrap">
+                      <Moon size={12} aria-hidden="true" />
+                      <span>Тёмная</span>
+                    </Group>
+                  ),
+                },
+              ]}
+            />
+          </Group>
+
+          <Tabs
+            color="ink"
+            value={tab}
+            onChange={(value) => {
+              if (value) setTab(value as SettingsTab);
+              setAction(null);
+              setError("");
+            }}
+          >
           <Tabs.List mb="sm">
             <Tabs.Tab value="providers" leftSection={<PlugsConnected size={14} weight="duotone" />}>
-              Providers
+              Провайдеры
             </Tabs.Tab>
             <Tabs.Tab value="rules" leftSection={<SlidersHorizontal size={14} weight="duotone" />}>
-              Routing rules
+              Правила
             </Tabs.Tab>
             <Tabs.Tab value="usage" leftSection={<ChartBar size={14} weight="duotone" />}>
-              Usage
+              Статистика
             </Tabs.Tab>
             <Tabs.Tab value="shortcuts" leftSection={<Keyboard size={14} weight="duotone" />}>
-              Shortcuts
+              Клавиши
             </Tabs.Tab>
           </Tabs.List>
 
@@ -389,7 +460,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
 
           <Tabs.Panel value="providers">
             <Text size="xs" c="dimmed" mb="xs">
-              Manage local runtimes, installed CLI agents, and discovered model versions.
+              Установленные CLI-агенты, локальные серверы (Ollama / LM Studio / llama.cpp) и доступные модели.
             </Text>
             <ScrollArea.Autosize mah="46vh" type="auto" offsetScrollbars>
               <Stack gap={0}>
@@ -403,32 +474,34 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                         {provider.detail
                           ? provider.detail
                           : provider.models?.length
-                            ? `${provider.models.length} ${provider.models.length === 1 ? "model" : "models"}${provider.defaultModel ? ` · default ${provider.defaultModel}` : ""}`
+                            ? `${provider.models.length} мод.${provider.defaultModel ? ` · по умолч. ${provider.defaultModel}` : ""}`
                             : provider.command}
                         {provider.available && provider.supportedModes && provider.supportedModes.length > 1
-                          ? ` · ${provider.supportedModes.includes("agent") ? "Explore & Agent" : "Explore"}`
+                          ? ` · ${provider.supportedModes.includes("agent") ? "Чтение и Агент" : "Чтение"}`
                           : ""}
-                        {provider.available && provider.supportsPersistentSession ? " · Live session" : ""}
+                        {provider.available && provider.supportsImageInput ? " · Фото" : ""}
+                        {provider.available && provider.supportsDocumentInput ? " · PDF" : ""}
+                        {provider.available && provider.supportsPersistentSession ? " · Сессия" : ""}
                       </small>
                     </div>
                     <Badge
                       size="xs"
                       variant="light"
-                      color={provider.available ? (provider.structured ? "iris" : "gray") : "red"}
+                      color={provider.available ? (provider.structured ? "brand" : "gray") : "red"}
                     >
                       {provider.structured && provider.terminal
-                        ? "Structured · TUI"
+                        ? "Чат · TUI"
                         : provider.structured
-                          ? "Structured"
+                          ? "Чат"
                           : provider.terminal
-                            ? "Terminal"
-                            : "Unavailable"}
+                            ? "Терминал"
+                            : "Недоступен"}
                     </Badge>
                     <Group gap={2} justify="flex-end" wrap="nowrap">
                       {provider.id.startsWith("custom-") && (
                         <>
                           <ActionIcon
-                            aria-label={`Edit ${provider.name}`}
+                            aria-label={`Изменить ${provider.name}`}
                             disabled={busy || !rpc}
                             onClick={() => setAction({ kind: "edit", provider })}
                           >
@@ -436,7 +509,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                           </ActionIcon>
                           <ActionIcon
                             color="red"
-                            aria-label={`Remove ${provider.name}`}
+                            aria-label={`Удалить ${provider.name}`}
                             disabled={busy || !rpc}
                             onClick={() => setAction({ kind: "remove", provider })}
                           >
@@ -447,7 +520,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                     </Group>
                   </div>
                 ))}
-                {!providers.length && <Text size="xs" c="dimmed" py="md">No providers discovered.</Text>}
+                {!providers.length && <Text size="xs" c="dimmed" py="md">Провайдеры не найдены.</Text>}
               </Stack>
             </ScrollArea.Autosize>
 
@@ -462,22 +535,22 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
             )}
 
             {!action && (
-              <Group justify="flex-end" gap="xs" pt="md" mt="xs" style={{ borderTop: "1px solid var(--line)" }}>
+              <Group justify="flex-end" gap="xs" pt="md" mt="xs" style={{ borderTop: "1px solid var(--uya-border-subtle)" }}>
                 <Button
                   variant="default"
                   leftSection={<ArrowClockwise size={14} />}
                   disabled={busy || !rpc}
                   onClick={() => void perform(onRefresh)}
                 >
-                  Refresh
+                  Обновить
                 </Button>
                 <Button
-                  color="iris"
+                  color="brand"
                   leftSection={<Plus size={14} weight="bold" />}
                   disabled={busy || !rpc}
                   onClick={() => setAction({ kind: "create" })}
                 >
-                  Custom CLI
+                  Свой CLI
                 </Button>
               </Group>
             )}
@@ -485,7 +558,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
 
           <Tabs.Panel value="rules">
             <Text size="xs" c="dimmed" mb="xs">
-              The first matching rule picks the provider for a routed run.
+              Первое подходящее правило выбирает провайдер при маршрутизации по правилам.
             </Text>
             <form
               onSubmit={(event) => {
@@ -500,7 +573,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
               <ScrollArea.Autosize mah="46vh" type="auto">
                 <Stack gap="xs">
                   {!draft.length && (
-                    <Text size="xs" c="dimmed" py="sm">No rules. The selected provider handles unmatched prompts.</Text>
+                    <Text size="xs" c="dimmed" py="sm">Правил пока нет — используется выбранный провайдер.</Text>
                   )}
                   {draft.map((rule, index) => {
                     const providerOptions = [
@@ -510,23 +583,23 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                       ...candidates.map((provider) => ({ value: provider.id, label: provider.name })),
                     ];
                     return (
-                      <Paper key={index} p="xs" withBorder radius="sm" bg="dark.8">
+                      <Paper key={index} p="xs" withBorder radius="sm" bg="var(--uya-bg-sidebar)">
                         <div className="rule-row-mantine">
                           <TextInput
-                            label="Tag"
+                            label="Тег"
                             size="xs"
                             value={rule.tag ?? ""}
                             onChange={(event) => updateRule(index, { tag: event.currentTarget.value || undefined })}
                           />
                           <TextInput
-                            label="Extension"
+                            label="Расширение"
                             size="xs"
                             placeholder=".ts"
                             value={rule.extension ?? ""}
                             onChange={(event) => updateRule(index, { extension: event.currentTarget.value || undefined })}
                           />
                           <NumberInput
-                            label="Min chars"
+                            label="Мин. символов"
                             size="xs"
                             min={0}
                             hideControls
@@ -535,9 +608,9 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                               minContextChars: value === "" ? undefined : Number(value),
                             })}
                           />
-                          <CaretRight size={14} weight="bold" style={{ marginBottom: 8, color: "var(--muted)" }} />
+                          <CaretRight size={14} weight="bold" style={{ marginBottom: 8, color: "var(--uya-text-muted)" }} />
                           <Select
-                            label="Provider"
+                            label="Провайдер"
                             size="xs"
                             value={rule.providerId}
                             data={providerOptions}
@@ -545,7 +618,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                           />
                           <ActionIcon
                             color="red"
-                            aria-label={`Remove rule ${index + 1}`}
+                            aria-label={`Удалить правило ${index + 1}`}
                             onClick={() => setDraft((current) => current.filter((_, i) => i !== index))}
                             style={{ marginBottom: 2 }}
                           >
@@ -557,17 +630,17 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                   })}
                 </Stack>
               </ScrollArea.Autosize>
-              <Group justify="flex-end" gap="xs" pt="md" mt="xs" style={{ borderTop: "1px solid var(--line)" }}>
+              <Group justify="flex-end" gap="xs" pt="md" mt="xs" style={{ borderTop: "1px solid var(--uya-border-subtle)" }}>
                 <Button
                   variant="default"
                   leftSection={<Plus size={14} weight="bold" />}
                   disabled={!candidates.length}
                   onClick={() => setDraft((current) => [...current, { providerId: candidates[0].id }])}
                 >
-                  Add rule
+                  Добавить правило
                 </Button>
-                <Button type="submit" color="iris" loading={busy} disabled={!rpc}>
-                  Save rules
+                <Button type="submit" color="brand" loading={busy} disabled={!rpc}>
+                  Сохранить
                 </Button>
               </Group>
             </form>
@@ -596,11 +669,11 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                   </section>
                 ))}
                 <section className="shortcut-section">
-                  <h3>Inline Slash Commands</h3>
+                  <h3>Команды в поле ввода (/)</h3>
                   {SLASH_COMMANDS.map((cmd) => (
                     <div className="shortcut-row" key={cmd.name}>
                       <span>{cmd.description}</span>
-                      <Code bg="dark.8" c="iris.2">{cmd.usage}</Code>
+                      <Code>{cmd.usage}</Code>
                     </div>
                   ))}
                 </section>
@@ -608,6 +681,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
             </ScrollArea.Autosize>
           </Tabs.Panel>
         </Tabs>
+        </Stack>
       )}
     </Modal>
   );

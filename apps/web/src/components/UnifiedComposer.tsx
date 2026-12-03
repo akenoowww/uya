@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import {
-  ActionIcon, Alert, Button, Code, Group, Menu, Popover, Select, Stack, Text,
+  ActionIcon, Alert, Button, Code, Group, Menu, Select, Text,
 } from "@mantine/core";
 import {
-  ArrowUp, At, CaretDown, ChatCircle, Check, Eye, GitDiff, GitFork, Lock, Paperclip,
+  ArrowUp, At, Brain, CaretDown, ChatCircle, Check, Eye, GitDiff, GitFork, Lock, Paperclip,
   PencilSimple, PlugsConnected, Plus, Scroll, ShieldCheck, Stop, TerminalWindow, TreeStructure,
   UploadSimple, UsersThree,
 } from "@phosphor-icons/react";
@@ -12,9 +12,9 @@ import type { EffortLevel, ExecutionMode, SynapseCallInfo } from "@ide/protocol"
 import { useShallow } from "zustand/react/shallow";
 import { AGENT_ACCESS_META } from "./AccessModePicker";
 import { AttachmentStrip } from "./AttachmentStrip";
+import { ComposerModelPicker } from "./ComposerModelPicker";
 import { EFFORT_META, resolveSupportedEfforts } from "./EffortPicker";
 import { MentionMenu } from "./MentionMenu";
-import { ProviderIcon } from "./ProviderIcon";
 import { SlashMenu } from "./SlashMenu";
 import { useMentionInput } from "../hooks/useMentionInput";
 import { useSlashInput } from "../hooks/useSlashInput";
@@ -22,7 +22,7 @@ import { parseSlashInvocation } from "../slashCommands";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
   conversationKey, estimateContextBudget, resolveAccessMode, resolveLeadProvider, resolveModel,
-  resolveRaceProviders, shortModelName,
+  resolveRaceProviders,
 } from "../workbenchStore";
 import type { WorkMode } from "../workbenchStore";
 
@@ -55,22 +55,6 @@ export function UnifiedComposer() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const [cursor, setCursor] = useState(0);
-  const [modelEffortOpen, setModelEffortOpen] = useState(false);
-  const [openedModelField, setOpenedModelField] = useState<"provider" | "model" | "effort" | null>(null);
-  function modelFieldProps(field: "provider" | "model" | "effort") {
-    return {
-      comboboxProps: { withinPortal: false },
-      openOnFocus: false,
-      spellCheck: false,
-      dropdownOpened: openedModelField === field,
-      onDropdownOpen: () => setOpenedModelField(field),
-      onDropdownClose: () => setOpenedModelField((current) => current === field ? null : current),
-    };
-  }
-  function toggleModelPanel(opened: boolean) {
-    setModelEffortOpen(opened);
-    setOpenedModelField(null);
-  }
   const [dragActive, setDragActive] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
@@ -257,10 +241,14 @@ export function UnifiedComposer() {
     [lead, displayLeadModel],
   );
   const activeLeadEffort = leadEffort && leadSupportedEfforts.includes(leadEffort) ? leadEffort : undefined;
-  const leadModels = lead?.models ?? [];
-  const selectableModels = effectiveLeadModel && !leadModels.includes(effectiveLeadModel)
-    ? [effectiveLeadModel, ...leadModels]
-    : leadModels;
+  function chooseModel(providerId: string, model?: string) {
+    const provider = availableStructured.find(({ id }) => id === providerId);
+    if (!provider) return;
+    const supportsEffort = resolveSupportedEfforts(provider, model ?? provider.defaultModel ?? provider.models?.[0]);
+    const effort = providerId === lead?.id && activeLeadEffort && supportsEffort.includes(activeLeadEffort)
+      ? activeLeadEffort : undefined;
+    setLeadProvider(providerId, model, effort);
+  }
 
   const selectedMode = WORK_MODES.find((mode) => mode.id === workMode)!;
   const permissionChoice = permissionModeExplicit ? requestedPerm : "auto";
@@ -274,7 +262,6 @@ export function UnifiedComposer() {
     })),
   ] as const;
   const PermissionIcon = mixedPermissions ? ShieldCheck : effectivePerm === "agent" ? PencilSimple : effectivePerm === "read-only" ? Eye : Lock;
-  const modelLabel = displayLeadModel ? shortModelName(displayLeadModel) : lead?.name;
 
   const activeListboxId = slashInput.slashMatches.length > 0
     ? SLASH_LISTBOX_ID
@@ -614,85 +601,41 @@ export function UnifiedComposer() {
                 />
 
                 {workMode !== "race" && availableStructured.length > 0 && (
-                  <Popover
-                    opened={modelEffortOpen}
-                    onChange={toggleModelPanel}
-                    closeOnEscape={openedModelField === null}
-                    position="top-start"
-                    width={282}
-                    trapFocus
-                    returnFocus
-                    withinPortal
-                  >
-                    <Popover.Target>
-                      <Button
-                        data-agent-model-trigger="true"
-                        className="composer-model-settings"
-                        size="xs"
-                        variant="subtle"
-                        color="gray"
-                        leftSection={<ProviderIcon providerId={lead?.id ?? unavailableLeadId ?? undefined} size={14} framed={false} />}
-                        rightSection={<CaretDown size={11} aria-hidden="true" />}
-                        onClick={() => toggleModelPanel(!modelEffortOpen)}
-                        aria-label={lead ? `Параметры модели — ${lead.name}${displayLeadModel ? `, ${displayLeadModel}` : ""}` : "Выбрать провайдера"}
-                        title="Провайдер, модель и глубина рассуждений"
-                      >
-                        <Text span size="xs" truncate="end">
-                          {modelLabel ?? "Выбрать провайдера"}{activeLeadEffort && ` · ${EFFORT_META[activeLeadEffort].short}`}
-                        </Text>
-                      </Button>
-                    </Popover.Target>
-                    <Popover.Dropdown p="sm" aria-label="Параметры модели">
-                      <Stack gap="xs">
-                        <Select
-                          {...modelFieldProps("provider")}
-                          label="Провайдер"
-                          value={lead?.id ?? null}
-                          placeholder="Выберите провайдера"
-                          data={availableStructured.map((provider) => ({ value: provider.id, label: provider.name }))}
-                          searchable
-                          allowDeselect={false}
-                          selectFirstOptionOnChange
-                          nothingFoundMessage="Провайдеры не найдены"
-                          onChange={(id) => { if (id) setLeadProvider(id); }}
-                        />
-                        {lead && (selectableModels.length > 0 || lead.kind === "cli") && (
-                          <Select
-                            {...modelFieldProps("model")}
-                            label="Модель"
-                            value={effectiveLeadModel ?? ""}
-                            data={[
-                              ...(lead.kind === "cli" ? [{
-                                value: "",
-                                label: lead.defaultModel ? `Авто (${shortModelName(lead.defaultModel)})` : "Авто",
-                              }] : []),
-                              ...selectableModels.map((model) => ({ value: model, label: model })),
-                            ]}
-                            searchable
-                            selectFirstOptionOnChange
-                            nothingFoundMessage="Модели не найдены"
-                            onChange={(model) => {
-                              if (model !== null) setLeadProvider(lead.id, model || undefined, activeLeadEffort);
-                            }}
-                          />
-                        )}
-                        {lead && leadSupportedEfforts.length > 0 && (
-                          <Select<EffortLevel | "auto">
-                            {...modelFieldProps("effort")}
-                            label="Глубина рассуждений"
-                            value={activeLeadEffort ?? "auto"}
-                            data={[
-                              { value: "auto", label: lead.defaultEffort ? `Авто (${EFFORT_META[lead.defaultEffort].label})` : "Авто" },
-                              ...leadSupportedEfforts.map((level) => ({ value: level, label: EFFORT_META[level].label })),
-                            ]}
-                            onChange={(effort) => {
-                              if (effort) setLeadProvider(lead.id, effectiveLeadModel, effort === "auto" ? undefined : effort);
-                            }}
-                          />
-                        )}
-                      </Stack>
-                    </Popover.Dropdown>
-                  </Popover>
+                  <ComposerModelPicker
+                    providers={availableStructured}
+                    lead={lead}
+                    unavailableLeadId={unavailableLeadId ?? undefined}
+                    selectedModel={effectiveLeadModel}
+                    displayModel={displayLeadModel}
+                    onSelect={chooseModel}
+                    onRefresh={core.refreshProviders}
+                  />
+                )}
+                {workMode !== "race" && lead && leadSupportedEfforts.length > 0 && (
+                  <Select<EffortLevel | "auto">
+                    data-agent-effort-trigger="true"
+                    className="composer-effort-select"
+                    classNames={{ input: "composer-select-trigger" }}
+                    variant="unstyled"
+                    size="xs"
+                    aria-label="Глубина рассуждений"
+                    title={lead.defaultEffort
+                      ? `Глубина рассуждений. По умолчанию: ${EFFORT_META[lead.defaultEffort].label.toLowerCase()}`
+                      : "Глубина рассуждений"}
+                    leftSection={<Brain size={14} aria-hidden="true" />}
+                    rightSection={<CaretDown size={11} aria-hidden="true" />}
+                    leftSectionWidth={27}
+                    rightSectionWidth={22}
+                    value={activeLeadEffort ?? "auto"}
+                    data={[
+                      { value: "auto", label: "Авто" },
+                      ...leadSupportedEfforts.map((effort) => ({ value: effort, label: EFFORT_META[effort].label })),
+                    ]}
+                    comboboxProps={{ position: "top-start", width: 172 }}
+                    onChange={(effort) => {
+                      if (effort) setLeadProvider(lead.id, effectiveLeadModel, effort === "auto" ? undefined : effort);
+                    }}
+                  />
                 )}
                 {workMode !== "single" && (
                   <ActionIcon

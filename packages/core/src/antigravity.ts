@@ -139,12 +139,15 @@ export function extractAntigravityAcpModels(result: JsonObject | undefined): Cli
   if (!result) return { models: [] };
 
   const modelsSection = asObject(result.models);
-  const availableRaw = Array.isArray(modelsSection?.availableModels) ? modelsSection.availableModels : [];
-  const availableIds = uniqueModels(availableRaw.map((entry) => {
+  const availableRaw = modelsSection?.availableModels;
+  const availableEntries = Array.isArray(availableRaw) ? availableRaw : [];
+  const availableIds = uniqueModels(availableEntries.map((entry) => {
     if (typeof entry === "string") return entry;
     const obj = asObject(entry);
     return obj?.modelId ?? obj?.id ?? obj?.value;
   }));
+  if (availableRaw !== undefined && availableIds.length === 0) return { models: [] };
+
   const currentModelId = typeof modelsSection?.currentModelId === "string"
     ? modelsSection.currentModelId
     : undefined;
@@ -170,10 +173,10 @@ export function extractAntigravityAcpModels(result: JsonObject | undefined): Cli
     }
   }
 
+  const configEfforts = uniqueEfforts(configEffortCandidates);
   const baseModels = uniqueModels(baseCandidates);
   if (baseModels.length === 0) {
     const grouped = groupSuffixedModels(availableIds, currentModelId);
-    const configEfforts = uniqueEfforts(configEffortCandidates);
     const supportedEfforts = uniqueEfforts([...(grouped.supportedEfforts ?? []), ...configEfforts]);
     return {
       ...grouped,
@@ -182,36 +185,43 @@ export function extractAntigravityAcpModels(result: JsonObject | undefined): Cli
     };
   }
 
-  const configEfforts = uniqueEfforts(configEffortCandidates);
-  const modelEfforts: Record<string, EffortLevel[]> = {};
-
-  if (availableIds.length > 0) {
-    for (const base of baseModels) {
-      const prefix = `${base}-`;
-      const matched: EffortLevel[] = [];
-      for (const id of availableIds) {
-        if (!id.startsWith(prefix)) continue;
-        const suffixEffort = normalizeEffortLevel(id.slice(prefix.length));
-        if (suffixEffort) matched.push(suffixEffort);
-      }
-      modelEfforts[base] = uniqueEfforts(matched);
+  const configModels = new Set(baseModels);
+  const availableModelEfforts = new Map<string, EffortLevel[]>();
+  let currentProfileModel = currentModelId;
+  let currentProfileEffort: EffortLevel | undefined;
+  for (const id of availableIds) {
+    // Exact IDs can be selected through ACP. An advertised base option can also use its effort variants.
+    const suffix = splitEffortSuffix(id);
+    const variant = suffix && !configModels.has(id) && configModels.has(suffix.base) ? suffix : undefined;
+    const model = variant?.base ?? id;
+    const efforts = availableModelEfforts.get(model) ?? [];
+    if (variant) efforts.push(variant.effort);
+    availableModelEfforts.set(model, efforts);
+    if (id === currentModelId) {
+      currentProfileModel = model;
+      currentProfileEffort = variant?.effort;
     }
   }
 
-  const perModelEfforts = Object.values(modelEfforts).flat();
-  const supportedEfforts = uniqueEfforts([...perModelEfforts, ...configEfforts]);
-  const defaultModel = configDefaultModel && baseModels.includes(configDefaultModel)
+  const models = availableIds.length
+    ? uniqueModels([...baseModels.filter((model) => availableModelEfforts.has(model)), ...availableModelEfforts.keys()])
+    : baseModels;
+  const modelEfforts = Object.fromEntries([...availableModelEfforts].map(([model, efforts]) => [model, uniqueEfforts(efforts)]));
+  const supportedEfforts = uniqueEfforts([...Object.values(modelEfforts).flat(), ...configEfforts]);
+  const availableConfigDefault = configDefaultModel && models.includes(configDefaultModel)
     ? configDefaultModel
-    : currentModelId
-      ? baseModels.find((base) => currentModelId === base || currentModelId.startsWith(`${base}-`))
-      : undefined;
+    : undefined;
+  const defaultModel = availableConfigDefault
+    ?? (currentProfileModel && models.includes(currentProfileModel) ? currentProfileModel : undefined);
+  const effectiveDefaultEffort = (!configDefaultModel || availableConfigDefault ? defaultEffort : undefined)
+    ?? (defaultModel === currentProfileModel ? currentProfileEffort : undefined);
 
   return {
-    models: defaultModel ? uniqueModels([defaultModel, ...baseModels]) : baseModels,
+    models: defaultModel ? uniqueModels([defaultModel, ...models]) : models,
     defaultModel,
     ...(supportedEfforts.length ? { supportedEfforts } : {}),
-    ...(defaultEffort ? { defaultEffort } : {}),
-    ...(Object.keys(modelEfforts).length && supportedEfforts.length ? { modelEfforts } : {}),
+    ...(effectiveDefaultEffort ? { defaultEffort: effectiveDefaultEffort } : {}),
+    ...(availableModelEfforts.size && supportedEfforts.length ? { modelEfforts } : {}),
   };
 }
 

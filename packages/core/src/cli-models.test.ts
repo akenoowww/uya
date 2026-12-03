@@ -5,6 +5,7 @@ import { access, mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { version as clientVersion } from "../package.json";
+import { extractAntigravityAcpModels } from "./antigravity";
 import {
   discoverCliModels, isSafeCliModelName, normalizeEffortLevel, parseCodexFeaturesOutput, type CliModelDiscovery,
 } from "./cli-models";
@@ -339,6 +340,8 @@ rl.on("line", (line) => {
             { modelId: "gemini-4-carbon-high" },
             { modelId: "gemini-pro-orchestrator-neon" },
             { modelId: "gpt-oss-120b-medium" },
+            { modelId: "profile-only-medium" },
+            { modelId: "profile-only-high" },
           ],
         },
         configOptions: [
@@ -350,7 +353,9 @@ rl.on("line", (line) => {
               { value: "gemini-4-neon", name: "Gemini 4 Neon" },
               { value: "gemini-4-carbon", name: "Gemini 4 Carbon" },
               { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+              { value: "gpt-oss-120b", name: "Unavailable unsuffixed GPT-OSS" },
               { value: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+              { value: "catalog-only", name: "Unavailable in this profile" },
               { value: "--injected", name: "Bad" },
             ],
           },
@@ -380,7 +385,10 @@ rl.on("line", (line) => {
     expect(discovered).toEqual({
       defaultModel: "gemini-4-neon",
       defaultEffort: "high",
-      models: ["gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator-neon", "gpt-oss-120b-medium"],
+      models: [
+        "gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator-neon", "gpt-oss-120b-medium",
+        "profile-only-medium", "profile-only-high",
+      ],
       supportedEfforts: ["low", "medium", "high", "xhigh"],
       nativeCapabilities: ["image"],
       nativeTools: ["image-generator"],
@@ -389,11 +397,62 @@ rl.on("line", (line) => {
         "gemini-4-carbon": ["medium", "high"],
         "gemini-pro-orchestrator-neon": [],
         "gpt-oss-120b-medium": [],
+        "profile-only-medium": [],
+        "profile-only-high": [],
       },
     });
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }
+});
+
+test("discovers Antigravity models from ACP config options when the inventory is absent", () => {
+  const result = extractAntigravityAcpModels({
+    configOptions: [{
+      id: "model",
+      currentValue: "profile-model",
+      options: [{ group: "available", options: [{ value: "profile-model" }] }],
+    }],
+  });
+
+  expect(result.models).toEqual(["profile-model"]);
+  expect(result.defaultModel).toBe("profile-model");
+});
+
+test.each([
+  ["is empty", []],
+  ["is malformed", null],
+  ["has invalid identifiers", [{ modelId: "--invalid" }]],
+])(
+  "does not use Antigravity catalog options when the ACP inventory %s",
+  (_case, availableModels) => {
+    expect(extractAntigravityAcpModels({
+      models: { availableModels },
+      configOptions: [{
+        id: "model",
+        currentValue: "catalog-only",
+        options: [{ value: "catalog-only" }],
+      }],
+    })).toEqual({ models: [] });
+  },
+);
+
+test("uses the available Antigravity current model when the config default is unavailable", () => {
+  const result = extractAntigravityAcpModels({
+    models: {
+      availableModels: [{ modelId: "profile-model-high" }],
+      currentModelId: "profile-model-high",
+    },
+    configOptions: [
+      { id: "model", currentValue: "catalog-only", options: [{ value: "catalog-only" }, { value: "profile-model" }] },
+      { id: "thought_level", currentValue: "low", options: [{ value: "low" }] },
+    ],
+  });
+
+  expect(result.models).toEqual(["profile-model"]);
+  expect(result.defaultModel).toBe("profile-model");
+  expect(result.defaultEffort).toBe("high");
+  expect(result.modelEfforts).toEqual({ "profile-model": ["high"] });
 });
 
 test("falls back to agy models output when Antigravity ACP is unavailable", async () => {

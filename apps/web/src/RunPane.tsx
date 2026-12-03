@@ -872,7 +872,7 @@ export function RunPane({
           args={terminalArgs}
           title={model ? `${provider.name} · ${shortModelName(model)}` : provider.name}
           embedded
-          autoStart
+          autoStart={false}
           controlsRef={terminalControls}
           onStateChange={handleTerminalState}
         />

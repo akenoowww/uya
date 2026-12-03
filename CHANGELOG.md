@@ -8,7 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- The new agent workspace brings project conversations, the transcript, a shared composer, and a context inspector into one window. Open the command palette or team dialog to switch to the classic split workbench.
+- Open Settings to choose a layout, reopen an existing project, review its instructions and agent access, or launch a detected CLI for sign-in. The terminal opens to the right of the workspace and keeps the session alive when hidden.
+- The new agent workspace brings project conversations, the transcript, a shared composer, and a context inspector into one window. Choose the classic split workbench in Settings → General or from the command palette.
 - Choose a lead model and its teammates, send a request directly to one model, or compare replies from two to four models. Specialist calls show the assigned task and returned findings in the transcript.
 - Attach files, images, and PDFs to a prompt. Uya checks the selected provider's input capabilities and keeps attachment descriptions in conversation history.
 - Rename project conversations. Custom titles persist across restarts and are removed when the conversation is deleted.

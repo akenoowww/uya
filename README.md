@@ -38,7 +38,7 @@ Modern AI engineering rarely relies on a single model. You might ask **Codex** t
 Instead of juggling five terminal tabs or pasting code across browser windows, **Uya** gives you a single native Tauri workbench where every agent shares your project safely, keeps warm persistent sessions, and can even race head-to-head in isolated Git worktrees before a single line touches your main branch.
 
 - **Zero cloud proxy, zero extra account**: Uses your existing CLI sign-ins and local `127.0.0.1` inference servers directly.
-- **Explicit safety boundaries**: Switch any split between **Isolated**, **Explore (read-only)**, and **Agent (edit + approvals)** at any time.
+- **Workspace access** is selectable per project in the agent layout and per chat panel in the classic editor. Available access modes depend on the provider.
 - **Built for daily shipping**: Ripgrep search, local Git client with AI commit messages, Monaco multi-file Diff/Apply, one-click Verify runner, and one-click turn Undo.
 
 ---
@@ -51,9 +51,9 @@ Choose workspace access in the composer or for each classic split. On a fresh in
 
 | Mode | Working Directory | Tool Access | Safety Guardrails | Best For |
 | --- | --- | --- | --- | --- |
-| **Isolated** (`Chat`) | Disposable `mkdtemp` scratch dir | `0` tools; explicit `@context` only | Complete filesystem isolation | Sensitive snippets, pure brainstorming, local HTTP models |
+| **Isolated** (`Chat`) | Temporary directory for CLI runs | Attached context and enabled project instructions | Adapter-specific tool restrictions | Questions about selected files, brainstorming, local HTTP models |
 | **Explore** (`Read-Only`) | Open project folder | Read files, glob, ripgrep/search | Provider read-only mode where supported | Codebase Q&A, bug investigation, architecture review |
-| **Agent** (`Edit`) | Open project folder (or Worktree Arena slot) | Read, search, edit files, shell | **Inline approval cards** (`Allow once` / `Allow session` / `Deny`) + **automatic pre-run checkpoint** | Implementing features, writing tests, refactors |
+| **Agent** (`Edit`) | Open project folder or Arena worktree | Workspace edits and provider tools | Provider-specific approvals, including inline ACP prompts | Implementing features, writing tests, refactors |
 
 > Stateless providers and local HTTP models (`Ollama`, `llama.cpp`, `MLX`, `LM Studio`, `Gemini API`, `Qwen Code`) automatically receive an optional compact **`@workspace-map`** (<= 6 KiB 2-level project tree + active file) so they understand your repo layout even without native tools.
 
@@ -159,11 +159,12 @@ Download the latest native installer from [GitHub Releases](https://github.com/a
 
 Uya opens with Team mode selected and the prompt field in the center of the window. Use the left sidebar to find conversations by project. Open **Details** to review files, changes, and agent activity alongside the conversation.
 
-1. Open a project folder with `⌘O` / `Ctrl+O`. Enter `/team config` in the composer to choose a lead and the specialists it can consult, or use `/single` to work directly with one provider.
-2. Enter a task. To add context, use `/attach`, drag files into the composer, or paste a screenshot. Image and PDF input depends on the selected provider.
-3. To compare answers, select at least two available providers in `/team config` and enter `/arena on`. In a Git project, each contender gets its own worktree. Use `/judge` to compare the results.
+1. Open **Settings** (`⌘,` / `Ctrl+,`). In **General** («Общие»), choose the agent workspace or the classic split editor. In **Project & Access** («Проект и доступ»), open the same folder you used in your previous IDE. Check which project instructions Uya found and choose the access level for the next request.
+2. In **Connections** («Подключения»), choose an installed CLI as the lead. “CLI found” confirms that the executable is available. Choose **Terminal** on its row to open that CLI on the right and sign in. You can hide the panel and return to the same session later. For a local model, start its server, load a model and refresh the list.
+3. Enter a task. Use `/single` for a direct chat, `/team config` to choose specialists, or `/arena on` to compare at least two providers. Attach files with `/attach`, drag them into the composer, or paste a screenshot. Image and PDF input depends on the provider.
 
-For the classic split layout, open the command palette (`⌘K` / `Ctrl+K`), search for `classic`, and select the layout switch. Uya remembers your choice.
+Uya starts its own conversation history. Your project files and supported instruction files can be used in place. CLI sign-in, profiles and MCP settings depend on the adapter. Structured OpenCode runs use temporary settings. [Provider setup and compatibility](docs/providers.md)
+
 
 ---
 

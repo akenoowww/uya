@@ -117,6 +117,7 @@ function rpcHandlers(
     "runs.setRules": ({ rules }) => history.setRules(rules),
     "workspace.open": (params) => workspace.open(params),
     "workspace.close": ({ path }) => {
+      if (workspace.path === undefined) return null;
       checkWorkspace(path);
       workspace.close();
       return null;

@@ -17,6 +17,7 @@ export interface RunMediaPreview {
 }
 
 export type WorkMode = "team" | "race" | "single";
+export const COMPACT_TERMINAL_QUERY = "(max-width: 1040px)";
 export type UiLayoutMode = "agent" | "classic";
 export type RightPanelView = "overview" | "subagents" | "subagent" | "diff" | "file" | "git" | "search";
 
@@ -28,6 +29,23 @@ export interface OpenSubagentTab {
 
 const TEAM_PREFS_KEY = "uya:agent-prefs:v1";
 
+interface AccessPreferences {
+  legacyDefault?: ExecutionMode;
+  byWorkspace: Record<string, ExecutionMode | "auto">;
+}
+
+function isExecutionMode(value: unknown): value is ExecutionMode {
+  return value === "isolated" || value === "read-only" || value === "agent";
+}
+
+export function workspacePermission(preferences: AccessPreferences, path: string | null) {
+  const saved = preferences.byWorkspace[path ?? ""] ?? preferences.legacyDefault;
+  return {
+    permissionMode: isExecutionMode(saved) ? saved : "agent" as const,
+    permissionModeExplicit: isExecutionMode(saved),
+  };
+}
+
 interface PersistedAgentPrefs {
   uiMode?: UiLayoutMode;
   workMode?: WorkMode;
@@ -37,6 +55,7 @@ interface PersistedAgentPrefs {
   teamProviderIds?: string[];
   raceProviderIds?: string[];
   permissionMode?: ExecutionMode;
+  workspacePermissions?: AccessPreferences["byWorkspace"];
   rightPanelOpen?: boolean;
 }
 
@@ -91,6 +110,14 @@ export interface DockSnapshot {
 export type SidebarView = "explorer" | "search" | "git" | "history" | null;
 
 export const MAX_CONTEXT_BYTES = 256 * 1024;
+
+export interface WorkspaceTerminalSession {
+  id: string;
+  title: string;
+  cwd: string | null;
+  program?: string;
+  args?: string[];
+}
 
 export interface WorkbenchState {
   bridge: Bridge | null;
@@ -161,6 +188,7 @@ export interface WorkbenchState {
   raceRunIds: string[];
   permissionMode: ExecutionMode;
   permissionModeExplicit: boolean;
+  accessPreferences: AccessPreferences;
   leftSidebarOpen: boolean;
   rightPanelOpen: boolean;
   rightPanelPreference?: boolean;
@@ -173,14 +201,23 @@ export interface WorkbenchState {
   openSubagentTabs: OpenSubagentTab[];
   activeSubagentTabId: string | null;
   terminalOpen: boolean;
+  terminalSessions: WorkspaceTerminalSession[];
+  activeTerminalSessionId: string | null;
   highlightedCallId: string | null;
 }
 
 export function createWorkbenchStore() {
   const prefs = loadAgentPrefs();
   const rightPanelPreference = typeof prefs.rightPanelOpen === "boolean" ? prefs.rightPanelOpen : undefined;
-  const savedPermission = prefs.permissionMode === "agent" || prefs.permissionMode === "read-only" || prefs.permissionMode === "isolated"
-    ? prefs.permissionMode : undefined;
+  const accessPreferences: AccessPreferences = {
+    legacyDefault: isExecutionMode(prefs.permissionMode) ? prefs.permissionMode : undefined,
+    byWorkspace: {},
+  };
+  if (prefs.workspacePermissions && typeof prefs.workspacePermissions === "object" && !Array.isArray(prefs.workspacePermissions)) {
+    for (const [path, value] of Object.entries(prefs.workspacePermissions)) {
+      if (value === "auto" || isExecutionMode(value)) accessPreferences.byWorkspace[path] = value;
+    }
+  }
   return createStore<WorkbenchState>(() => ({
     bridge: null,
     connectionError: "",
@@ -247,8 +284,8 @@ export function createWorkbenchStore() {
     teamProviderIds: prefs.teamProviderIds ?? [],
     raceProviderIds: prefs.raceProviderIds ?? [],
     raceRunIds: [],
-    permissionMode: savedPermission ?? "agent",
-    permissionModeExplicit: savedPermission !== undefined,
+    accessPreferences,
+    ...workspacePermission(accessPreferences, null),
     leftSidebarOpen: true,
     rightPanelOpen: rightPanelPreference ?? false,
     rightPanelPreference,
@@ -261,6 +298,8 @@ export function createWorkbenchStore() {
     openSubagentTabs: [],
     activeSubagentTabId: null,
     terminalOpen: false,
+    terminalSessions: [],
+    activeTerminalSessionId: null,
     highlightedCallId: null,
   }));
 }

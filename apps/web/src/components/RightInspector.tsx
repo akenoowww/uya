@@ -357,7 +357,7 @@ function SubagentTranscriptView({
   );
 }
 
-export function RightInspector() {
+export function RightInspector({ hidden = false }: { hidden?: boolean }) {
   const {
     store, core, pickProject, attachFile, attachGitDiff, toggleContext, generateCommitMessage,
     openFileInApp, openDiffInApp, openTeamModal, setRightPanelView, toggleRightPanel,
@@ -590,6 +590,7 @@ export function RightInspector() {
     <aside
       className={`right-panel-slot${isExpandedView ? " expanded-pane" : ""}`}
       style={{ flexBasis: computedBasis, width: computedBasis }}
+      hidden={hidden}
       aria-label="Панель субагентов и деталей"
     >
       {isExpandedView && (

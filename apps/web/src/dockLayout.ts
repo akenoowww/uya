@@ -210,7 +210,7 @@ export function createDockLayout(store: WorkbenchStore) {
     sync();
   }
 
-  function openTool(tool: "prompts" | "terminal" | "history", title: string, runId?: string) {
+  function openTool(tool: "prompts" | "history", title: string, runId?: string) {
     if (!api) {
       if (store.getState().uiMode === "classic") pendingTool = () => openTool(tool, title, runId);
       return;
@@ -225,7 +225,7 @@ export function createDockLayout(store: WorkbenchStore) {
     const reference = api.activePanel ?? api.panels[0];
     api.addPanel({
       id, title, component: "pane", params: { tool, runId }, minimumWidth: 210, renderer: "always",
-      position: reference ? { referencePanel: reference.id, direction: tool === "terminal" ? "below" : "within" } : undefined,
+      position: reference ? { referencePanel: reference.id, direction: "within" } : undefined,
     });
   }
 

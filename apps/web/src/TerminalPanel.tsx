@@ -1,6 +1,6 @@
 import { useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import type { RefObject } from "react";
-import { Button, Stack, Text } from "@mantine/core";
+import { Button, Group, Stack, Text } from "@mantine/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Play, Stop, TerminalWindow } from "@phosphor-icons/react";
@@ -49,6 +49,8 @@ interface Props {
   args?: string[];
   title: string;
   embedded?: boolean;
+  visible?: boolean;
+  canRestart?: boolean;
   autoStart?: boolean;
   pendingCommand?: { command: string; nonce: number } | null;
   onConsumedCommand?: (nonce: number) => void;
@@ -64,10 +66,12 @@ interface Session {
 }
 
 export function TerminalPanel({
-  bridge, cwd, program, args, title, embedded = false, autoStart = true,
+  bridge, cwd, program, args, title, embedded = false, visible = true, canRestart = true, autoStart = true,
   pendingCommand, onConsumedCommand, controlsRef, onStateChange,
 }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
+  const xterm = useRef<Terminal | null>(null);
+  const fitVisibleViewport = useRef<(() => void) | null>(null);
   const bufferKey = useId();
   const directoryHint = useId();
   const [session, setSession] = useState<Session | null>(null);
@@ -82,16 +86,16 @@ export function TerminalPanel({
 
   function dispatchCommand(command: string) {
     const payload = `${command.replace(/\r?\n$/u, "")}\n`;
-    if (activeSessionIdRef.current && activeBridgeRef.current) {
+    if (activeSessionIdRef.current && activeBridgeRef.current && !status) {
       void activeBridgeRef.current.typeTerminal(activeSessionIdRef.current, payload).catch(() => {});
     } else {
       queuedCommandRef.current = payload;
-      if (!session && bridge) startSession();
+      if ((!session || status) && bridge) startSession();
     }
   }
 
   function startSession() {
-    if (!bridge) return;
+    if (!bridge || !canRestart) return;
     setStatus("");
     setHasStarted(true);
     setSession({ bridge, cwd: cwd ?? undefined, program, args: args && [...args] });
@@ -119,6 +123,15 @@ export function TerminalPanel({
   }, [hasStarted, onStateChange, running, status]);
 
   useEffect(() => {
+    if (!visible) return;
+    const frame = requestAnimationFrame(() => {
+      fitVisibleViewport.current?.();
+      xterm.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [visible]);
+
+  useEffect(() => {
     if (!autoStart || !bridge || autoStartedRef.current) return;
     autoStartedRef.current = true;
     setStatus("");
@@ -144,17 +157,20 @@ export function TerminalPanel({
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
+    xterm.current = terminal;
     terminal.open(element);
-    fit.fit();
+    const fitViewport = () => {
+      if (element.clientWidth && element.clientHeight) fit.fit();
+    };
+    fitVisibleViewport.current = fitViewport;
+    fitViewport();
 
     let id: string | undefined;
     let disposed = false;
     let finished = false;
     let writes = Promise.resolve();
     const textDecoder = new TextDecoder();
-    const observer = new ResizeObserver(() => {
-      if (element.clientWidth > 0 && element.clientHeight > 0) fit.fit();
-    });
+    const observer = new ResizeObserver(fitViewport);
     observer.observe(element);
     const resize = terminal.onResize(({ cols, rows }) => {
       if (id) void activeBridge.resizeTerminal(id, cols, rows).catch(() => {});
@@ -174,11 +190,15 @@ export function TerminalPanel({
       if (event.type === "data") {
         const bytes = Uint8Array.from(atob(event.data), (character) => character.charCodeAt(0));
         terminal.write(bytes);
-        recordTerminalOutput(bufferKey, title, textDecoder.decode(bytes, { stream: true }));
+        recordTerminalOutput(bufferKey, title, textDecoder.decode(bytes, { stream: true }), options.cwd ?? null);
       } else {
         finished = true;
+        if (activeSessionIdRef.current === id) {
+          activeSessionIdRef.current = null;
+          activeBridgeRef.current = null;
+        }
         id = undefined;
-        setStatus(event.code === null ? "Session ended" : `Exited with code ${event.code}`);
+        setStatus(event.code === null ? "Сессия завершена" : `Процесс завершён с кодом ${event.code}`);
       }
     }).then((sessionId) => {
       if (disposed) {
@@ -197,7 +217,7 @@ export function TerminalPanel({
             }
           }, 150);
         }
-        terminal.focus();
+        if (element.clientWidth && element.clientHeight) terminal.focus();
       }
     }).catch((error) => {
       if (!disposed) setStatus(errorMessage(error));
@@ -215,6 +235,8 @@ export function TerminalPanel({
       observer.disconnect();
       resize.dispose();
       input.dispose();
+      xterm.current = null;
+      fitVisibleViewport.current = null;
       terminal.dispose();
     };
   }, [bufferKey, session, title]);
@@ -249,6 +271,14 @@ export function TerminalPanel({
             </Button>
           )}
         </div>
+      )}
+      {embedded && status && session && (
+        <Group className="panel-toolbar" gap="xs">
+          <Text size="xs" c="dimmed" role="status">{status}</Text>
+          {canRestart ? (
+            <Button size="compact-xs" variant="default" disabled={!bridge} onClick={startSession}>Перезапустить</Button>
+          ) : <Text size="xs" c="dimmed">Для перезапуска вернитесь в исходную рабочую область.</Text>}
+        </Group>
       )}
       {session ? <div className="terminal-viewport" ref={viewport} /> : (
         <Stack align="center" justify="center" gap="xs" flex={1} p="lg" ta="center">

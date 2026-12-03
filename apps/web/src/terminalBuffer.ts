@@ -5,22 +5,20 @@ const MAX_CHARS = 32 * 1024;
 interface SessionBuffer {
   title: string;
   lines: string[];
-  updatedAt: number;
+  workspace: string | null;
 }
 
 const sessions = new Map<string, SessionBuffer>();
-let latestSessionId: string | null = null;
 
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_ESCAPE, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
 
-export function recordTerminalOutput(sessionId: string, title: string, chunk: string) {
+export function recordTerminalOutput(sessionId: string, title: string, chunk: string, workspace: string | null = null) {
   const clean = stripAnsi(chunk);
   if (!clean) return;
-  const entry = sessions.get(sessionId) ?? { title, lines: [""], updatedAt: Date.now() };
+  const entry = sessions.get(sessionId) ?? { title, lines: [""], workspace };
   entry.title = title;
-  entry.updatedAt = Date.now();
   const parts = clean.split("\n");
   entry.lines[entry.lines.length - 1] += parts[0];
   for (let i = 1; i < parts.length; i++) {
@@ -29,28 +27,16 @@ export function recordTerminalOutput(sessionId: string, title: string, chunk: st
   if (entry.lines.length > MAX_LINES) {
     entry.lines = entry.lines.slice(-MAX_LINES);
   }
+  sessions.delete(sessionId);
   sessions.set(sessionId, entry);
-  latestSessionId = sessionId;
 }
 
 export function clearTerminalSession(sessionId: string) {
   sessions.delete(sessionId);
-  if (latestSessionId === sessionId) {
-    let newestId: string | null = null;
-    let newestAt = -1;
-    for (const [id, entry] of sessions) {
-      if (entry.updatedAt > newestAt) {
-        newestAt = entry.updatedAt;
-        newestId = id;
-      }
-    }
-    latestSessionId = newestId;
-  }
 }
 
-export function readLatestTerminalOutput(maxLines = 80): { title: string; text: string } | null {
-  if (!latestSessionId) return null;
-  const entry = sessions.get(latestSessionId);
+export function readLatestTerminalOutput(maxLines = 80, workspace: string | null = null): { title: string; text: string } | null {
+  const entry = [...sessions.values()].findLast((session) => session.workspace === workspace);
   if (!entry) return null;
   const trimmed = entry.lines.slice(-maxLines).join("\n").trim();
   if (!trimmed) return null;
@@ -58,6 +44,6 @@ export function readLatestTerminalOutput(maxLines = 80): { title: string; text: 
   return { title: entry.title, text };
 }
 
-export function hasTerminalOutput(): boolean {
-  return readLatestTerminalOutput(10) !== null;
+export function hasTerminalOutput(workspace: string | null = null): boolean {
+  return readLatestTerminalOutput(10, workspace) !== null;
 }

@@ -8,8 +8,8 @@ mod workspace;
 
 use attachments::PendingDrops;
 use sidecar::{Connection, Sidecar};
-use std::ffi::OsString;
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
@@ -60,12 +60,19 @@ fn open_external_url(url: String) -> Result<(), String> {
 
 // GUI apps on macOS and Windows often miss user-installed CLI folders from a login shell PATH.
 fn local_path(app: &tauri::AppHandle) -> Option<OsString> {
-    let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
-        .iter()
+    cli_search_path(
+        std::env::var_os("PATH").as_deref(),
+        app.path().home_dir().ok().as_deref(),
+    )
+}
+
+fn cli_search_path(inherited: Option<&OsStr>, home: Option<&Path>) -> Option<OsString> {
+    let mut paths: Vec<PathBuf> = inherited
+        .into_iter()
         .flat_map(std::env::split_paths)
-        .filter(|path| path.is_absolute())
         .collect();
-    if let Ok(home) = app.path().home_dir() {
+    let home = home.filter(|path| path.is_absolute());
+    if let Some(home) = home {
         #[cfg(unix)]
         paths.extend(
             [".local/bin", ".bun/bin", ".cargo/bin", "bin"]
@@ -81,6 +88,16 @@ fn local_path(app: &tauri::AppHandle) -> Option<OsString> {
     }
     #[cfg(unix)]
     paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    #[cfg(unix)]
+    if let Some(home) = home {
+        paths.extend([".opencode/bin", ".volta/bin"].map(|relative| home.join(relative)));
+        #[cfg(target_os = "macos")]
+        let pnpm = home.join("Library/pnpm");
+        #[cfg(not(target_os = "macos"))]
+        let pnpm = home.join(".local/share/pnpm");
+        // pnpm 11+ uses bin/; previous installations put global commands in its parent.
+        paths.extend([pnpm.join("bin"), pnpm]);
+    }
     #[cfg(windows)]
     {
         if let Some(appdata) = std::env::var_os("APPDATA") {
@@ -90,9 +107,12 @@ fn local_path(app: &tauri::AppHandle) -> Option<OsString> {
             let base = PathBuf::from(local_appdata);
             paths.push(base.join("Programs").join("Ollama"));
             paths.push(base.join("Microsoft").join("WindowsApps"));
+            paths.push(base.join("Volta").join("bin"));
+            paths.push(base.join("pnpm").join("bin"));
+            paths.push(base.join("pnpm"));
         }
     }
-    std::env::join_paths(paths).ok()
+    std::env::join_paths(paths.into_iter().filter(|path| path.is_absolute())).ok()
 }
 
 fn main() {
@@ -121,6 +141,7 @@ fn main() {
             workspace::list_recent_workspaces,
             workspace::prepare_recent_workspace,
             workspace::activate_workspace,
+            workspace::deactivate_workspace,
             attachments::select_attachments,
             attachments::read_dropped_attachments,
             terminal::pty_open,

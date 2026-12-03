@@ -145,15 +145,17 @@ function QuietVerifyTrigger() {
 }
 
 export function AgentTitlebar({
+  sidebarVisible,
   onOpenPalette,
   onRestartToUpdate,
 }: {
+  sidebarVisible: boolean;
   onOpenPalette: () => void;
   onRestartToUpdate?: () => void;
 }) {
   const { pickProject, closeProject, toggleLeftSidebar, toggleRightPanel, toggleTerminalDrawer } = useWorkbench();
   const {
-    workspace, recentWorkspaces, blocked, leftSidebarOpen, rightPanelOpen, terminalOpen,
+    workspace, recentWorkspaces, blocked, rightPanelOpen, terminalOpen,
     threadTitle, gitChangeCount,
   } = useWorkbenchState(useShallow((state) => {
     const root = state.workspace?.path ?? null;
@@ -172,8 +174,7 @@ export function AgentTitlebar({
       workspace: state.workspace,
       recentWorkspaces: state.recentWorkspaces,
       blocked: !state.bridge || state.choosingProject || state.submitting,
-      leftSidebarOpen: state.leftSidebarOpen,
-      rightPanelOpen: state.rightPanelOpen,
+      rightPanelOpen: state.rightPanelOpen && !state.terminalOpen,
       terminalOpen: state.terminalOpen,
       threadTitle: trimmed || (state.workMode === "race" ? "Сравнение моделей" : "Новый чат"),
       gitChangeCount: state.gitChangeCount,
@@ -186,7 +187,7 @@ export function AgentTitlebar({
     <Box
       component="header"
       className={`agent-titlebar${isMac && isTauri() ? " agent-titlebar-mac" : ""}`}
-      data-sidebar-open={leftSidebarOpen}
+      data-sidebar-open={sidebarVisible}
       data-tauri-drag-region
     >
       <div className="agent-titlebar-rail" data-tauri-drag-region>
@@ -201,7 +202,7 @@ export function AgentTitlebar({
             size="sm"
             className="quiet-icon-btn"
             aria-label="Переключить боковую панель"
-            aria-pressed={leftSidebarOpen}
+            aria-pressed={sidebarVisible}
             onClick={toggleLeftSidebar}
           >
             <SidebarSimple size={16} />

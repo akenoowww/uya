@@ -4,7 +4,7 @@ import { Spotlight, spotlight } from "@mantine/spotlight";
 import type { SpotlightActionData, SpotlightActionGroupData } from "@mantine/spotlight";
 import {
   ArrowClockwise, ArrowCounterClockwise, BookOpen, Brain, Broadcast, ChartBar, ClockCounterClockwise,
-  Columns, ColumnsPlusRight, Desktop, Eye, FileMagnifyingGlass, FolderOpen, GitBranch, Keyboard, Lock,
+  Columns, ColumnsPlusRight, Desktop, Eye, FileMagnifyingGlass, FolderOpen, GearSix, GitBranch, Keyboard, Lock,
   MagnifyingGlass, Moon, NotePencil, Paperclip, Play, PlugsConnected, Robot, Scales, SidebarSimple,
   SlidersHorizontal, Sparkle, Sun, TerminalWindow, UsersThree, Wrench,
 } from "@phosphor-icons/react";
@@ -18,7 +18,7 @@ import {
   resolveModel,
 } from "../workbenchStore";
 import type { WorkMode } from "../workbenchStore";
-import { ACCESS_MODE_META } from "./AccessModePicker";
+import { ACCESS_MODE_META, AGENT_ACCESS_META } from "./AccessModePicker";
 import { EFFORT_META, resolveSupportedEfforts } from "./EffortPicker";
 import { ProviderIcon } from "./ProviderIcon";
 
@@ -30,12 +30,6 @@ export function openCommandPalette() {
   spotlight.open();
 }
 
-const AGENT_PERM_LABELS: Record<ExecutionMode, { label: string; desc: string }> = {
-  agent: { label: "Авто", desc: "Полный режим: правки, команды, MCP и чекпоинты" },
-  "read-only": { label: "Только чтение", desc: "Чтение и поиск без редактирования файлов" },
-  isolated: { label: "Изолированно", desc: "Строгая песочница без MCP и команд" },
-};
-
 export function CommandPalette({
   onOpenQuickOpen,
   onCheckForUpdates,
@@ -45,7 +39,7 @@ export function CommandPalette({
 }) {
   const workbench = useWorkbench();
   const {
-    uiMode, workMode, leadProviderId, leadModel, leadEffort, permissionMode,
+    uiMode, workMode, leadProviderId, leadModel, leadEffort, permissionMode, permissionModeExplicit,
     dock, providers, workspace, gitBranch, verifyPresets, checkpoints, chatPanes, activePane, activeProvider,
   } = useWorkbenchState(useShallow((state) => {
     const active = activeChatPane(state.dock);
@@ -57,6 +51,7 @@ export function CommandPalette({
       leadModel: state.leadModel,
       leadEffort: state.leadEffort,
       permissionMode: state.workspace || state.permissionModeExplicit ? state.permissionMode : "isolated",
+      permissionModeExplicit: state.permissionModeExplicit,
       dock: state.dock,
       providers: state.providers,
       workspace: state.workspace,
@@ -168,19 +163,30 @@ export function CommandPalette({
 
       groups.push({
         group: "Режим выполнения",
-        actions: (["agent", "read-only", "isolated"] as ExecutionMode[]).map((mode) => ({
-          id: `agent-perm-${mode}`,
-          label: `Доступ: ${AGENT_PERM_LABELS[mode].label}`,
-          description: AGENT_PERM_LABELS[mode].desc,
-          keywords: ["mode", "permission", "доступ", mode, AGENT_PERM_LABELS[mode].label],
-          leftSection: mode === "agent"
-            ? <Wrench size={15} weight="duotone" color="var(--uya-accent-text)" />
-            : mode === "read-only"
-              ? <Eye size={15} weight="duotone" color="var(--uya-positive)" />
-              : <Lock size={15} weight="duotone" color="var(--uya-text-muted)" />,
-          rightSection: permissionMode === mode ? <Badge size="xs" variant="light" color="brand">Текущий</Badge> : undefined,
-          onClick: () => workbench.setPermissionMode(mode),
-        })),
+        actions: [
+          {
+            id: "agent-perm-auto",
+            label: "Доступ: Автоматически",
+            description: "Выбирать доступ по открытой папке и возможностям модели",
+            keywords: ["auto", "доступ", "автоматически"],
+            leftSection: <SlidersHorizontal size={15} />,
+            rightSection: !permissionModeExplicit ? <Badge size="xs" variant="light" color="brand">Текущий</Badge> : undefined,
+            onClick: () => workbench.setPermissionMode(undefined),
+          },
+          ...(["agent", "read-only", "isolated"] as ExecutionMode[]).map((mode) => ({
+            id: `agent-perm-${mode}`,
+            label: `Доступ: ${AGENT_ACCESS_META[mode].label}`,
+            description: AGENT_ACCESS_META[mode].desc,
+            keywords: ["mode", "permission", "доступ", mode, AGENT_ACCESS_META[mode].label],
+            leftSection: mode === "agent"
+              ? <Wrench size={15} weight="duotone" color="var(--uya-accent-text)" />
+              : mode === "read-only"
+                ? <Eye size={15} weight="duotone" color="var(--uya-positive)" />
+                : <Lock size={15} weight="duotone" color="var(--uya-text-muted)" />,
+            rightSection: permissionModeExplicit && permissionMode === mode ? <Badge size="xs" variant="light" color="brand">Текущий</Badge> : undefined,
+            onClick: () => workbench.setPermissionMode(mode),
+          })),
+        ],
       });
     } else {
       if (chatPanes.length > 0) {
@@ -529,8 +535,7 @@ export function CommandPalette({
         leftSection: <TerminalWindow size={15} weight="duotone" />,
         rightSection: <Kbd>{formatShortcut("open-terminal")}</Kbd>,
         onClick: () => {
-          if (workbench.store.getState().uiMode === "agent") workbench.toggleTerminalDrawer();
-          else workbench.dock.openTool("terminal", "Terminal");
+          workbench.toggleTerminalDrawer();
         },
       },
       {
@@ -574,12 +579,20 @@ export function CommandPalette({
         onClick: () => setColorSchemePreference("auto"),
       },
       {
+        id: "open-settings",
+        label: "Настройки",
+        description: "Внешний вид и рабочий интерфейс",
+        keywords: ["preferences", "settings", "параметры"],
+        leftSection: <GearSix size={15} />,
+        rightSection: <Kbd>{formatShortcut("open-settings")}</Kbd>,
+        onClick: () => workbench.openSettings(),
+      },
+      {
         id: "open-providers",
-        label: "Провайдеры и локальные модели",
+        label: "Подключения",
         description: "Управление CLI-агентами, Ollama, LM Studio и своими командами",
-        keywords: ["providers", "settings", "настройки", "провайдеры"],
+        keywords: ["providers", "connections", "модели", "провайдеры"],
         leftSection: <PlugsConnected size={15} weight="duotone" />,
-        rightSection: <Kbd>{formatShortcut("open-providers")}</Kbd>,
         onClick: () => workbench.openProviders(),
       },
       {
@@ -620,7 +633,7 @@ export function CommandPalette({
     groups.push({ group: "Действия", actions: actionItems });
     return groups;
   }, [
-    uiMode, workMode, leadProviderId, leadModel, leadEffort, permissionMode,
+    uiMode, workMode, leadProviderId, leadModel, leadEffort, permissionMode, permissionModeExplicit,
     activePane, activeProvider, chatPanes, checkpoints, dock.activePaneId, gitBranch,
     onCheckForUpdates, onOpenQuickOpen, providers, verifyPresets, workbench, workspace,
   ]);

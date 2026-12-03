@@ -1,0 +1,83 @@
+@layer components {
+  .provider-connections {
+    container-type: inline-size;
+    container-name: connections;
+  }
+  .provider-connections p {
+    margin: 0 0 14px;
+    color: var(--uya-text-secondary);
+    font-size: var(--uya-text-sm);
+    line-height: 1.5;
+  }
+  .provider-connections h3,
+  .connection-catalog > summary {
+    margin: 0;
+    padding-block: 8px;
+    font-size: var(--uya-text-sm);
+    font-weight: 600;
+    color: var(--uya-text-primary);
+  }
+  .connection-catalog {
+    margin-block-start: 16px;
+  }
+  .connection-catalog > summary {
+    cursor: pointer;
+  }
+  .connection-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .connection-row {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 5px 10px;
+    padding-block: 11px;
+    border-block-start: 1px solid var(--uya-border-subtle);
+  }
+  .connection-info {
+    display: grid;
+    gap: 2px;
+    overflow-wrap: anywhere;
+  }
+  .connection-info strong {
+    font-size: var(--uya-text-md);
+    font-weight: 550;
+    color: var(--uya-text-primary);
+  }
+  .connection-info small {
+    font-size: var(--uya-text-xs);
+    color: var(--uya-text-muted);
+    line-height: 1.45;
+  }
+  .connection-capabilities summary {
+    width: fit-content;
+    cursor: pointer;
+    color: var(--uya-text-muted);
+    font-size: var(--uya-text-xs);
+    line-height: 1.6;
+  }
+  .connection-capabilities small {
+    display: block;
+  }
+  .connection-actions,
+  .connection-current {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .connection-current {
+    color: var(--uya-text-secondary);
+    font-size: var(--uya-text-xs);
+  }
+  @container connections (max-width: 520px) {
+    .connection-row {
+      grid-template-columns: 20px minmax(0, 1fr);
+    }
+    .connection-actions {
+      grid-column: 2;
+    }
+  }
+}

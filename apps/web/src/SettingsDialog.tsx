@@ -1,16 +1,21 @@
-import { useEffect, useImperativeHandle, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
-  ActionIcon, Alert, Badge, Button, Checkbox, Code, Divider, Group, Kbd,
-  Modal, NumberInput, Paper, Progress, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack, Tabs, Text, Textarea, TextInput,
+  ActionIcon, Alert, Badge, Button, Checkbox, Code, Group, Kbd,
+  Modal, NumberInput, Paper, Progress, SegmentedControl, Select, SimpleGrid, Stack, Tabs, Text, Textarea, TextInput,
 } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import {
-  ArrowClockwise, CaretRight, ChartBar, Desktop, Keyboard, Moon, PencilSimple, PlugsConnected,
-  Plus, SlidersHorizontal, Sun, Trash,
+  ChartBar, GearSix, Keyboard, PlugsConnected,
+  Plus, ShieldCheck, SlidersHorizontal, Trash,
 } from "@phosphor-icons/react";
 import type { CustomProviderInput, Provider, RoutingRule, RpcCall, UsageStats } from "@ide/protocol";
 import { errorMessage } from "./bridge";
 import { ProviderIcon } from "./components/ProviderIcon";
+import { ProviderConnections } from "./ProviderConnections";
+import { ProjectAccessSettings } from "./ProjectAccessSettings";
+import { useWorkbench, useWorkbenchState } from "./workbenchContext";
+import "./settings.css";
 import { isMac, SHORTCUTS } from "./shortcuts";
 import { SLASH_COMMANDS } from "./slashCommands";
 import { useColorScheme } from "./theme";
@@ -25,13 +30,22 @@ interface Props {
 }
 
 export interface SettingsControls {
+  showGeneral: () => void;
   showProviders: () => void;
   showRules: () => void;
   showUsage: () => void;
   showShortcuts: () => void;
 }
 
-type SettingsTab = "providers" | "rules" | "usage" | "shortcuts";
+const sections = [
+  { value: "general", label: "Общие", icon: GearSix },
+  { value: "providers", label: "Подключения", icon: PlugsConnected },
+  { value: "project", label: "Проект и доступ", icon: ShieldCheck },
+  { value: "rules", label: "Маршрутизация", icon: SlidersHorizontal },
+  { value: "usage", label: "Статистика", icon: ChartBar },
+  { value: "shortcuts", label: "Клавиши", icon: Keyboard },
+] as const;
+type SettingsTab = typeof sections[number]["value"];
 type ProviderAction = { kind: "create" } | { kind: "edit" | "remove"; provider: Provider };
 
 function CustomProviderForm({ provider, busy, onSave, onCancel }: {
@@ -64,8 +78,7 @@ function CustomProviderForm({ provider, busy, onSave, onCancel }: {
 
   return (
     <form onSubmit={submit}>
-      <Divider my="sm" />
-      <Stack gap="xs">
+      <Stack gap="sm">
         <TextInput
           label="Название"
           required
@@ -96,8 +109,11 @@ function CustomProviderForm({ provider, busy, onSave, onCancel }: {
         />
         <Checkbox
           size="xs"
-          label="Включить структурированный режим"
-          description="Команда читает запрос из stdin и возвращает ответ в stdout в локальной песочнице."
+          label="Использовать свой CLI в чате"
+          description={isMac
+            ? "Команда получает запрос через stdin и отвечает через stdout. В этом режиме macOS ограничивает запись временной папкой и блокирует сеть."
+            : "Чат с произвольным CLI доступен на macOS. В Windows его можно запустить в терминале."}
+          disabled={!isMac && !structured}
           checked={structured}
           onChange={(event) => setStructured(event.currentTarget.checked)}
         />
@@ -131,6 +147,7 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
     if (!active || !rpc) return;
     let current = true;
     setError("");
+    setStats(null);
     void rpc("runs.usage", { days: Number(days) }).then((result) => {
       if (current) setStats(result);
     }).catch((reason: unknown) => {
@@ -160,12 +177,11 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
   return (
     <Stack gap="sm">
       <Group justify="space-between" align="center">
-        <Text size="xs" c="dimmed">
-          Локальная статистика скорости, токенов и уровней рассуждения из истории SQLite.
-        </Text>
+        <Text id="settings-stats-period" size="sm" fw={500}>Период</Text>
         <SegmentedControl
           size="xs"
           value={days}
+          aria-labelledby="settings-stats-period"
           onChange={setDays}
           data={[
             { value: "7", label: "7 дн." },
@@ -178,100 +194,96 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
       {error && <Alert color="red" variant="light">{error}</Alert>}
       {!rpc && !error && <Text size="xs" c="dimmed">Подключитесь к локальному ядру, чтобы увидеть метрики.</Text>}
       {rpc && !stats && !error && <Text size="xs" c="dimmed">Загрузка метрик…</Text>}
-      {stats && (
-        <ScrollArea.Autosize mah="46vh" type="auto">
-          {!stats.byProvider.length ? (
-            <Text size="xs" c="dimmed" py="md">За последние {stats.days} дн. запусков не было.</Text>
-          ) : (
-            <Stack gap="xs">
-              <SimpleGrid cols={4} spacing="xs">
-                <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
-                  <Text size="10px" c="dimmed" tt="uppercase">Запуски</Text>
-                  <Text size="md" fw={650} ff="monospace">{stats.totalRuns}</Text>
-                </Paper>
-                <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
-                  <Text size="10px" c="dimmed" tt="uppercase">Успешно</Text>
-                  <Text size="md" fw={650} ff="monospace" c={overallSuccess >= 90 ? "teal" : "yellow"}>{overallSuccess}%</Text>
-                </Paper>
-                <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
-                  <Text size="10px" c="dimmed" tt="uppercase">Сред. TTFT</Text>
-                  <Text size="md" fw={650} ff="monospace">
-                    {overallTtft !== undefined
-                      ? overallTtft < 1000 ? `${overallTtft} мс` : `${(overallTtft / 1000).toFixed(1)} с`
+      {rpc && stats && (!stats.byProvider.length ? (
+        <Text size="xs" c="dimmed" py="md">За последние {stats.days} дн. запусков не было.</Text>
+      ) : (
+        <Stack gap="xs">
+          <SimpleGrid type="container" cols={{ base: 2, "32rem": 4 }} spacing="xs">
+            <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
+              <Text size="10px" c="dimmed" tt="uppercase">Запуски</Text>
+              <Text size="md" fw={650} ff="monospace">{stats.totalRuns}</Text>
+            </Paper>
+            <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
+              <Text size="10px" c="dimmed" tt="uppercase">Успешно</Text>
+              <Text size="md" fw={650} ff="monospace" c={overallSuccess >= 90 ? "teal" : "yellow"}>{overallSuccess}%</Text>
+            </Paper>
+            <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
+              <Text size="10px" c="dimmed" tt="uppercase">Сред. TTFT</Text>
+              <Text size="md" fw={650} ff="monospace">
+                {overallTtft !== undefined
+                  ? overallTtft < 1000 ? `${overallTtft} мс` : `${(overallTtft / 1000).toFixed(1)} с`
+                  : "—"}
+              </Text>
+            </Paper>
+            <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
+              <Text size="10px" c="dimmed" tt="uppercase">
+                {totals && totals.costUsd > 0 ? "Оценка" : "Токены"}
+              </Text>
+              <Text size="md" fw={650} ff="monospace">
+                {totals && totals.costUsd > 0
+                  ? `~$${totals.costUsd < 0.01 ? totals.costUsd.toFixed(4) : totals.costUsd.toFixed(2)}`
+                  : totals ? totals.tokens.toLocaleString() : 0}
+              </Text>
+              {overallCachePct > 0 && (
+                <Text size="10px" c="var(--uya-positive)" ff="monospace">{overallCachePct}% из кэша</Text>
+              )}
+            </Paper>
+          </SimpleGrid>
+
+          {stats.byProvider.map((row) => {
+            const rate = row.runs > 0 ? Math.round((row.succeeded / row.runs) * 100) : 0;
+            const share = stats.totalRuns > 0 ? Math.round((row.runs / stats.totalRuns) * 100) : 0;
+            const rowCachePct = row.inputTokens > 0 && row.cachedInputTokens
+              ? Math.min(100, Math.round((row.cachedInputTokens / row.inputTokens) * 100))
+              : 0;
+            const effortEntries = Object.entries(row.efforts);
+            return (
+              <Paper key={row.providerId} p="xs" withBorder radius="sm" bg="var(--uya-bg-sidebar)">
+                <Group justify="space-between" wrap="nowrap" mb={4}>
+                  <Group gap={8} wrap="nowrap">
+                    <ProviderIcon providerId={row.providerId} size={14} framed={false} />
+                    <Text size="xs" fw={620}>{row.providerName}</Text>
+                  </Group>
+                  <Group gap={6}>
+                    {row.estimatedCostUsd !== undefined && row.estimatedCostUsd > 0 && (
+                      <Badge size="xs" variant="outline" color="gray" ff="monospace">
+                        ~${row.estimatedCostUsd < 0.01 ? row.estimatedCostUsd.toFixed(4) : row.estimatedCostUsd.toFixed(2)}
+                      </Badge>
+                    )}
+                    <Badge size="xs" variant="light" color="brand">{row.runs} зап.</Badge>
+                    <Badge size="xs" variant="light" color={rate >= 90 ? "teal" : rate >= 70 ? "yellow" : "red"}>
+                      {rate}% успешно
+                    </Badge>
+                  </Group>
+                </Group>
+                <Progress value={share} aria-label={`Доля запусков: ${share}%`} size={4} color="brand" mb={6} radius="xl" />
+                <Group gap="md" wrap="wrap">
+                  <Text size="11px" c="dimmed" ff="monospace">
+                    TTFT: {row.avgTtftMs !== undefined
+                      ? row.avgTtftMs < 1000 ? `${row.avgTtftMs} мс` : `${(row.avgTtftMs / 1000).toFixed(1)} с`
                       : "—"}
                   </Text>
-                </Paper>
-                <Paper p="xs" withBorder bg="var(--uya-bg-sidebar)">
-                  <Text size="10px" c="dimmed" tt="uppercase">
-                    {totals && totals.costUsd > 0 ? "Оценка" : "Токены"}
+                  <Text size="11px" c="dimmed" ff="monospace">
+                    Вход: {row.inputTokens.toLocaleString()}{rowCachePct > 0 ? ` (${rowCachePct}% кэш)` : ""}
                   </Text>
-                  <Text size="md" fw={650} ff="monospace">
-                    {totals && totals.costUsd > 0
-                      ? `~$${totals.costUsd < 0.01 ? totals.costUsd.toFixed(4) : totals.costUsd.toFixed(2)}`
-                      : totals ? totals.tokens.toLocaleString() : 0}
+                  <Text size="11px" c="dimmed" ff="monospace">
+                    Выход: {row.outputTokens.toLocaleString()}
                   </Text>
-                  {overallCachePct > 0 && (
-                    <Text size="10px" c="var(--uya-positive)" ff="monospace">{overallCachePct}% из кэша</Text>
-                  )}
-                </Paper>
-              </SimpleGrid>
-
-              {stats.byProvider.map((row) => {
-                const rate = row.runs > 0 ? Math.round((row.succeeded / row.runs) * 100) : 0;
-                const share = stats.totalRuns > 0 ? Math.round((row.runs / stats.totalRuns) * 100) : 0;
-                const rowCachePct = row.inputTokens > 0 && row.cachedInputTokens
-                  ? Math.min(100, Math.round((row.cachedInputTokens / row.inputTokens) * 100))
-                  : 0;
-                const effortEntries = Object.entries(row.efforts);
-                return (
-                  <Paper key={row.providerId} p="xs" withBorder radius="sm" bg="var(--uya-bg-sidebar)">
-                    <Group justify="space-between" wrap="nowrap" mb={4}>
-                      <Group gap={8} wrap="nowrap">
-                        <ProviderIcon providerId={row.providerId} size={14} framed={false} />
-                        <Text size="xs" fw={620}>{row.providerName}</Text>
-                      </Group>
-                      <Group gap={6}>
-                        {row.estimatedCostUsd !== undefined && row.estimatedCostUsd > 0 && (
-                          <Badge size="xs" variant="outline" color="gray" ff="monospace">
-                            ~${row.estimatedCostUsd < 0.01 ? row.estimatedCostUsd.toFixed(4) : row.estimatedCostUsd.toFixed(2)}
-                          </Badge>
-                        )}
-                        <Badge size="xs" variant="light" color="brand">{row.runs} зап.</Badge>
-                        <Badge size="xs" variant="light" color={rate >= 90 ? "teal" : rate >= 70 ? "yellow" : "red"}>
-                          {rate}% ok
-                        </Badge>
-                      </Group>
-                    </Group>
-                    <Progress value={share} size={4} color="brand" mb={6} radius="xl" />
-                    <Group gap="md" wrap="wrap">
-                      <Text size="11px" c="dimmed" ff="monospace">
-                        TTFT: {row.avgTtftMs !== undefined
-                          ? row.avgTtftMs < 1000 ? `${row.avgTtftMs} мс` : `${(row.avgTtftMs / 1000).toFixed(1)} с`
-                          : "—"}
-                      </Text>
-                      <Text size="11px" c="dimmed" ff="monospace">
-                        Вход: {row.inputTokens.toLocaleString()}{rowCachePct > 0 ? ` (${rowCachePct}% кэш)` : ""}
-                      </Text>
-                      <Text size="11px" c="dimmed" ff="monospace">
-                        Выход: {row.outputTokens.toLocaleString()} tok
-                      </Text>
-                    </Group>
-                    {effortEntries.length > 0 && (
-                      <Group gap={4} mt={6} wrap="wrap">
-                        {effortEntries.map(([level, count]) => (
-                          <Badge key={level} size="xs" variant="outline" color="gray" radius="sm">
-                            {level}: {count}
-                          </Badge>
-                        ))}
+                </Group>
+                {effortEntries.length > 0 && (
+                  <Group gap={4} mt={6} wrap="wrap">
+                    {effortEntries.map(([level, count]) => (
+                      <Badge key={level} size="xs" variant="outline" color="gray" radius="sm">
+                        {level}: {count}
+                      </Badge>
+                    ))}
                       </Group>
                     )}
                   </Paper>
                 );
               })}
             </Stack>
-          )}
-        </ScrollArea.Autosize>
-      )}
+          ))}
     </Stack>
   );
 }
@@ -280,36 +292,47 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
   controls: React.RefObject<SettingsControls | null>;
 }) {
   const [opened, setOpened] = useState(false);
-  const [tab, setTab] = useState<SettingsTab>("providers");
-  const { preference: themePreference, system: systemTheme, setPreference: setThemePreference } = useColorScheme();
+  const [tab, setTab] = useState<SettingsTab>("general");
+  const { setUiMode } = useWorkbench();
+  const uiMode = useWorkbenchState((state) => state.uiMode);
+  const { preference: themePreference, setPreference: setThemePreference } = useColorScheme();
+  const compact = useMediaQuery("(max-width: 700px)");
+  const bodyRef = useRef<HTMLDivElement>(null);
   const [action, setAction] = useState<ProviderAction | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ section: SettingsTab; message: string } | null>(null);
   const [draft, setDraft] = useState<RoutingRule[]>([]);
   const candidates = providers.filter((provider) => provider.available && provider.structured);
 
   function open(nextTab: SettingsTab) {
     setTab(nextTab);
-    setAction(null);
-    setError("");
-    setDraft(rules);
+    if (!opened) {
+      setAction(null);
+      setError(null);
+      setDraft(rules);
+    }
     setOpened(true);
   }
 
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [tab, action?.kind]);
+
   useImperativeHandle(controls, () => ({
+    showGeneral: () => open("general"),
     showProviders: () => open("providers"),
     showRules: () => open("rules"),
     showUsage: () => open("usage"),
     showShortcuts: () => open("shortcuts"),
-  }), [rules]);
+  }), [opened, rules]);
 
   async function perform(operation: () => Promise<unknown>) {
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       await operation();
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError({ section: tab, message: errorMessage(reason) });
     } finally {
       setBusy(false);
     }
@@ -329,6 +352,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
     if (!rpc || busy) return;
     void perform(async () => {
       await rpc("providers.remove", { id: provider.id });
+      setDraft((current) => current.filter((rule) => rule.providerId !== provider.id));
       setAction(null);
       await onRefresh();
     });
@@ -339,221 +363,92 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
   }
 
   const shortcutCategories = ["Навигация", "Чат и агенты", "Рабочая область"] as const;
-  const title = action?.kind === "remove"
-    ? `Удалить ${action.provider.name}?`
-    : tab === "providers"
-      ? "Настройки и провайдеры"
-      : tab === "rules"
-        ? "Правила маршрутизации"
-        : tab === "usage"
-          ? "Статистика и скорость"
-          : "Горячие клавиши";
+  const heading = sections.find((section) => section.value === tab)!.label;
 
   return (
     <Modal
       opened={opened}
       onClose={() => setOpened(false)}
-      title={title}
+      title="Настройки"
       closeButtonProps={{ "aria-label": "Закрыть настройки" }}
-      size={660}
+      size="58rem"
+      centered
+      classNames={{ content: "preferences-window", header: "preferences-header", body: "preferences-body", title: "preferences-title" }}
     >
-      {action?.kind === "remove" ? (
-        <Stack gap="md" pt="sm">
-          <Text size="xs" c="dimmed">
-            Провайдер и связанные с ним правила маршрутизации будут удалены.
-          </Text>
-          {error && <Alert color="red" variant="light">{error}</Alert>}
-          <Group justify="flex-end" gap="xs">
-            <Button variant="default" disabled={busy} onClick={() => setAction(null)}>Отмена</Button>
-            <Button color="red" variant="light" loading={busy} onClick={() => removeProvider(action.provider)}>
-              Удалить провайдер
-            </Button>
-          </Group>
-        </Stack>
-      ) : (
-        <Stack gap="sm">
-          <Group
-            justify="space-between"
-            align="center"
-            gap="sm"
-            wrap="wrap"
-            px="xs"
-            py={8}
-            style={{
-              borderRadius: "var(--uya-radius-md)",
-              border: "1px solid var(--uya-border-subtle)",
-              background: "var(--uya-bg-sidebar)",
-            }}
-          >
-            <div>
-              <Text size="xs" fw={600}>Тема интерфейса</Text>
-              <Text size="xs" c="dimmed">
-                {themePreference === "auto"
-                  ? `Как в системе (сейчас ${systemTheme === "dark" ? "тёмная" : "светлая"})`
-                  : themePreference === "light"
-                    ? "Закреплена светлая тема"
-                    : "Закреплена тёмная тема"}
-              </Text>
+      <Tabs
+        className="preferences-layout"
+        value={tab}
+        onChange={(value) => {
+          const section = sections.find((item) => item.value === value);
+          if (section) setTab(section.value);
+        }}
+        orientation={compact ? "horizontal" : "vertical"}
+        variant="pills"
+      >
+        <Tabs.List className="preferences-nav" aria-label="Разделы настроек">
+          {sections.map(({ value, label, icon: Icon }) => (
+            <Tabs.Tab key={value} value={value} className="preferences-nav-item" data-autofocus={value === tab || undefined}
+              leftSection={<Icon size={16} aria-hidden="true" />}>
+              {label}
+            </Tabs.Tab>
+          ))}
+        </Tabs.List>
+
+        <div className="preferences-page" ref={bodyRef} role="region" aria-labelledby="settings-page-heading" tabIndex={0}>
+          <h2 className="preferences-heading" id="settings-page-heading">{heading}</h2>
+          {error?.section === tab && <Alert color="red" role="alert" variant="light" mb="sm">{error.message}</Alert>}
+
+          <Tabs.Panel value="general">
+            <div className="preferences-row">
+              <div className="preferences-row-copy">
+                <strong id="preferences-theme-label">Тема интерфейса</strong>
+              </div>
+              <SegmentedControl size="sm" value={themePreference} aria-labelledby="preferences-theme-label"
+                onChange={(value) => setThemePreference(value as ColorSchemePreference)}
+                data={[{ value: "auto", label: "Системная" }, { value: "light", label: "Светлая" }, { value: "dark", label: "Тёмная" }]}
+              />
             </div>
-            <SegmentedControl
-              size="xs"
-              value={themePreference}
-              onChange={(value) => setThemePreference(value as ColorSchemePreference)}
-              aria-label="Тема интерфейса"
-              data={[
-                {
-                  value: "auto",
-                  label: (
-                    <Group gap={5} wrap="nowrap">
-                      <Desktop size={12} aria-hidden="true" />
-                      <span>Система</span>
-                    </Group>
-                  ),
-                },
-                {
-                  value: "light",
-                  label: (
-                    <Group gap={5} wrap="nowrap">
-                      <Sun size={12} aria-hidden="true" />
-                      <span>Светлая</span>
-                    </Group>
-                  ),
-                },
-                {
-                  value: "dark",
-                  label: (
-                    <Group gap={5} wrap="nowrap">
-                      <Moon size={12} aria-hidden="true" />
-                      <span>Тёмная</span>
-                    </Group>
-                  ),
-                },
-              ]}
-            />
-          </Group>
-
-          <Tabs
-            color="ink"
-            value={tab}
-            onChange={(value) => {
-              if (value) setTab(value as SettingsTab);
-              setAction(null);
-              setError("");
-            }}
-          >
-          <Tabs.List mb="sm">
-            <Tabs.Tab value="providers" leftSection={<PlugsConnected size={14} weight="duotone" />}>
-              Провайдеры
-            </Tabs.Tab>
-            <Tabs.Tab value="rules" leftSection={<SlidersHorizontal size={14} weight="duotone" />}>
-              Правила
-            </Tabs.Tab>
-            <Tabs.Tab value="usage" leftSection={<ChartBar size={14} weight="duotone" />}>
-              Статистика
-            </Tabs.Tab>
-            <Tabs.Tab value="shortcuts" leftSection={<Keyboard size={14} weight="duotone" />}>
-              Клавиши
-            </Tabs.Tab>
-          </Tabs.List>
-
-          {error && <Alert color="red" variant="light" mb="sm">{error}</Alert>}
+            <div className="preferences-row">
+              <div className="preferences-row-copy">
+                <strong id="preferences-layout-label">Рабочий интерфейс</strong>
+                <p>{uiMode === "agent" ? "Чат с панелью файлов и изменений." : "Редактор с отдельными панелями чатов и терминала."}</p>
+              </div>
+              <SegmentedControl size="sm" value={uiMode} aria-labelledby="preferences-layout-label"
+                onChange={(value) => setUiMode(value === "classic" ? "classic" : "agent")}
+                data={[{ value: "agent", label: "Агент" }, { value: "classic", label: "Классический" }]}
+              />
+            </div>
+          </Tabs.Panel>
 
           <Tabs.Panel value="providers">
-            <Text size="xs" c="dimmed" mb="xs">
-              Установленные CLI-агенты, локальные серверы (Ollama / LM Studio / llama.cpp) и доступные модели.
-            </Text>
-            <ScrollArea.Autosize mah="46vh" type="auto" offsetScrollbars>
-              <Stack gap={0}>
-                {providers.map((provider) => (
-                  <div className="provider-row" key={provider.id}>
-                    <span className={`state-dot ${provider.available ? "connected" : ""}`} />
-                    <ProviderIcon providerId={provider.id} size={16} />
-                    <div className="provider-row-info">
-                      <strong>{provider.name}</strong>
-                      <small>
-                        {provider.detail
-                          ? provider.detail
-                          : provider.models?.length
-                            ? `${provider.models.length} мод.${provider.defaultModel ? ` · по умолч. ${provider.defaultModel}` : ""}`
-                            : provider.command}
-                        {provider.available && provider.supportedModes && provider.supportedModes.length > 1
-                          ? ` · ${provider.supportedModes.includes("agent") ? "Чтение и Агент" : "Чтение"}`
-                          : ""}
-                        {provider.available && provider.supportsImageInput ? " · Фото" : ""}
-                        {provider.available && provider.supportsDocumentInput ? " · PDF" : ""}
-                        {provider.available && provider.supportsPersistentSession ? " · Сессия" : ""}
-                      </small>
-                    </div>
-                    <Badge
-                      size="xs"
-                      variant="light"
-                      color={provider.available ? (provider.structured ? "brand" : "gray") : "red"}
-                    >
-                      {provider.structured && provider.terminal
-                        ? "Чат · TUI"
-                        : provider.structured
-                          ? "Чат"
-                          : provider.terminal
-                            ? "Терминал"
-                            : "Недоступен"}
-                    </Badge>
-                    <Group gap={2} justify="flex-end" wrap="nowrap">
-                      {provider.id.startsWith("custom-") && (
-                        <>
-                          <ActionIcon
-                            aria-label={`Изменить ${provider.name}`}
-                            disabled={busy || !rpc}
-                            onClick={() => setAction({ kind: "edit", provider })}
-                          >
-                            <PencilSimple size={14} />
-                          </ActionIcon>
-                          <ActionIcon
-                            color="red"
-                            aria-label={`Удалить ${provider.name}`}
-                            disabled={busy || !rpc}
-                            onClick={() => setAction({ kind: "remove", provider })}
-                          >
-                            <Trash size={14} />
-                          </ActionIcon>
-                        </>
-                      )}
-                    </Group>
-                  </div>
-                ))}
-                {!providers.length && <Text size="xs" c="dimmed" py="md">Провайдеры не найдены.</Text>}
+            {action?.kind === "remove" ? (
+              <Stack gap="sm">
+                <Text fw={600}>Удалить {action.provider.name}?</Text>
+                <Text size="sm" c="dimmed">Также будут удалены правила маршрутизации для этого подключения.</Text>
+                <Group justify="flex-end">
+                  <Button variant="default" disabled={busy} onClick={() => setAction(null)}>Отмена</Button>
+                  <Button color="red" loading={busy} onClick={() => removeProvider(action.provider)}>Удалить</Button>
+                </Group>
               </Stack>
-            </ScrollArea.Autosize>
-
-            {action && (
-              <CustomProviderForm
-                key={action.kind === "edit" ? action.provider.id : "create"}
-                provider={action.kind === "edit" ? action.provider : undefined}
-                onSave={saveProvider}
-                onCancel={() => setAction(null)}
-                busy={busy}
-              />
+            ) : action ? (
+              <>
+                <h3 className="preferences-subheading">{action.kind === "create" ? "Добавить свой CLI" : "Изменить подключение"}</h3>
+                <CustomProviderForm key={action.kind === "edit" ? action.provider.id : "create"}
+                  provider={action.kind === "edit" ? action.provider : undefined}
+                  onSave={saveProvider} onCancel={() => setAction(null)} busy={busy} />
+              </>
+            ) : (
+              <ProviderConnections providers={providers} rpcAvailable={Boolean(rpc)} busy={busy}
+                onRefresh={() => { if (rpc && !busy) void perform(onRefresh); }}
+                onCreate={() => setAction({ kind: "create" })}
+                onEdit={(provider) => setAction({ kind: "edit", provider })}
+                onRemove={(provider) => setAction({ kind: "remove", provider })}
+                onClose={() => setOpened(false)} />
             )}
+          </Tabs.Panel>
 
-            {!action && (
-              <Group justify="flex-end" gap="xs" pt="md" mt="xs" style={{ borderTop: "1px solid var(--uya-border-subtle)" }}>
-                <Button
-                  variant="default"
-                  leftSection={<ArrowClockwise size={14} />}
-                  disabled={busy || !rpc}
-                  onClick={() => void perform(onRefresh)}
-                >
-                  Обновить
-                </Button>
-                <Button
-                  color="brand"
-                  leftSection={<Plus size={14} weight="bold" />}
-                  disabled={busy || !rpc}
-                  onClick={() => setAction({ kind: "create" })}
-                >
-                  Свой CLI
-                </Button>
-              </Group>
-            )}
+          <Tabs.Panel value="project">
+            <ProjectAccessSettings onClose={() => setOpened(false)} />
           </Tabs.Panel>
 
           <Tabs.Panel value="rules">
@@ -570,46 +465,45 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                 });
               }}
             >
-              <ScrollArea.Autosize mah="46vh" type="auto">
-                <Stack gap="xs">
-                  {!draft.length && (
-                    <Text size="xs" c="dimmed" py="sm">Правил пока нет — используется выбранный провайдер.</Text>
-                  )}
-                  {draft.map((rule, index) => {
-                    const providerOptions = [
-                      ...(!candidates.some((item) => item.id === rule.providerId)
-                        ? [{ value: rule.providerId, label: rule.providerId }]
-                        : []),
-                      ...candidates.map((provider) => ({ value: provider.id, label: provider.name })),
-                    ];
-                    return (
-                      <Paper key={index} p="xs" withBorder radius="sm" bg="var(--uya-bg-sidebar)">
-                        <div className="rule-row-mantine">
-                          <TextInput
-                            label="Тег"
-                            size="xs"
-                            value={rule.tag ?? ""}
-                            onChange={(event) => updateRule(index, { tag: event.currentTarget.value || undefined })}
+              <Stack gap="sm">
+                {!draft.length && (
+                  <Text size="xs" c="dimmed" py="sm">Правил пока нет — используется выбранный провайдер.</Text>
+                )}
+                {draft.map((rule, index) => {
+                  const providerOptions = [
+                    ...(!candidates.some((item) => item.id === rule.providerId)
+                      ? [{ value: rule.providerId, label: rule.providerId }]
+                      : []),
+                    ...candidates.map((provider) => ({ value: provider.id, label: provider.name })),
+                  ];
+                  return (
+                    <Paper key={index} p="xs" withBorder radius="sm" bg="var(--uya-bg-sidebar)">
+                      <div className="rule-row-mantine">
+                        <TextInput
+                          label="Тег"
+                          size="xs"
+                          value={rule.tag ?? ""}
+                          onChange={(event) => updateRule(index, { tag: event.currentTarget.value || undefined })}
+                        />
+                        <TextInput
+                          label="Расширение"
+                          size="xs"
+                          placeholder=".ts"
+                          value={rule.extension ?? ""}
+                          onChange={(event) => updateRule(index, { extension: event.currentTarget.value || undefined })}
+                        />
+                        <NumberInput
+                          label="Мин. символов"
+                          size="xs"
+                          min={0}
+                          hideControls
+                          value={rule.minContextChars ?? ""}
+                          onChange={(value) => updateRule(index, {
+                            minContextChars: value === "" ? undefined : Number(value),
+                          })}
                           />
-                          <TextInput
-                            label="Расширение"
-                            size="xs"
-                            placeholder=".ts"
-                            value={rule.extension ?? ""}
-                            onChange={(event) => updateRule(index, { extension: event.currentTarget.value || undefined })}
-                          />
-                          <NumberInput
-                            label="Мин. символов"
-                            size="xs"
-                            min={0}
-                            hideControls
-                            value={rule.minContextChars ?? ""}
-                            onChange={(value) => updateRule(index, {
-                              minContextChars: value === "" ? undefined : Number(value),
-                            })}
-                          />
-                          <CaretRight size={14} weight="bold" style={{ marginBottom: 8, color: "var(--uya-text-muted)" }} />
                           <Select
+                            className="preferences-rule-provider"
                             label="Провайдер"
                             size="xs"
                             value={rule.providerId}
@@ -618,9 +512,9 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                           />
                           <ActionIcon
                             color="red"
+                            className="preferences-rule-remove"
                             aria-label={`Удалить правило ${index + 1}`}
                             onClick={() => setDraft((current) => current.filter((_, i) => i !== index))}
-                            style={{ marginBottom: 2 }}
                           >
                             <Trash size={14} />
                           </ActionIcon>
@@ -628,8 +522,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                       </Paper>
                     );
                   })}
-                </Stack>
-              </ScrollArea.Autosize>
+              </Stack>
               <Group justify="flex-end" gap="xs" pt="md" mt="xs" style={{ borderTop: "1px solid var(--uya-border-subtle)" }}>
                 <Button
                   variant="default"
@@ -651,38 +544,35 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
           </Tabs.Panel>
 
           <Tabs.Panel value="shortcuts">
-            <ScrollArea.Autosize mah="52vh" type="auto" offsetScrollbars>
-              <Stack gap="md" pr="xs">
-                {shortcutCategories.map((category) => (
-                  <section className="shortcut-section" key={category}>
-                    <h3>{category}</h3>
-                    {SHORTCUTS.filter((item) => item.category === category).map((item) => (
-                      <div className="shortcut-row" key={item.id}>
-                        <span>{item.label}</span>
-                        <Group gap={4} wrap="nowrap">
-                          {(isMac ? item.mac : item.other).map((keycap) => (
-                            <Kbd key={keycap}>{keycap}</Kbd>
-                          ))}
-                        </Group>
-                      </div>
-                    ))}
-                  </section>
-                ))}
-                <section className="shortcut-section">
-                  <h3>Команды в поле ввода (/)</h3>
-                  {SLASH_COMMANDS.map((cmd) => (
-                    <div className="shortcut-row" key={cmd.name}>
-                      <span>{cmd.description}</span>
-                      <Code>{cmd.usage}</Code>
+            <Stack gap="lg">
+              {shortcutCategories.map((category) => (
+                <section className="shortcut-section" key={category}>
+                  <h3>{category}</h3>
+                  {SHORTCUTS.filter((item) => item.category === category).map((item) => (
+                    <div className="shortcut-row" key={item.id}>
+                      <span>{item.label}</span>
+                      <Group gap={4} wrap="nowrap">
+                        {(isMac ? item.mac : item.other).map((keycap) => (
+                          <Kbd key={keycap}>{keycap}</Kbd>
+                        ))}
+                      </Group>
                     </div>
                   ))}
                 </section>
-              </Stack>
-            </ScrollArea.Autosize>
+              ))}
+              <section className="shortcut-section">
+                <h3>Команды в поле ввода (/)</h3>
+                {SLASH_COMMANDS.map((cmd) => (
+                  <div className="shortcut-row" key={cmd.name}>
+                    <span>{cmd.description}</span>
+                    <Code>{cmd.usage}</Code>
+                  </div>
+                ))}
+              </section>
+            </Stack>
           </Tabs.Panel>
-        </Tabs>
-        </Stack>
-      )}
+        </div>
+      </Tabs>
     </Modal>
   );
 }

@@ -621,6 +621,9 @@ test("RPC dispatches large media and local file paths, rejects protected paths, 
       .toMatchObject([{ id, workspacePath, title: "Media review" }]);
     expect((await rpc("runs.renameConversation", { id, title: "Other", workspacePath: activePath })).error?.code).toBe(-32004);
     expect((await rpc("runs.renameConversation", { id: "missing", title: "Missing", workspacePath })).error?.code).toBe(-32004);
+    expect((await rpc("workspace.close", { path: workspacePath })).error?.code).toBe(-32009);
+    expect((await rpc("workspace.close", { path: activePath })).result).toBeNull();
+    expect((await rpc("workspace.close", { path: activePath })).result).toBeNull();
   } finally {
     await server?.close();
     serve.mockRestore();

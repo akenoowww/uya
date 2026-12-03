@@ -85,7 +85,7 @@
   <text x="680" y="333" class="sans" font-size="10.5" fill="#9ea2b2">• Hardened Git client</text>
   <text x="680" y="349" class="sans" font-size="10.5" fill="#9ea2b2">• Async Verify runner</text>
   <text x="680" y="365" class="sans" font-size="10.5" fill="#9ea2b2">• Pre-run checkpoints</text>
-  <text x="680" y="381" class="sans" font-size="10.5" fill="#9ea2b2">• Secret env stripping</text>
+  <text x="680" y="381" class="sans" font-size="10.5" fill="#9ea2b2">• Capped verify output</text>
 
   <rect x="876" y="296" width="200" height="96" rx="7" fill="#14151a" stroke="#2f323d" />
   <text x="888" y="315" class="sans" font-size="11.5" font-weight="650" fill="#eceef4">SQLite schema v6 + Runtimes</text>

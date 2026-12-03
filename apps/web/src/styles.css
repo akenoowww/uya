@@ -2327,8 +2327,28 @@
     text-overflow: ellipsis;
   }
 
-  .composer-connect {
-    color: var(--uya-accent-text);
+  .composer-setup {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    padding: 12px 16px;
+    margin-block-end: 8px;
+    border: 1px solid var(--uya-border-subtle);
+    border-radius: var(--uya-radius-lg);
+    background: var(--uya-bg-sidebar);
+    font-size: var(--uya-text-sm);
+  }
+
+  .composer-setup p {
+    margin: 3px 0 0;
+    color: var(--uya-text-muted);
+  }
+
+  .agent-first-project {
+    display: flex;
+    justify-content: center;
   }
 
   @container composer (max-width: 530px) {
@@ -2788,23 +2808,61 @@
     background: var(--uya-bg-canvas);
   }
 
-  /* Collapsible Bottom Terminal Drawer */
-  .agent-terminal-drawer {
-    flex: 0 0 220px;
-    block-size: 220px;
+  /* The terminal occupies the same right-hand workspace as the inspector. */
+  .right-panel-slot[hidden],
+  .agent-sidebar[hidden],
+  .sidebar[hidden],
+  .workspace-terminal-side[hidden],
+  .agent-terminal-body[hidden] {
+    display: none;
+  }
+
+  .workspace-terminal-side {
     display: flex;
+    flex: 0 1 clamp(24rem, 40vw, 46rem);
     flex-direction: column;
-    border-block: 1px solid var(--uya-border-subtle);
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow: hidden;
+    border-inline-start: 1px solid var(--uya-border-subtle);
     background: var(--terminal-background);
+  }
+
+  .workspace-terminal-side.wide {
+    flex-basis: clamp(30rem, 54vw, 60rem);
+  }
+
+  .workspace-shell[data-terminal-open="true"] .sidebar {
+    max-inline-size: min(23vw, 20rem);
+  }
+
+  .workspace-terminal-side .terminal-panel {
+    flex: 1;
+    inline-size: 100%;
+  }
+
+  .workspace-terminal-side .terminal-viewport {
+    box-sizing: border-box;
+    inline-size: 100%;
   }
 
   .agent-terminal-head {
     display: flex;
+    min-block-size: 2.5rem;
     align-items: center;
     justify-content: space-between;
     padding: 4px 12px;
     border-block-end: 1px solid var(--uya-border-subtle);
     flex-shrink: 0;
+  }
+
+  .agent-terminal-head > :first-child {
+    min-inline-size: 0;
+  }
+
+  .agent-terminal-head .mantine-NativeSelect-root {
+    min-inline-size: 0;
+    max-inline-size: 15rem;
   }
 
   .agent-terminal-body {
@@ -2860,6 +2918,11 @@
   }
 
   /* Responsive & Accessibility Media Queries */
+  @media (max-width: 1040px) {
+    .workspace-terminal-side { flex-basis: 49%; }
+    .workspace-terminal-side.wide { flex-basis: 58%; }
+  }
+
   @media (max-width: 1020px) {
     .right-panel-slot {
       flex: 0 0 264px;

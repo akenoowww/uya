@@ -10,6 +10,7 @@ import {
 } from "@phosphor-icons/react";
 import type { ExecutionMode, SynapseCallInfo } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
+import { AGENT_ACCESS_META } from "./AccessModePicker";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { EFFORT_META, resolveSupportedEfforts } from "./EffortPicker";
 import { MentionMenu } from "./MentionMenu";
@@ -30,12 +31,6 @@ function formatElapsedClock(ms: number): string {
   const secs = totalSec % 60;
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
-
-const PERM_LABELS: Record<ExecutionMode, { label: string; desc: string }> = {
-  agent: { label: "Агент", desc: "Разрешить правки файлов и доступные инструменты" },
-  "read-only": { label: "Только чтение", desc: "Читать файлы и искать по проекту" },
-  isolated: { label: "Изолированно", desc: "Работать в изолированной среде" },
-};
 
 const WORK_MODES = [
   { id: "team", label: "Команда", Icon: UsersThree, description: "Ведущая модель может привлекать участников" },
@@ -230,10 +225,10 @@ export function UnifiedComposer() {
   const permissions = executionProviders.map((provider) => resolveAccessMode(provider, requestedPerm, Boolean(workspace)));
   const mixedPermissions = new Set(permissions).size > 1;
   const effectivePerm = permissions[0] ?? requestedPerm;
-  const permissionLabel = mixedPermissions ? "По моделям" : PERM_LABELS[effectivePerm].label;
+  const permissionLabel = mixedPermissions ? "По моделям" : AGENT_ACCESS_META[effectivePerm].label;
   const permissionDescription = mixedPermissions
-    ? executionProviders.map((provider, i) => `${provider.name} — ${PERM_LABELS[permissions[i]].label}`).join(", ")
-    : PERM_LABELS[effectivePerm].desc;
+    ? executionProviders.map((provider, i) => `${provider.name} — ${AGENT_ACCESS_META[permissions[i]].label}`).join(", ")
+    : AGENT_ACCESS_META[effectivePerm].desc;
   const effectiveLeadModel = resolveModel(lead, lead?.id === leadProviderId ? leadModel : undefined);
   const displayLeadModel = effectiveLeadModel ?? lead?.defaultModel ?? lead?.models?.[0];
   const leadSupportedEfforts = useMemo(
@@ -377,6 +372,18 @@ export function UnifiedComposer() {
           >
             <Text size="xs" c="var(--uya-danger)">{error}</Text>
           </Alert>
+        )}
+
+        {bridge && providersReady && availableStructured.length === 0 && (
+          <div className="composer-setup">
+            <div>
+              <strong>Подключите инструмент для чата</strong>
+              <p>Выберите установленный CLI или запустите локальный сервер с моделью.</p>
+            </div>
+            <Button size="xs" variant="default" leftSection={<PlugsConnected size={15} />} onClick={openProviders}>
+              Открыть подключения
+            </Button>
+          </div>
         )}
 
         {dockedStatus && (
@@ -641,12 +648,6 @@ export function UnifiedComposer() {
                   </Popover>
                 )}
 
-                {bridge && providersReady && availableStructured.length === 0 && (
-                  <UnstyledButton className="composer-chip composer-connect" onClick={openProviders}>
-                    <PlugsConnected size={15} aria-hidden="true" />
-                    Подключить модель
-                  </UnstyledButton>
-                )}
               </div>
 
               <div className="composer-actions">
@@ -671,14 +672,21 @@ export function UnifiedComposer() {
                   </Menu.Target>
                   <Menu.Dropdown>
                     <Menu.Label>Разрешённый доступ</Menu.Label>
+                    <Menu.Item
+                      rightSection={!permissionModeExplicit ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
+                      onClick={() => setPermissionMode(undefined)}
+                    >
+                      <Text size="xs" fw={500}>Автоматически</Text>
+                      <Text size="xs" c="dimmed">По открытой папке и возможностям модели</Text>
+                    </Menu.Item>
                     {(["agent", "read-only", "isolated"] as ExecutionMode[]).map((mode) => (
                       <Menu.Item
                         key={mode}
-                        rightSection={requestedPerm === mode ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
+                        rightSection={permissionModeExplicit && requestedPerm === mode ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
                         onClick={() => setPermissionMode(mode)}
                       >
-                        <Text size="xs" fw={500}>{PERM_LABELS[mode].label}</Text>
-                        <Text size="xs" c="dimmed">{PERM_LABELS[mode].desc}</Text>
+                        <Text size="xs" fw={500}>{AGENT_ACCESS_META[mode].label}</Text>
+                        <Text size="xs" c="dimmed">{AGENT_ACCESS_META[mode].desc}</Text>
                       </Menu.Item>
                     ))}
                     {(mixedPermissions || effectivePerm !== requestedPerm) && (

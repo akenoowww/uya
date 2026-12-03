@@ -20,10 +20,10 @@ interface ProjectGroup {
   threads: ConversationSummary[];
 }
 
-export function AgentSidebar() {
+export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
   const {
     core, pickProject, closeProject, startNewThread, startNewThreadInProject, openThread,
-    renameConversation, openTeamModal, openSynapse, openProviders,
+    renameConversation, openTeamModal, openSynapse, openSettings,
   } = useWorkbench();
   const searchInput = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState("");
@@ -94,7 +94,7 @@ export function AgentSidebar() {
   }, [allConversations, filter, recentWorkspaces, workspace]);
 
   return (
-    <aside className="agent-sidebar" aria-label="Проекты и задачи">
+    <aside hidden={hidden} className="agent-sidebar" aria-label="Проекты и задачи">
       <div className="agent-sidebar-top">
         <UnstyledButton className="sidebar-new-chat" onClick={startNewThread}>
           <Group gap={8} justify="space-between" wrap="nowrap" style={{ width: "100%" }}>
@@ -355,7 +355,7 @@ export function AgentSidebar() {
           </Menu.Dropdown>
         </Menu>
         <Group gap={4} wrap="nowrap" align="center">
-          <UnstyledButton className="sidebar-nav-item" style={{ flex: 1, minWidth: 0 }} onClick={openProviders}>
+          <UnstyledButton className="sidebar-nav-item" style={{ flex: 1, minWidth: 0 }} onClick={openSettings}>
             <Group gap={8} justify="space-between" wrap="nowrap" style={{ width: "100%" }}>
               <Group gap={8} wrap="nowrap">
                 <GearSix size={14} weight="regular" />

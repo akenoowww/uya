@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import {
-  Button, Checkbox, Divider, Group, Modal, SegmentedControl, Select, Stack, Text, UnstyledButton,
+  Button, Checkbox, Divider, Group, Modal, Select, Stack, Text, UnstyledButton,
 } from "@mantine/core";
 import { Crown, PlugsConnected, Sparkle } from "@phosphor-icons/react";
 import type { EffortLevel } from "@ide/protocol";
@@ -11,15 +11,14 @@ import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
   providerDefaultRole, resolveLeadProvider, resolveModel, resolveRaceProviders, resolveTeamProviders,
 } from "../workbenchStore";
-import type { UiLayoutMode } from "../workbenchStore";
 
 export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () => void }) {
   const {
-    setLeadProvider, toggleTeamProvider, toggleRaceProvider, setUiMode, openSynapse, openProviders,
+    setLeadProvider, toggleTeamProvider, toggleRaceProvider, openSynapse, openProviders,
   } = useWorkbench();
 
   const {
-    providers, leadProviderId, leadModel, leadEffort, teamProviderIds, raceProviderIds, uiMode,
+    providers, leadProviderId, leadModel, leadEffort, teamProviderIds, raceProviderIds,
   } = useWorkbenchState(useShallow((state) => ({
     providers: state.providers,
     leadProviderId: state.leadProviderId,
@@ -27,7 +26,6 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
     leadEffort: state.leadEffort,
     teamProviderIds: state.teamProviderIds,
     raceProviderIds: state.raceProviderIds,
-    uiMode: state.uiMode,
   })));
 
   const availableStructured = useMemo(
@@ -196,22 +194,6 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
 
         <Divider color="var(--uya-border-subtle)" />
 
-        <Group justify="space-between" align="center" wrap="wrap" gap="xs">
-          <Stack gap={2}>
-            <Text size="xs" fw={500}>Режим интерфейса</Text>
-            <Text size="xs" c="dimmed">Новый единый экран или классические сплиты</Text>
-          </Stack>
-          <SegmentedControl
-            size="xs"
-            value={uiMode}
-            onChange={(val) => setUiMode(val as UiLayoutMode)}
-            data={[
-              { value: "agent", label: "Единый" },
-              { value: "classic", label: "Сплиты" },
-            ]}
-          />
-        </Group>
-
         <Group justify="space-between" pt={4}>
           <Group gap={6}>
             <Button
@@ -224,7 +206,7 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
                 openSynapse("matrix");
               }}
             >
-              Рейтинг Elo (Pro)
+              Рейтинг моделей
             </Button>
             <Button
               size="compact-xs"
@@ -236,7 +218,7 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
                 openProviders();
               }}
             >
-              Провайдеры
+              Подключения
             </Button>
           </Group>
           <Button size="xs" color="ink" onClick={onClose}>

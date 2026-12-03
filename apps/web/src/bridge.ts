@@ -30,6 +30,7 @@ export interface Bridge {
   listRecentFolders: () => Promise<string[]>;
   prepareRecentFolder: (path: string) => Promise<string>;
   activateFolder: (path: string) => Promise<void>;
+  deactivateFolder: (path: string) => Promise<void>;
   watchFolder: (notify: (path: string) => void) => Promise<() => void>;
   pickAttachments: (workspacePath?: string | null) => Promise<NativePickedFile[]>;
   readDroppedAttachments: (paths: string[], workspacePath?: string | null) => Promise<NativePickedFile[]>;
@@ -87,6 +88,7 @@ export async function connect(): Promise<Bridge> {
     listRecentFolders: () => invoke<string[]>("list_recent_workspaces").catch(() => []),
     prepareRecentFolder: (path) => invoke<string>("prepare_recent_workspace", { path }),
     activateFolder: (path) => invoke("activate_workspace", { path }),
+    deactivateFolder: (path) => invoke("deactivate_workspace", { path }),
     watchFolder: (notify) => listen<string>("workspace-changed", ({ payload }) => notify(payload)),
     pickAttachments: (workspacePath) => invoke<NativePickedFile[]>("select_attachments", { workspacePath: workspacePath ?? null }),
     readDroppedAttachments: (paths, workspacePath) => invoke<NativePickedFile[]>("read_dropped_attachments", {

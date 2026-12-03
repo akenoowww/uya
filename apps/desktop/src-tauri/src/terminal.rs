@@ -479,8 +479,34 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn native_terminal_resizes_and_preserves_utf8_and_argument_boundaries() {
+    fn native_terminal_finds_user_cli_and_preserves_project_cwd_and_arguments() {
         let terminals = Arc::new(Terminals::default());
+        let fixture = std::env::temp_dir().join(format!("uya-pty-{}", getrandom::u64().unwrap()));
+        let project = fixture.join("test project");
+        std::fs::create_dir_all(&project).unwrap();
+        let project = std::fs::canonicalize(project).unwrap();
+        #[cfg(target_os = "macos")]
+        let pnpm = fixture.join("Library/pnpm");
+        #[cfg(not(target_os = "macos"))]
+        let pnpm = fixture.join(".local/share/pnpm");
+        let paths = crate::cli_search_path(
+            Some("relative-entry:/usr/bin:/bin".as_ref()),
+            Some(&fixture),
+        )
+        .unwrap();
+        assert!(std::env::split_paths(&paths).all(|path| path.is_absolute()));
+        let cli = "uya-pnpm-fixture";
+        for (name, directory) in [
+            ("uya-opencode-fixture", fixture.join(".opencode/bin")),
+            ("uya-volta-fixture", fixture.join(".volta/bin")),
+            ("uya-legacy-pnpm-fixture", pnpm.clone()),
+            (cli, pnpm.join("bin")),
+        ] {
+            std::fs::create_dir_all(&directory).unwrap();
+            let shim = directory.join(name);
+            std::os::unix::fs::symlink("/bin/sh", &shim).unwrap();
+            assert_eq!(resolve_program(name, Some(&paths)), Some(shim));
+        }
         let (sender, receiver) = mpsc::channel();
         let channel = Channel::new(move |event| {
             let _ = sender.send(event);
@@ -488,15 +514,15 @@ mod tests {
         });
         let id = terminals
             .open(
-                std::env::temp_dir(),
-                Some("/bin/sh".into()),
+                project.clone(),
+                Some(cli.into()),
                 vec![
                     "-c".into(),
-                    "read line; stty size; printf '%s %s\\n' \"$line\" \"$1\"".into(),
+                    "read line; pwd -P; stty size; printf '%s %s\\n' \"$line\" \"$1\"".into(),
                     "uya-fixture".into(),
                     "қазақша $(must-not-run)".into(),
                 ],
-                Some("/usr/bin:/bin".into()),
+                Some(paths),
                 terminal_size(80, 24).unwrap(),
                 channel,
             )
@@ -535,8 +561,10 @@ mod tests {
             );
         }
         let output = String::from_utf8(bytes).unwrap();
+        assert!(output.lines().any(|line| line == project.to_str().unwrap()));
         assert!(output.contains("39 92"));
         assert!(output.contains("verified қазақша $(must-not-run)"));
         assert!(terminals.session(&id).is_err());
+        std::fs::remove_dir_all(fixture).unwrap();
     }
 }

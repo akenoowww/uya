@@ -5,7 +5,7 @@ import {
 } from "@mantine/core";
 import {
   BookOpen, Brain, Bug, CaretDown, ChartBar, Check, CheckCircle, ClockCounterClockwise, ColumnsPlusRight,
-  Files, FolderOpen, GitBranch, Keyboard, MagnifyingGlass, Play, PlugsConnected, Stop,
+  Files, FolderOpen, GearSix, GitBranch, Keyboard, MagnifyingGlass, Play, Stop,
   TerminalWindow, XCircle,
 } from "@phosphor-icons/react";
 import { isTauri } from "@tauri-apps/api/core";
@@ -186,12 +186,11 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
   onOpenPalette: () => void;
   onRestartToUpdate?: () => void;
 }) {
-  const { dock, pickProject, openProviders, openSynapse } = useWorkbench();
-  const { workspace, recentWorkspaces, blocked, providerCount, activeMissionCount } = useWorkbenchState(useShallow((state) => ({
+  const { dock, pickProject, openSettings, openSynapse } = useWorkbench();
+  const { workspace, recentWorkspaces, blocked, activeMissionCount } = useWorkbenchState(useShallow((state) => ({
     workspace: state.workspace,
     recentWorkspaces: state.recentWorkspaces,
     blocked: !state.bridge || state.choosingProject || state.submitting,
-    providerCount: state.providers.filter((provider) => provider.available).length,
     activeMissionCount: Object.values(state.missionsById).filter(
       (mission) => mission.status === "running" || mission.status === "proposed",
     ).length,
@@ -287,15 +286,14 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
             Synapse
           </Button>
         </HintTooltip>
-        <HintTooltip label="Providers, rules & usage" shortcut={formatShortcut("open-providers")}>
+        <HintTooltip label="Настройки" shortcut={formatShortcut("open-settings")}>
           <Button
             variant="default"
             size="compact-xs"
-            leftSection={<PlugsConnected size={13} weight="duotone" />}
-            rightSection={providerCount > 0 ? <Badge size="xs" variant="light" color="brand" px={5}>{providerCount}</Badge> : undefined}
-            onClick={openProviders}
+            leftSection={<GearSix size={14} />}
+            onClick={openSettings}
           >
-            Providers
+            Настройки
           </Button>
         </HintTooltip>
       </Group>
@@ -304,10 +302,11 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
 }
 
 export function ActivityRail() {
-  const { dock, toggleSidebar, openShortcuts, openUsage, openSynapse } = useWorkbench();
-  const { sidebar, contextCount, gitChangeCount } = useWorkbenchState(useShallow((state) => ({
+  const { dock, toggleSidebar, openShortcuts, openUsage, openSynapse, toggleTerminalDrawer } = useWorkbench();
+  const { sidebar, contextCount, gitChangeCount, terminalOpen } = useWorkbenchState(useShallow((state) => ({
     sidebar: state.sidebar,
     contextCount: state.contextPaths.length + state.attachments.length,
+    terminalOpen: state.terminalOpen,
     gitChangeCount: state.gitChangeCount,
   })));
   return (
@@ -388,7 +387,8 @@ export function ActivityRail() {
           color="gray"
           className="rail-action"
           aria-label="Terminal"
-          onClick={() => dock.openTool("terminal", "Terminal")}
+          aria-pressed={terminalOpen}
+          onClick={toggleTerminalDrawer}
         >
           <TerminalWindow size={18} weight="regular" />
         </ActionIcon>
@@ -491,7 +491,7 @@ function WorkspaceGit() {
   );
 }
 
-export function WorkbenchSidebar() {
+export function WorkbenchSidebar({ hidden = false }: { hidden?: boolean }) {
   const sidebar = useWorkbenchState((state) => state.sidebar);
   const [width, setWidth] = useState(loadSidebarWidth);
   const widthRef = useRef(width);
@@ -533,6 +533,7 @@ export function WorkbenchSidebar() {
   return (
     <aside
       className="sidebar"
+      hidden={hidden}
       style={{ flexBasis: `${width}px` }}
       aria-label={ariaLabel}
     >

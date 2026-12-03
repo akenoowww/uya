@@ -81,26 +81,12 @@ function PromptsTool() {
 }
 
 function TerminalTool() {
-  const { store } = useWorkbench();
-  const { bridge, root, pendingCommand } = useWorkbenchState(useShallow((state) => ({
+  const { bridge, root } = useWorkbenchState(useShallow((state) => ({
     bridge: state.bridge,
     root: state.workspace?.path ?? null,
-    pendingCommand: state.pendingTerminalCommand,
   })));
-  const onConsumedCommand = useCallback(() => {
-    store.setState({ pendingTerminalCommand: null });
-  }, [store]);
-  return (
-    <TerminalPanel
-      key={root}
-      bridge={bridge}
-      cwd={root}
-      title="Shell"
-      autoStart
-      pendingCommand={pendingCommand}
-      onConsumedCommand={onConsumedCommand}
-    />
-  );
+  // A terminal dock saved by an older release remains manually usable.
+  return <TerminalPanel key={root} bridge={bridge} cwd={root} title="Shell" autoStart={false} />;
 }
 
 function HistoryTool({ id }: { id: string | undefined }) {

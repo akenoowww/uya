@@ -5,7 +5,7 @@ import {
 import { useClipboard } from "@mantine/hooks";
 import {
   ArrowClockwise, ArrowDown, CaretRight, DotsThree, Check, CheckCircle, Copy,
-  File, FileArchive, FileCode, FilePdf, FileText, GitBranch, GitDiff, GitFork, Globe,
+  File, FileArchive, FileCode, FilePdf, FileText, FolderOpen, GitBranch, GitDiff, GitFork, Globe,
   Image, Lightning, MagnifyingGlass, PencilSimple, Play, Scales, ShieldCheck, Terminal, Trash,
   Wrench, X, XCircle,
 } from "@phosphor-icons/react";
@@ -845,16 +845,19 @@ function RaceView() {
   );
 }
 
-export function AgentWorkspace({ terminal, children }: { terminal: ReactNode; children: ReactNode }) {
+export function AgentWorkspace({ children }: { children: ReactNode }) {
+  const { pickProject } = useWorkbench();
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToEnd = useRef(true);
   const [showJump, setShowJump] = useState(false);
 
   const {
-    workspace, providers, workMode, activeConversationId,
+    workspace, providers, workMode, activeConversationId, offerProject,
     paneRuns, details, missionsById, activeArena, raceRunIds, highlightedCallId,
   } = useWorkbenchState(useShallow((state) => ({
     workspace: state.workspace,
+    offerProject: Boolean(state.bridge && !state.choosingProject && !state.workspace &&
+      !state.recentWorkspaces.length && !state.history.length && !state.allConversations.length),
     providers: state.providers,
     workMode: state.workMode,
     activeConversationId: state.activeConversationId,
@@ -887,7 +890,7 @@ export function AgentWorkspace({ terminal, children }: { terminal: ReactNode; ch
   }, [threadRuns, activeArena]);
 
   return (
-    <main className={`agent-main${!hasContent && !terminal ? " agent-main-start" : ""}`}>
+    <main className={`agent-main${!hasContent ? " agent-main-start" : ""}`}>
       {hasContent ? (
         <div className="agent-canvas-wrap">
           <div
@@ -938,8 +941,15 @@ export function AgentWorkspace({ terminal, children }: { terminal: ReactNode; ch
           <h1>С чего начнём?</h1>
         </div>
       )}
-      {terminal}
       {children}
+      {!hasContent && offerProject && (
+        <div className="agent-first-project">
+          <UnstyledButton className="composer-chip" onClick={() => void pickProject()}>
+            <FolderOpen size={15} aria-hidden="true" />
+            Открыть существующий проект…
+          </UnstyledButton>
+        </div>
+      )}
     </main>
   );
 }

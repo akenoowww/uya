@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ActionIcon, Group, MantineProvider, Text } from "@mantine/core";
 import { TerminalWindow, X } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
@@ -20,7 +20,6 @@ import { ActivityRail, WorkbenchDialogs, WorkbenchSidebar, WorkbenchStatus, Work
 import { WorkbenchConnection } from "./WorkbenchConnection";
 import { WorkbenchDock } from "./WorkbenchDock";
 import { createWorkbench } from "./workbench";
-import { COMPACT_INSPECTOR_QUERY } from "./workbenchStore";
 import { WorkbenchContext, useWorkbench, useWorkbenchState } from "./workbenchContext";
 
 function QuickOpenHost({ opened, onClose }: { opened: boolean; onClose: () => void }) {
@@ -116,11 +115,9 @@ function WorkbenchShell({
       />
       <div className="agent-body">
         {leftSidebarOpen && <AgentSidebar />}
-        <main className="agent-main">
-          <AgentWorkspace />
-          {terminalOpen && <AgentTerminalDrawer />}
+        <AgentWorkspace terminal={terminalOpen ? <AgentTerminalDrawer /> : null}>
           <UnifiedComposer />
-        </main>
+        </AgentWorkspace>
         {rightPanelOpen && <RightInspector />}
       </div>
     </div>
@@ -140,17 +137,6 @@ export function App() {
 
   useProtectEditorDrafts(workbench.readEditorDrafts);
   useWorkbenchShortcuts(workbench, shortcutControls);
-  useEffect(() => {
-    const media = window.matchMedia(COMPACT_INSPECTOR_QUERY);
-    const adjustInspector = (event: MediaQueryListEvent) => {
-      const state = workbench.store.getState();
-      if (state.rightPanelPreference === undefined && state.rightPanelView === "overview") {
-        workbench.store.setState({ rightPanelOpen: !event.matches });
-      }
-    };
-    media.addEventListener("change", adjustInspector);
-    return () => media.removeEventListener("change", adjustInspector);
-  }, [workbench]);
 
   return (
     <MantineProvider theme={uyaTheme} cssVariablesResolver={uyaCssVariablesResolver} forceColorScheme={colorScheme}>

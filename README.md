@@ -157,7 +157,7 @@ Download the latest native installer from [GitHub Releases](https://github.com/a
 
 ### 2. Run Your First Session
 
-Uya opens in the unified agent layout with Team mode selected. The left sidebar lists conversations. The right panel shows project details, changes, and agent activity.
+Uya opens with Team mode selected and the prompt field in the center of the window. Use the left sidebar to find conversations by project. Open **Details** to review files, changes, and agent activity alongside the conversation.
 
 1. Open a project folder with `⌘O` / `Ctrl+O`. Enter `/team config` in the composer to choose a lead and the specialists it can consult, or use `/single` to work directly with one provider.
 2. Enter a task. To add context, use `/attach`, drag files into the composer, or paste a screenshot. Image and PDF input depends on the selected provider.

@@ -27,7 +27,6 @@ export interface OpenSubagentTab {
 }
 
 const TEAM_PREFS_KEY = "uya:agent-prefs:v1";
-export const COMPACT_INSPECTOR_QUERY = "(max-width: 960px)";
 
 interface PersistedAgentPrefs {
   uiMode?: UiLayoutMode;
@@ -98,6 +97,7 @@ export interface WorkbenchState {
   connectionError: string;
   connectionAttempt: number;
   providers: Provider[];
+  providersReady: boolean;
   rules: RoutingRule[];
   workspace: WorkspaceInfo | null;
   recentWorkspaces: string[];
@@ -179,11 +179,14 @@ export interface WorkbenchState {
 export function createWorkbenchStore() {
   const prefs = loadAgentPrefs();
   const rightPanelPreference = typeof prefs.rightPanelOpen === "boolean" ? prefs.rightPanelOpen : undefined;
+  const savedPermission = prefs.permissionMode === "agent" || prefs.permissionMode === "read-only" || prefs.permissionMode === "isolated"
+    ? prefs.permissionMode : undefined;
   return createStore<WorkbenchState>(() => ({
     bridge: null,
     connectionError: "",
     connectionAttempt: 0,
     providers: [],
+    providersReady: false,
     rules: [],
     workspace: null,
     recentWorkspaces: [],
@@ -236,7 +239,7 @@ export function createWorkbenchStore() {
     submittingPanes: [],
     error: "",
     uiMode: prefs.uiMode ?? "agent",
-    workMode: prefs.workMode ?? "team",
+    workMode: prefs.workMode === "single" || prefs.workMode === "race" ? prefs.workMode : "team",
     activeConversationId: createInitialConversationId(),
     leadProviderId: prefs.leadProviderId ?? null,
     leadModel: prefs.leadModel,
@@ -244,10 +247,10 @@ export function createWorkbenchStore() {
     teamProviderIds: prefs.teamProviderIds ?? [],
     raceProviderIds: prefs.raceProviderIds ?? [],
     raceRunIds: [],
-    permissionMode: prefs.permissionMode ?? "agent",
-    permissionModeExplicit: Boolean(prefs.permissionMode),
+    permissionMode: savedPermission ?? "agent",
+    permissionModeExplicit: savedPermission !== undefined,
     leftSidebarOpen: true,
-    rightPanelOpen: rightPanelPreference ?? !globalThis.matchMedia?.(COMPACT_INSPECTOR_QUERY).matches,
+    rightPanelOpen: rightPanelPreference ?? false,
     rightPanelPreference,
     rightPanelView: "overview",
     rightPanelWide: false,

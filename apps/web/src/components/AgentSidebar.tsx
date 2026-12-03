@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ActionIcon, Group, Kbd, Menu, ScrollArea, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import {
-  ChatCircle, DotsThree, Folder, FolderOpen, GearSix, MagnifyingGlass, Moon, PencilSimple,
-  Plus, Sparkle, Sun, Trash, UsersThree, Wrench,
+  CaretUp, ChartBar, ChatCircle, DotsThree, Folder, FolderOpen, GearSix, MagnifyingGlass, Moon,
+  PencilSimple, Plus, SlidersHorizontal, Sun, Trash, UsersThree, Wrench, X,
 } from "@phosphor-icons/react";
 import type { ConversationSummary } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
@@ -10,7 +10,7 @@ import { formatShortcut } from "../shortcuts";
 import { useColorScheme } from "../theme";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
-  formatRelativeAge, resolveTeamProviders, sortSidebarProjects, workspaceLabel,
+  formatRelativeAge, sortSidebarProjects, workspaceLabel,
 } from "../workbenchStore";
 
 interface ProjectGroup {
@@ -25,7 +25,7 @@ export function AgentSidebar() {
     core, pickProject, closeProject, startNewThread, startNewThreadInProject, openThread,
     renameConversation, openTeamModal, openSynapse, openProviders,
   } = useWorkbench();
-  const [filterOpen, setFilterOpen] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState("");
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -33,23 +33,14 @@ export function AgentSidebar() {
   const { resolved: colorScheme, toggle: toggleTheme } = useColorScheme();
 
   const {
-    workspace, recentWorkspaces, allConversations, activeConversationId, providers, teamProviderIds,
-    connected, offline,
+    workspace, recentWorkspaces, allConversations, activeConversationId, offline,
   } = useWorkbenchState(useShallow((state) => ({
     workspace: state.workspace,
     recentWorkspaces: state.recentWorkspaces,
     allConversations: state.allConversations.length ? state.allConversations : state.conversations,
     activeConversationId: state.activeConversationId,
-    providers: state.providers,
-    teamProviderIds: state.teamProviderIds,
-    connected: Boolean(state.bridge),
     offline: Boolean(state.connectionError),
   })));
-
-  const teamCount = useMemo(
-    () => resolveTeamProviders(providers, teamProviderIds).length,
-    [providers, teamProviderIds],
-  );
 
   const groups = useMemo<ProjectGroup[]>(() => {
     const query = filter.trim().toLowerCase();
@@ -62,7 +53,7 @@ export function AgentSidebar() {
         const prev = latestActivityByPath.get(conv.workspacePath) ?? 0;
         if (conv.lastRunAt > prev) latestActivityByPath.set(conv.workspacePath, conv.lastRunAt);
       }
-      if (query && !conv.title.toLowerCase().includes(query) && !(conv.workspacePath ?? "").toLowerCase().includes(query)) {
+      if (query && !conv.title.toLowerCase().includes(query) && !(conv.workspacePath ?? "Без проекта").toLowerCase().includes(query)) {
         continue;
       }
       if (conv.workspacePath) {
@@ -91,7 +82,7 @@ export function AgentSidebar() {
       });
     }
 
-    if (general.length > 0 || !query || "без проекта".includes(query)) {
+    if (general.length > 0) {
       result.push({
         path: null,
         label: "Без проекта",
@@ -115,41 +106,42 @@ export function AgentSidebar() {
           </Group>
         </UnstyledButton>
 
-        <UnstyledButton className="sidebar-nav-item" onClick={openTeamModal}>
-          <Group gap={8} justify="space-between" wrap="nowrap" style={{ width: "100%" }}>
-            <Group gap={8} wrap="nowrap">
-              <UsersThree size={14} weight="regular" />
-              <Text size="sm">Команда моделей</Text>
-            </Group>
-            <Group gap={5} wrap="nowrap">
-              <span className={`mini-dot ${teamCount > 0 ? "online" : ""}`} />
-              <Text size="xs" c="dimmed">{teamCount}</Text>
-            </Group>
-          </Group>
-        </UnstyledButton>
-
-        <UnstyledButton className="sidebar-nav-item" onClick={() => openSynapse("capabilities")}>
-          <Group gap={8} wrap="nowrap">
-            <Wrench size={14} weight="regular" />
-            <Text size="sm">Инструменты и MCP</Text>
-          </Group>
-        </UnstyledButton>
+        <TextInput
+          ref={searchInput}
+          classNames={{ input: "sidebar-search-input" }}
+          size="sm"
+          type="text"
+          aria-label="Поиск по чатам"
+          placeholder="Поиск по чатам"
+          leftSection={<MagnifyingGlass size={15} />}
+          rightSectionPointerEvents="auto"
+          value={filter}
+          onChange={(event) => setFilter(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setFilter("");
+          }}
+          rightSection={filter ? (
+            <ActionIcon
+              size={24}
+              variant="subtle"
+              color="gray"
+              aria-label="Очистить поиск"
+              onClick={() => {
+                setFilter("");
+                searchInput.current?.focus();
+              }}
+            >
+              <X size={13} />
+            </ActionIcon>
+          ) : undefined}
+        />
       </div>
 
       <div className="agent-sidebar-section-head">
         <h2 className="sidebar-section-heading">Проекты</h2>
-        <Group gap={2} wrap="nowrap">
+        {groups.length > 0 && (
           <ActionIcon
-            size="xs"
-            variant="subtle"
-            color="gray"
-            aria-label="Поиск по чатам"
-            onClick={() => setFilterOpen((v) => !v)}
-          >
-            <MagnifyingGlass size={13} />
-          </ActionIcon>
-          <ActionIcon
-            size="xs"
+            size={26}
             variant="subtle"
             color="gray"
             aria-label="Открыть папку проекта"
@@ -158,33 +150,18 @@ export function AgentSidebar() {
           >
             <Plus size={13} />
           </ActionIcon>
-        </Group>
+        )}
       </div>
-
-      {filterOpen && (
-        <div className="agent-sidebar-filter">
-          <TextInput
-            size="xs"
-            placeholder="Фильтр задач…"
-            value={filter}
-            onChange={(event) => setFilter(event.currentTarget.value)}
-            autoFocus
-          />
-        </div>
-      )}
 
       <ScrollArea className="agent-sidebar-scroll" type="auto">
         <Stack gap={12} px={8} pb={12}>
-          {groups.length === 0 ? (
-            <Stack gap={6} px={6} py={10}>
-              <Text size="11px" c="dimmed">Проекты появятся здесь после открытия папки.</Text>
-              <UnstyledButton className="sidebar-nav-item" onClick={() => void pickProject()}>
-                <Group gap={7} wrap="nowrap">
-                  <FolderOpen size={14} />
-                  <Text size="12px">Открыть папку…</Text>
-                </Group>
-              </UnstyledButton>
-            </Stack>
+          {groups.length === 0 && filter.trim() ? (
+            <Text size="xs" c="dimmed" px={10} py={6} role="status">Ничего не найдено</Text>
+          ) : groups.length === 0 ? (
+            <UnstyledButton className="sidebar-nav-item" onClick={() => void pickProject()}>
+              <FolderOpen size={15} />
+              <Text size="sm">Открыть папку…</Text>
+            </UnstyledButton>
           ) : groups.map((group) => {
             const key = group.path ?? "__none__";
             const expanded = Boolean(expandedProjects[key]);
@@ -276,6 +253,7 @@ export function AgentSidebar() {
                             <>
                               <UnstyledButton
                                 className="sidebar-thread-btn"
+                                aria-current={isActive ? "page" : undefined}
                                 onClick={() => void openThread(conv)}
                                 onDoubleClick={() => {
                                   setEditingKey(rowKey);
@@ -354,10 +332,6 @@ export function AgentSidebar() {
                       </UnstyledButton>
                     )}
                   </div>
-                ) : group.isCurrent ? (
-                  <Text size="xs" c="dimmed" pl={22} py={3} style={{ opacity: 0.7 }}>
-                    Пока нет задач
-                  </Text>
                 ) : null}
               </div>
             );
@@ -366,6 +340,20 @@ export function AgentSidebar() {
       </ScrollArea>
 
       <div className="agent-sidebar-footer">
+        <Menu position="top-start" width={220} withinPortal>
+          <Menu.Target>
+            <UnstyledButton className="sidebar-nav-item">
+              <SlidersHorizontal size={16} />
+              <Text size="sm">Инструменты</Text>
+              <CaretUp size={12} className="sidebar-tools-caret" />
+            </UnstyledButton>
+          </Menu.Target>
+          <Menu.Dropdown>
+            <Menu.Item leftSection={<UsersThree size={16} />} onClick={openTeamModal}>Команда моделей</Menu.Item>
+            <Menu.Item leftSection={<Wrench size={16} />} onClick={() => openSynapse("capabilities")}>Инструменты и MCP</Menu.Item>
+            <Menu.Item leftSection={<ChartBar size={16} />} onClick={() => openSynapse("matrix")}>Матрица и Elo</Menu.Item>
+          </Menu.Dropdown>
+        </Menu>
         <Group gap={4} wrap="nowrap" align="center">
           <UnstyledButton className="sidebar-nav-item" style={{ flex: 1, minWidth: 0 }} onClick={openProviders}>
             <Group gap={8} justify="space-between" wrap="nowrap" style={{ width: "100%" }}>
@@ -373,10 +361,7 @@ export function AgentSidebar() {
                 <GearSix size={14} weight="regular" />
                 <Text size="sm">Настройки</Text>
               </Group>
-              <span
-                className={`mini-dot ${connected ? "online" : offline ? "error" : ""}`}
-                title={connected ? "Локальное ядро подключено" : offline ? "Ядро не подключено" : "Подключение…"}
-              />
+              {offline && <span className="mini-dot error" title="Ядро не подключено" />}
             </Group>
           </UnstyledButton>
           <ActionIcon
@@ -391,12 +376,6 @@ export function AgentSidebar() {
             {colorScheme === "dark" ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}
           </ActionIcon>
         </Group>
-        <UnstyledButton className="sidebar-nav-item" onClick={() => openSynapse("matrix")} title="Рейтинг моделей и статистика">
-          <Group gap={8} wrap="nowrap">
-            <Sparkle size={14} weight="regular" />
-            <Text size="sm">Матрица и Elo</Text>
-          </Group>
-        </UnstyledButton>
       </div>
     </aside>
   );

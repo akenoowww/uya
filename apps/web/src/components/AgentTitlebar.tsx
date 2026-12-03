@@ -10,6 +10,7 @@ import {
 import { isTauri } from "@tauri-apps/api/core";
 import { useShallow } from "zustand/react/shallow";
 import { HintTooltip } from "./Tooltip";
+import { UyaBrandMark } from "./ProviderIcon";
 import { formatShortcut, isMac } from "../shortcuts";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import { conversationKey, formatDurationCompact, workspaceLabel } from "../workbenchStore";
@@ -153,7 +154,7 @@ export function AgentTitlebar({
   const { pickProject, closeProject, toggleLeftSidebar, toggleRightPanel, toggleTerminalDrawer } = useWorkbench();
   const {
     workspace, recentWorkspaces, blocked, leftSidebarOpen, rightPanelOpen, terminalOpen,
-    workMode, threadTitle, gitChangeCount,
+    threadTitle, gitChangeCount,
   } = useWorkbenchState(useShallow((state) => {
     const root = state.workspace?.path ?? null;
     const convKey = conversationKey(root, state.activeConversationId);
@@ -174,8 +175,7 @@ export function AgentTitlebar({
       leftSidebarOpen: state.leftSidebarOpen,
       rightPanelOpen: state.rightPanelOpen,
       terminalOpen: state.terminalOpen,
-      workMode: state.workMode,
-      threadTitle: trimmed ? (trimmed.length > 64 ? `${trimmed.slice(0, 63)}…` : trimmed) : "Новый чат",
+      threadTitle: trimmed || (state.workMode === "race" ? "Сравнение моделей" : "Новый чат"),
       gitChangeCount: state.gitChangeCount,
     };
   }));
@@ -186,32 +186,37 @@ export function AgentTitlebar({
     <Box
       component="header"
       className={`agent-titlebar${isMac && isTauri() ? " agent-titlebar-mac" : ""}`}
+      data-sidebar-open={leftSidebarOpen}
       data-tauri-drag-region
     >
-      <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }} data-tauri-drag-region>
+      <div className="agent-titlebar-rail" data-tauri-drag-region>
+        <div className="agent-wordmark" data-tauri-drag-region>
+          <UyaBrandMark size={22} />
+          <span>Uya</span>
+        </div>
         <HintTooltip label="Боковая панель" shortcut={formatShortcut("toggle-explorer")}>
           <ActionIcon
-            variant={leftSidebarOpen ? "light" : "subtle"}
-            color={leftSidebarOpen ? "gray" : "gray"}
+            variant="subtle"
+            color="gray"
             size="sm"
             className="quiet-icon-btn"
             aria-label="Переключить боковую панель"
             aria-pressed={leftSidebarOpen}
             onClick={toggleLeftSidebar}
           >
-            <SidebarSimple size={15} weight={leftSidebarOpen ? "fill" : "regular"} />
+            <SidebarSimple size={16} />
           </ActionIcon>
         </HintTooltip>
-
+      </div>
+      <div className="agent-titlebar-context" data-tauri-drag-region>
         <Menu position="bottom-start" width={280}>
           <Menu.Target>
-            <UnstyledButton className="breadcrumb-project" disabled={blocked}>
-              <Group gap={4} wrap="nowrap">
-                <Text size="xs" c="dimmed" fw={500} truncate="end" maw={140}>
-                  {workspace?.name ?? "Без проекта"}
-                </Text>
-                <CaretDown size={10} weight="bold" color="var(--uya-text-subtle)" />
-              </Group>
+            <UnstyledButton className="breadcrumb-project" disabled={blocked} title={workspace?.path ?? "Выбрать проект"}>
+              <FolderOpen size={15} />
+              <Text size="sm" truncate="end">
+                {workspace?.name ?? "Без проекта"}
+              </Text>
+              <CaretDown size={10} weight="bold" />
             </UnstyledButton>
           </Menu.Target>
           <Menu.Dropdown>
@@ -248,18 +253,14 @@ export function AgentTitlebar({
           </Menu.Dropdown>
         </Menu>
 
-        <Text size="xs" c="dimmed" style={{ opacity: 0.4 }} aria-hidden="true">/</Text>
+        <span className="agent-context-separator" aria-hidden="true">/</span>
 
-        <Text size="xs" fw={500} c="var(--uya-text-primary)" truncate="end" style={{ minWidth: 0 }}>
+        <Text className="agent-thread-title" size="sm" fw={550} truncate="end" title={threadTitle} data-tauri-drag-region>
           {threadTitle}
         </Text>
+      </div>
 
-        {workMode === "race" && (
-          <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>· Сравнение</Text>
-        )}
-      </Group>
-
-      <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
+      <Group className="agent-titlebar-actions" gap={4} wrap="nowrap">
         {onRestartToUpdate && (
           <Button color="ink" size="compact-xs" onClick={onRestartToUpdate}>
             Обновить Uya
@@ -295,17 +296,15 @@ export function AgentTitlebar({
         </HintTooltip>
 
         <HintTooltip label={gitChangeCount > 0 ? `Детали и изменения (${gitChangeCount})` : "Панель деталей"} shortcut={formatShortcut("new-split")}>
-          <ActionIcon
-            variant={rightPanelOpen ? "light" : "subtle"}
-            color={rightPanelOpen ? "gray" : "gray"}
-            size="sm"
-            className="quiet-icon-btn"
+          <UnstyledButton
+            className="agent-details-toggle"
             aria-label="Панель деталей"
             aria-pressed={rightPanelOpen}
             onClick={() => toggleRightPanel()}
           >
-            <SidebarSimple size={15} weight={rightPanelOpen ? "fill" : "regular"} style={{ transform: "scaleX(-1)" }} />
-          </ActionIcon>
+            <SidebarSimple size={16} style={{ transform: "scaleX(-1)" }} />
+            <span>Детали</span>
+          </UnstyledButton>
         </HintTooltip>
       </Group>
     </Box>

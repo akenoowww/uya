@@ -233,7 +233,7 @@ export function createCoreSession(store: WorkbenchStore) {
     let current = true;
     let unlisten: (() => void) | undefined;
     let watcherDebounce: ReturnType<typeof setTimeout> | undefined;
-    store.setState({ bridge: null, connectionError: "" });
+    store.setState({ bridge: null, connectionError: "", providers: [], providersReady: false });
     void connect().then(async (bridge) => {
       const [history, conversations, recentWorkspaces] = await Promise.all([
         bridge.rpc("runs.list", { limit: 100 }),
@@ -259,7 +259,7 @@ export function createCoreSession(store: WorkbenchStore) {
 
       const [sources, rules] = await Promise.allSettled([bridge.rpc("providers.list", {}), bridge.rpc("runs.getRules", {})]);
       if (!current) return;
-      if (sources.status === "fulfilled") store.setState({ providers: sources.value });
+      if (sources.status === "fulfilled") store.setState({ providers: sources.value, providersReady: true });
       else reportError(errorMessage(sources.reason));
       if (rules.status === "fulfilled") store.setState({ rules: rules.value });
     }).catch((reason) => {
@@ -280,7 +280,7 @@ export function createCoreSession(store: WorkbenchStore) {
     const { bridge } = store.getState();
     if (!bridge) return;
     const [providers, rules] = await Promise.all([bridge.rpc("providers.list", { refresh: true }), bridge.rpc("runs.getRules", {})]);
-    if (store.getState().bridge === bridge) store.setState({ providers, rules });
+    if (store.getState().bridge === bridge) store.setState({ providers, providersReady: true, rules });
   }
 
   function hydrate(bridge: Bridge, root: string | null, conversationIds: string[]) {

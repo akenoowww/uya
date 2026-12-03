@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Badge, Button, Collapse, Group, Loader, Menu, Modal, Text, UnstyledButton,
+  Badge, Button, Group, Loader, Menu, Modal, Text, UnstyledButton,
 } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
 import {
-  ArrowClockwise, ArrowDown, CaretDown, CaretRight, ChatCircle, Check, CheckCircle, Copy,
+  ArrowClockwise, ArrowDown, CaretRight, DotsThree, Check, CheckCircle, Copy,
   File, FileArchive, FileCode, FilePdf, FileText, FolderOpen, GitBranch, GitDiff, GitFork, Globe,
   Image, Lightning, MagnifyingGlass, PencilSimple, Play, Scales, ShieldCheck, Terminal, Trash,
   Wrench, X, XCircle,
@@ -28,7 +28,8 @@ import {
 import type { RunMediaPreview } from "../workbenchStore";
 
 type GroupedEvent =
-  | { seq: number; type: "text" | "thinking"; text: string }
+  | { seq: number; type: "text"; text: string }
+  | { seq: number; type: "thinking"; text: string }
   | { seq: number; type: "tool"; text: string; meta?: ToolMeta }
   | { seq: number; type: "synapse_call"; call: SynapseCallInfo }
   | { seq: number; type: "artifact"; artifact: ArtifactItem }
@@ -195,83 +196,95 @@ function UserAttachmentsView({
   );
 }
 
-function QuietToolRow({
-  text,
-  meta,
-  onOpenFile,
-}: {
+type ActivityStep = Extract<GroupedEvent, { type: "thinking" | "tool" }>;
+type ActivityGroup = { type: "activity"; seq: number; steps: ActivityStep[] };
+
+function groupCompletedSteps(events: GroupedEvent[], running: boolean) {
+  const result: (GroupedEvent | ActivityGroup)[] = [];
+  let previousSteps: ActivityGroup | undefined;
+
+  for (const event of events) {
+    const completedThought = event.type === "thinking" && (!running || event !== events.at(-1));
+    const completedTool = event.type === "tool" && (event.meta ? event.meta.status === "done" : !running);
+    if (completedThought || completedTool) {
+      if (!previousSteps) {
+        previousSteps = { type: "activity", seq: event.seq, steps: [] };
+        result.push(previousSteps);
+      }
+      previousSteps.steps.push(event);
+    } else {
+      previousSteps = undefined;
+      result.push(event);
+    }
+  }
+  return result;
+}
+
+function QuietToolRow({ text, meta, onOpenFile }: {
   text: string;
-  meta: ToolMeta;
-  onOpenFile?: (path: string, line?: number) => void;
+  meta?: ToolMeta;
+  onOpenFile: (path: string) => void;
 }) {
   const [opened, setOpened] = useState(false);
-  const detailText = (meta.output ?? (text !== meta.summary && text !== meta.name ? text : "")).trim();
-  const hasDetail = detailText.length > 0;
-  const label = meta.summary?.trim() || meta.command?.trim() || meta.name;
+  const message = text.trim();
+  const label = meta?.summary?.trim() || meta?.command?.trim() || meta?.name ||
+    message.split("\n")[0]?.slice(0, 100) || "Действие инструмента";
+  const output = meta?.output?.trim() || (message !== label ? message : "");
+  const labelContent = (
+    <>
+      <QuietToolIcon kind={meta?.kind ?? "other"} />
+      <span className="activity-label" title={label}>{label}</span>
+      {output && <CaretRight size={11} aria-hidden="true" className={opened ? "activity-chevron expanded" : "activity-chevron"} />}
+    </>
+  );
 
   return (
     <div className="quiet-tool-row">
       <div className="quiet-tool-head">
-        <UnstyledButton
-          className="quiet-tool-trigger"
-          onClick={() => { if (hasDetail) setOpened((v) => !v); }}
-          style={{ cursor: hasDetail ? "pointer" : "default" }}
-        >
-          <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-            <QuietToolIcon kind={meta.kind} />
-            <Text size="xs" ff={meta.kind === "shell" ? "monospace" : undefined} c="dimmed" truncate="end" title={label}>
-              {label}
-            </Text>
-          </Group>
-        </UnstyledButton>
-
-        <Group gap={8} wrap="nowrap" style={{ flexShrink: 0 }}>
-          {meta.path && onOpenFile && (
-            <UnstyledButton className="quiet-file-link" onClick={() => onOpenFile(meta.path!)}>
-              {workspaceLabel(meta.path)}
-            </UnstyledButton>
-          )}
-          {meta.status === "running" ? (
-            <Loader size={10} />
-          ) : meta.status === "error" ? (
-            <Text size="xs" c="var(--uya-danger)">ошибка</Text>
-          ) : (
-            <Check size={11} weight="bold" color="var(--uya-positive)" />
-          )}
-          {hasDetail && (
-            opened ? <CaretDown size={10} color="var(--uya-text-subtle)" /> : <CaretRight size={10} color="var(--uya-text-subtle)" />
-          )}
-        </Group>
+        {output ? (
+          <UnstyledButton className="quiet-tool-trigger" aria-expanded={opened} onClick={() => setOpened(!opened)}>
+            {labelContent}
+          </UnstyledButton>
+        ) : <span className="quiet-tool-trigger">{labelContent}</span>}
+        {meta?.path && (
+          <UnstyledButton className="quiet-file-link" title={meta.path} onClick={() => onOpenFile(meta.path!)}>
+            {workspaceLabel(meta.path)}
+          </UnstyledButton>
+        )}
+        {meta?.status === "running" && <Loader size={12} aria-label="Выполняется" />}
+        {meta?.status === "error" && <Text size="xs" c="var(--uya-danger)">Ошибка</Text>}
       </div>
-      {hasDetail && (
-        <Collapse expanded={opened}>
-          <pre className="quiet-tool-output">{detailText}</pre>
-        </Collapse>
-      )}
+      {opened && output && <pre className="quiet-tool-output">{output}</pre>}
     </div>
   );
 }
 
-function QuietThinkingRow({ text }: { text: string }) {
-  const [opened, setOpened] = useState(false);
+function ActivityStepRow({ step, onOpenFile }: { step: ActivityStep; onOpenFile: (path: string) => void }) {
+  if (step.type === "tool") return <QuietToolRow text={step.text} meta={step.meta} onOpenFile={onOpenFile} />;
   return (
-    <div className="quiet-tool-row">
-      <UnstyledButton className="quiet-tool-head" style={{ width: "100%" }} onClick={() => setOpened((v) => !v)}>
-        <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-          {opened ? <CaretDown size={10} color="var(--uya-text-subtle)" /> : <CaretRight size={10} color="var(--uya-text-subtle)" />}
-          <Lightning size={12} color="var(--uya-text-muted)" />
-          <Text size="xs" c="dimmed">Рассуждение</Text>
-          {!opened && (
-            <Text size="xs" c="dimmed" truncate="end" style={{ opacity: 0.6 }}>
-              {text.split("\n")[0]}
-            </Text>
-          )}
-        </Group>
-      </UnstyledButton>
-      <Collapse expanded={opened}>
-        <pre className="quiet-tool-output">{text}</pre>
-      </Collapse>
-    </div>
+    <details className="agent-activity">
+      <summary>
+        <Lightning size={13} aria-hidden="true" />
+        Рассуждение
+        <CaretRight size={11} aria-hidden="true" className="activity-chevron" />
+      </summary>
+      <pre className="quiet-tool-output">{step.text}</pre>
+    </details>
+  );
+}
+
+function ActivitySequence({ steps, onOpenFile }: { steps: ActivityStep[]; onOpenFile: (path: string) => void }) {
+  if (steps.length === 1) return <ActivityStepRow step={steps[0]} onOpenFile={onOpenFile} />;
+  return (
+    <details className="agent-activity">
+      <summary>
+        Ход работы <span className="activity-count">{steps.length}</span>
+        <CaretRight size={11} aria-hidden="true" className="activity-chevron" />
+      </summary>
+      <div className="activity-steps">
+        {steps.map((step) => <ActivityStepRow key={step.seq} step={step} onOpenFile={onOpenFile} />)}
+      </div>
+    </details>
   );
 }
 
@@ -370,6 +383,7 @@ function AgentTurn({
   const { run, events } = detail;
 
   const groups = useMemo(() => groupRunEvents(events), [events]);
+  const visibleGroups = useMemo(() => groupCompletedSteps(groups, run.status === "running"), [groups, run.status]);
   const hasText = groups.some((g) => g.type === "text");
   const hasArtifactOrMission = groups.some((g) => g.type === "artifact" || g.type === "mission_proposed");
   const hasToolError = groups.some((g) => g.type === "tool" && g.meta?.status === "error");
@@ -425,7 +439,7 @@ function AgentTurn({
         </Group>
 
         <div className="agent-stream-events">
-          {groups.map((group) => {
+          {visibleGroups.map((group) => {
             if (group.type === "text") {
               return (
                 <MarkdownView
@@ -482,20 +496,10 @@ function AgentTurn({
                 />
               );
             }
-            if (group.type === "tool" && group.meta) {
-              return (
-                <QuietToolRow
-                  key={group.seq}
-                  text={group.text}
-                  meta={group.meta}
-                  onOpenFile={(path, line) => openFileInApp(path, line)}
-                />
-              );
+            if (group.type === "activity") {
+              return <ActivitySequence key={group.seq} steps={group.steps} onOpenFile={openFileInApp} />;
             }
-            if (group.type === "thinking") {
-              return <QuietThinkingRow key={group.seq} text={group.text} />;
-            }
-            return null;
+            return <ActivityStepRow key={group.seq} step={group} onOpenFile={openFileInApp} />;
           })}
 
           {pendingApprovals.map((req) => (
@@ -543,40 +547,45 @@ function AgentTurn({
         )}
 
         {run.status !== "running" && (
-          <Group gap={10} mt={8} className="agent-turn-actions">
+          <Group gap={2} mt={8} className="agent-turn-actions" role="group" aria-label="Действия с ответом">
             {fullReplyText && (
-              <UnstyledButton className="turn-icon-action" onClick={() => clipboard.copy(fullReplyText)} title="Копировать ответ">
-                <Group gap={4} wrap="nowrap">
-                  {clipboard.copied ? <Check size={12} color="var(--uya-positive)" /> : <Copy size={12} />}
-                  <Text size="11px">{clipboard.copied ? "Скопировано" : "Копировать"}</Text>
-                </Group>
+              <UnstyledButton className="turn-icon-action" onClick={() => clipboard.copy(fullReplyText)}
+                aria-label={clipboard.copied ? "Ответ скопирован" : "Копировать ответ"} title="Копировать ответ">
+                {clipboard.copied ? <Check size={15} color="var(--uya-positive)" /> : <Copy size={15} />}
               </UnstyledButton>
             )}
-            {run.prompt && (
-              <UnstyledButton className="turn-icon-action" onClick={() => editPromptInComposer(run.prompt)} title="Изменить и отправить заново">
-                <Group gap={4} wrap="nowrap">
-                  <PencilSimple size={12} />
-                  <Text size="11px">Изменить</Text>
-                </Group>
-              </UnstyledButton>
-            )}
-            <UnstyledButton className="turn-icon-action" onClick={() => void forkAgentThread(run.id)} title="Ответвить новый чат от этого шага">
-              <Group gap={4} wrap="nowrap">
-                <GitFork size={12} />
-                <Text size="11px">Ответвить</Text>
-              </Group>
+            <UnstyledButton className="turn-icon-action" onClick={() => void retryAgentRun(run)}
+              aria-label="Повторить запрос" title="Повторить запрос">
+              <ArrowClockwise size={15} />
             </UnstyledButton>
-            <UnstyledButton className="turn-icon-action" onClick={() => void retryAgentRun(run)} title="Повторить запрос">
-              <Group gap={4} wrap="nowrap">
-                <ArrowClockwise size={12} />
-                <Text size="11px">Повторить</Text>
-              </Group>
-            </UnstyledButton>
-            <span className="toolbar-spacer" />
-            {elapsedMs > 0 && <Text size="11px" c="dimmed" ff="monospace">{formatDurationCompact(elapsedMs)}</Text>}
-            {run.outputTokens !== undefined && (
-              <Text size="11px" c="dimmed" ff="monospace">{run.outputTokens.toLocaleString()} tok</Text>
-            )}
+            <Menu position="bottom-start" withinPortal>
+              <Menu.Target>
+                <UnstyledButton className="turn-icon-action" aria-label="Другие действия с ответом" title="Другие действия с ответом">
+                  <DotsThree size={17} weight="bold" />
+                </UnstyledButton>
+              </Menu.Target>
+              <Menu.Dropdown>
+                {run.prompt && (
+                  <Menu.Item leftSection={<PencilSimple size={14} />} onClick={() => editPromptInComposer(run.prompt)}>
+                    Изменить запрос
+                  </Menu.Item>
+                )}
+                <Menu.Item leftSection={<GitFork size={14} />} onClick={() => void forkAgentThread(run.id)}>
+                  Ответвить чат
+                </Menu.Item>
+                {(elapsedMs > 0 || run.outputTokens !== undefined) && (
+                  <>
+                    <Menu.Divider />
+                    <Menu.Label>
+                      {[
+                        elapsedMs > 0 && formatDurationCompact(elapsedMs),
+                        run.outputTokens !== undefined && `Токены ответа: ${run.outputTokens.toLocaleString("ru")}`,
+                      ].filter(Boolean).join(" · ")}
+                    </Menu.Label>
+                  </>
+                )}
+              </Menu.Dropdown>
+            </Menu>
           </Group>
         )}
       </div>
@@ -836,18 +845,19 @@ function RaceView() {
   );
 }
 
-export function AgentWorkspace() {
-  const { pickProject, closeProject } = useWorkbench();
+export function AgentWorkspace({ children }: { children: ReactNode }) {
+  const { pickProject } = useWorkbench();
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToEnd = useRef(true);
   const [showJump, setShowJump] = useState(false);
 
   const {
-    workspace, recentWorkspaces, providers, workMode, activeConversationId,
+    workspace, providers, workMode, activeConversationId, offerProject,
     paneRuns, details, missionsById, activeArena, raceRunIds, highlightedCallId,
   } = useWorkbenchState(useShallow((state) => ({
     workspace: state.workspace,
-    recentWorkspaces: state.recentWorkspaces,
+    offerProject: Boolean(state.bridge && !state.choosingProject && !state.workspace &&
+      !state.recentWorkspaces.length && !state.history.length && !state.allConversations.length),
     providers: state.providers,
     workMode: state.workMode,
     activeConversationId: state.activeConversationId,
@@ -880,100 +890,66 @@ export function AgentWorkspace() {
   }, [threadRuns, activeArena]);
 
   return (
-    <div className="agent-canvas-wrap">
-      <div
-        ref={scrollRef}
-        className="agent-canvas-scroll"
-        onScroll={(event) => {
-          const el = event.currentTarget;
-          const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
-          stickToEnd.current = nearBottom;
-          setShowJump(!nearBottom && hasContent);
-        }}
-      >
-        {showRace ? (
-          <RaceView />
-        ) : threadRuns.length > 0 ? (
-          <div className="agent-thread-column">
-            {threadRuns.map((detail, idx) => (
-              <AgentTurn
-                key={detail.run.id}
-                detail={detail}
-                isLastTurn={idx === threadRuns.length - 1}
-                providers={providers}
-                missionsById={missionsById}
-                highlightedCallId={highlightedCallId}
-              />
-            ))}
+    <main className={`agent-main${!hasContent ? " agent-main-start" : ""}`}>
+      {hasContent ? (
+        <div className="agent-canvas-wrap">
+          <div
+            ref={scrollRef}
+            className="agent-canvas-scroll"
+            onScroll={(event) => {
+              const el = event.currentTarget;
+              const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
+              stickToEnd.current = nearBottom;
+              setShowJump(!nearBottom);
+            }}
+          >
+            {showRace ? <RaceView /> : (
+              <div className="agent-thread-column">
+                {threadRuns.map((detail, idx) => (
+                  <AgentTurn
+                    key={detail.run.id}
+                    detail={detail}
+                    isLastTurn={idx === threadRuns.length - 1}
+                    providers={providers}
+                    missionsById={missionsById}
+                    highlightedCallId={highlightedCallId}
+                  />
+                ))}
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="agent-empty-state">
-            <div className="empty-minimal-center">
-              <UyaBrandMark size={38} />
-              <h1 className="empty-prompt-heading">
-                {workspace ? "Что создадим в " : "Над чем поработаем "}
-                <Menu position="bottom" width={260}>
-                  <Menu.Target>
-                    <button type="button" className="empty-project-trigger">
-                      {workspace ? workspace.name : "без проекта"}
-                    </button>
-                  </Menu.Target>
-                  <Menu.Dropdown>
-                    <Menu.Item
-                      leftSection={<ChatCircle size={14} />}
-                      rightSection={!workspace ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
-                      onClick={() => void closeProject()}
-                    >
-                      Без проекта
-                    </Menu.Item>
-                    <Menu.Item
-                      leftSection={<FolderOpen size={14} />}
-                      onClick={() => void pickProject()}
-                    >
-                      Открыть папку…
-                    </Menu.Item>
-                    {recentWorkspaces.length > 0 && (
-                      <>
-                        <Menu.Divider />
-                        <Menu.Label>Недавние проекты</Menu.Label>
-                        {recentWorkspaces.slice(0, 6).map((path) => (
-                          <Menu.Item
-                            key={path}
-                            leftSection={<FolderOpen size={13} />}
-                            rightSection={workspace?.path === path ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
-                            onClick={() => void pickProject(false, path)}
-                            title={path}
-                          >
-                            <Text size="xs" truncate="end">{workspaceLabel(path)}</Text>
-                          </Menu.Item>
-                        ))}
-                      </>
-                    )}
-                  </Menu.Dropdown>
-                </Menu>
-                ?
-              </h1>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {showJump && (
-        <Button
-          size="compact-xs"
-          radius="xl"
-          variant="default"
-          className="jump-latest-quiet"
-          leftSection={<ArrowDown size={12} weight="bold" />}
-          onClick={() => {
-            stickToEnd.current = true;
-            setShowJump(false);
-            if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-          }}
-        >
-          Вниз
-        </Button>
+          {showJump && (
+            <Button
+              size="compact-xs"
+              radius="xl"
+              variant="default"
+              className="jump-latest-quiet"
+              leftSection={<ArrowDown size={12} weight="bold" />}
+              onClick={() => {
+                stickToEnd.current = true;
+                setShowJump(false);
+                if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+              }}
+            >
+              Вниз
+            </Button>
+          )}
+        </div>
+      ) : (
+        <div className="agent-welcome">
+          <UyaBrandMark size={40} />
+          <h1>С чего начнём?</h1>
+        </div>
       )}
-    </div>
+      {children}
+      {!hasContent && offerProject && (
+        <div className="agent-first-project">
+          <UnstyledButton className="composer-chip" onClick={() => void pickProject()}>
+            <FolderOpen size={15} aria-hidden="true" />
+            Открыть существующий проект…
+          </UnstyledButton>
+        </div>
+      )}
+    </main>
   );
 }

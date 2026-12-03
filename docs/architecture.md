@@ -32,9 +32,9 @@ Uya is a local-first desktop workbench built as a three-layer architecture with 
 
 The unified composer and each classic split choose an `ExecutionMode`. With default preferences, an open project uses the most capable access mode supported by the selected provider. A chat without an open project starts in isolated mode.
 
-- **`isolated`**: Runs inside a disposable `mkdtemp("uya-run-")` scratch directory with tools disabled. Only explicitly attached `@file`, `@git-diff`, `@terminal`, selection, or compact `@workspace-map` content is provided.
+- **`isolated`** keeps the open project out of the process working directory. CLI adapters use a scratch directory and provider-specific tool restrictions. Requests can still include selected attachments and enabled project instructions.
 - **`read-only` (Explore)** runs against the open workspace using the provider's read-only controls.
-- **`agent`**: Runs against the open workspace (or an isolated Git worktree inside Worktree Arena) with interactive inline approval prompts (`allow_once`, `allow_session`, `reject`) and automatic pre-run workspace checkpoints.
+- **`agent`** runs against the open workspace or an Arena worktree. Each adapter configures its provider’s editing and approval behavior. For ACP requests, Uya presents the provider’s permission options inline.
 
 ### Session Persistence & Prompt Caching
 - **ACP Session Pool (`packages/core/src/session-pool.ts`)**: Keeps warm ACP child processes (e.g., Antigravity `agy acp`) alive per `(provider, conversationId, workspacePath, accessMode, model, effort)` key with a 10-minute idle TTL and LRU cap of 8 processes. Follow-up turns send only the new user message instead of replaying full history.
@@ -63,7 +63,7 @@ Core stores run history and settings in a WAL-mode SQLite database and upgrades 
 
 Frontend RPC calls enforce a 20-second timeout (`apps/web/src/bridge.ts`). Long-running project verification checks (`verify.start`) execute asynchronously in `VerifyManager` (`packages/core/src/verify.ts`):
 
-1. `verify.start` spawns the command (with sensitive API/cloud environment variables stripped) and returns a `VerifyRun` immediately.
+1. `verify.start` runs the command in the platform shell and returns a `VerifyRun` immediately. The subprocess inherits the application environment with Uya’s internal sidecar variables removed.
 2. The UI polls `verify.get` every 350ms for live output (capped at 128 KiB per run) and supports instant cancellation (`verify.cancel`).
 3. Verification presets are auto-discovered from `package.json` scripts, `Cargo.toml`, `pyproject.toml`, `go.mod`, and `Makefile`.
 4. When a check fails, **Send failure to agent** attaches the exact command, exit code, and output as `@verify` context to the active split.

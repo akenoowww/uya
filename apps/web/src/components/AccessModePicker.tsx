@@ -1,23 +1,29 @@
 import { Combobox, Group, InputBase, Text, useCombobox } from "@mantine/core";
-import { CaretDown, Check, Eye, Lock, Wrench } from "@phosphor-icons/react";
+import { Check, Eye, Lock, Wrench } from "@phosphor-icons/react";
 import type { ExecutionMode, Provider } from "@ide/protocol";
 import { resolveAccessMode } from "../workbenchStore";
+
+export const AGENT_ACCESS_META: Readonly<Record<ExecutionMode, { label: string; desc: string }>> = {
+  isolated: { label: "Изолированно", desc: "Без рабочей папки проекта. Можно приложить контекст." },
+  "read-only": { label: "Только чтение", desc: "Читать и искать файлы проекта без правок." },
+  agent: { label: "Агент", desc: "Разрешить поддерживаемые моделью правки и инструменты." },
+};
 
 export const ACCESS_MODE_META: Readonly<Record<ExecutionMode, { label: string; short: string; hint: string }>> = {
   isolated: {
     label: "Isolated",
     short: "Chat",
-    hint: "Disposable temp folder, 0 tools, only explicitly attached @context",
+    hint: "Run without the project working directory; selected context can still be sent",
   },
   "read-only": {
     label: "Explore",
     short: "Explore",
-    hint: "Read-only workspace access — agents can inspect files & search without editing",
+    hint: "Read and search project files without editing",
   },
   agent: {
     label: "Agent",
     short: "Agent",
-    hint: "Workspace edit mode with inline approval cards and automatic pre-run checkpoints",
+    hint: "Allow workspace edits and the tools supported by the provider",
   },
 };
 
@@ -50,7 +56,9 @@ export function AccessModePicker({
   hasWorkspace: boolean;
   onChange: (mode: ExecutionMode) => void;
 }) {
-  const combobox = useCombobox({ onDropdownClose: () => combobox.resetSelectedOption() });
+  const combobox = useCombobox({
+    onDropdownClose: () => combobox.resetSelectedOption(),
+  });
   const effective = resolveAccessMode(provider, accessMode, hasWorkspace);
   const supported = provider?.supportedModes ?? ["isolated"];
   const meta = ACCESS_MODE_META[effective];
@@ -68,19 +76,19 @@ export function AccessModePicker({
         combobox.closeDropdown();
       }}
     >
-      <Combobox.Target>
+      <Combobox.Target targetType="button" withExpandedAttribute>
         <InputBase
           component="button"
           type="button"
           size="xs"
-          variant="default"
+          pointer
           className="mantine-effort-trigger"
           data-mode-trigger={paneId}
           aria-label={`Workspace access mode: ${meta.label}`}
           title={`${meta.label}: ${meta.hint}`}
           leftSection={<ModeIcon mode={effective} size={12} />}
           leftSectionWidth={22}
-          rightSection={<CaretDown size={10} weight="bold" aria-hidden="true" />}
+          rightSection={<Combobox.Chevron size="xs" />}
           rightSectionWidth={18}
           onClick={() => combobox.toggleDropdown()}
         >
@@ -88,27 +96,27 @@ export function AccessModePicker({
         </InputBase>
       </Combobox.Target>
 
-      <Combobox.Dropdown className="mantine-dropdown">
+      <Combobox.Dropdown>
         <Combobox.Header>
           <Text size="10px" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.05em" }}>
             Execution mode
           </Text>
         </Combobox.Header>
-        <Combobox.Options>
+        <Combobox.Options aria-label="Workspace access modes">
           {ALL_MODES.map((mode) => {
             const info = ACCESS_MODE_META[mode];
             const modeSupported = supported.includes(mode);
             const disabled = mode !== "isolated" && !modeSupported;
             const selected = effective === mode;
             return (
-              <Combobox.Option key={mode} value={mode} disabled={disabled} className="mantine-option">
+              <Combobox.Option key={mode} value={mode} disabled={disabled} active={selected} aria-selected={selected}>
                 <Group gap={8} wrap="nowrap" align="flex-start">
                   <span style={{ marginTop: 2 }}><ModeIcon mode={mode} size={13} /></span>
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <Group gap={6} wrap="nowrap">
                       <Text size="xs" fw={selected ? 650 : 500}>{info.label}</Text>
                       {!modeSupported && mode !== "isolated" && (
-                        <Text size="10px" c="dimmed">(uses Workspace Map)</Text>
+                        <Text size="10px" c="dimmed">(unavailable)</Text>
                       )}
                     </Group>
                     <Text size="10px" c="dimmed" lh={1.35}>{info.hint}</Text>

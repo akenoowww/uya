@@ -22,9 +22,9 @@ import type { ComposerFileAttachment, ComposerMediaAttachment, ImportedAttachmen
 import { parseSlashInvocation } from "./slashCommands";
 import { readLatestTerminalOutput } from "./terminalBuffer";
 import {
-  activeChatPane, buildWorkbenchSnapshot, conversationKey, createWorkbenchStore, hasBusyDestination,
+  COMPACT_TERMINAL_QUERY, activeChatPane, buildWorkbenchSnapshot, conversationKey, createWorkbenchStore, hasBusyDestination,
   isPaneBusy, paneAlias, providerForPane, resolveAccessMode, resolveLeadProvider, resolveModel,
-  resolveRaceProviders, resolveTeamProviders, routingTargets, saveAgentPrefs, utf8Bytes,
+  resolveRaceProviders, resolveTeamProviders, routingTargets, saveAgentPrefs, utf8Bytes, workspacePermission,
 } from "./workbenchStore";
 import type { ChatPane, RightPanelView, RunMediaPreview, SidebarView, UiLayoutMode, WorkMode } from "./workbenchStore";
 
@@ -35,6 +35,14 @@ export interface ProjectConfirmRequest {
   description: string;
   confirmLabel: string;
   onConfirm: () => void;
+}
+
+function unavailableProviderMessage(providers: readonly Provider[], providerId?: string | null) {
+  if (providerId) {
+    const name = providers.find((provider) => provider.id === providerId)?.name ?? providerId;
+    return `Провайдер «${name}» недоступен для чата. Проверьте его в разделе «Подключения».`;
+  }
+  return "Нет доступных моделей. Откройте «Подключения», чтобы подключить CLI или локальную модель.";
 }
 
 export function createWorkbench() {
@@ -58,7 +66,8 @@ export function createWorkbench() {
       leadEffort: s.leadEffort,
       teamProviderIds: s.teamProviderIds,
       raceProviderIds: s.raceProviderIds,
-      ...(s.permissionModeExplicit ? { permissionMode: s.permissionMode } : {}),
+      permissionMode: s.accessPreferences.legacyDefault,
+      workspacePermissions: s.accessPreferences.byWorkspace,
       rightPanelOpen: s.rightPanelPreference,
     });
   }
@@ -71,6 +80,7 @@ export function createWorkbench() {
       return;
     }
     store.setState((current) => ({
+      terminalOpen: false,
       rightPanelOpen: true,
       rightPanelView: "file",
       inspectorFilePath: path,
@@ -87,6 +97,7 @@ export function createWorkbench() {
       return;
     }
     store.setState({
+      terminalOpen: false,
       rightPanelOpen: true,
       rightPanelView: "diff",
       inspectorDiffTarget: target,
@@ -466,7 +477,7 @@ export function createWorkbench() {
   }
 
   function attachTerminal() {
-    const snapshot = readLatestTerminalOutput();
+    const snapshot = readLatestTerminalOutput(80, store.getState().workspace?.path ?? null);
     if (!snapshot) {
       core.reportError("Вывод терминала пока пуст.");
       return;
@@ -539,21 +550,77 @@ export function createWorkbench() {
     const trimmed = query?.trim();
     store.setState((state) => ({
       sidebar: "search",
-      ...(state.uiMode === "agent" ? { rightPanelOpen: true, rightPanelView: "search" as RightPanelView } : {}),
+      ...(state.uiMode === "agent" ? { terminalOpen: false, rightPanelOpen: true, rightPanelView: "search" as RightPanelView } : {}),
       searchQuerySeed: trimmed ? { query: trimmed, nonce: Date.now() } : state.searchQuerySeed,
     }));
   }
 
+  function showTerminalSession(provider?: Provider) {
+    const state = store.getState();
+    const cwd = state.workspace?.path ?? null;
+    const id = JSON.stringify([cwd, provider?.id ?? null]);
+    const existing = state.terminalSessions.some((session) => session.id === id);
+    store.setState({
+      terminalSessions: existing ? state.terminalSessions : [...state.terminalSessions, {
+        id, cwd, title: provider?.name ?? "Оболочка",
+        ...(provider ? { program: provider.command, args: provider.terminalArgs?.slice() } : {}),
+      }],
+      activeTerminalSessionId: id,
+      terminalOpen: true,
+    });
+  }
+
+  function openProviderTerminal(id: string): boolean {
+    const state = store.getState();
+    const provider = state.providers.find((entry) => entry.id === id);
+    if (!state.bridge || state.choosingProject || !provider?.available || !provider.terminal || !provider.command) return false;
+    showTerminalSession(provider);
+    return true;
+  }
+
+  function openWorkspaceTerminal() {
+    const state = store.getState();
+    if (!state.bridge || state.choosingProject) return;
+    showTerminalSession();
+  }
+
+  function terminalFoldsSidebar() {
+    return store.getState().terminalOpen && globalThis.matchMedia?.(COMPACT_TERMINAL_QUERY).matches;
+  }
+
+  function toggleTerminalDrawer() {
+    const state = store.getState();
+    if (state.terminalOpen) {
+      store.setState({ terminalOpen: false });
+    } else if (state.terminalSessions.some((session) =>
+      session.id === state.activeTerminalSessionId && session.cwd === (state.workspace?.path ?? null))) {
+      store.setState({ terminalOpen: true });
+    } else {
+      openWorkspaceTerminal();
+    }
+  }
+
+  function closeTerminalSession(id: string) {
+    store.setState((state) => {
+      const root = state.workspace?.path ?? null;
+      const closed = state.terminalSessions.find((session) => session.id === id);
+      const terminalSessions = state.terminalSessions.filter((session) => session.id !== id);
+      const patch = {
+        terminalSessions,
+        ...(closed && !closed.program && closed.cwd === root ? { pendingTerminalCommand: null } : {}),
+      };
+      if (state.activeTerminalSessionId !== id) return patch;
+      const next = terminalSessions.findLast((session) => session.cwd === root);
+      return { ...patch, activeTerminalSessionId: next?.id ?? null, terminalOpen: Boolean(next) };
+    });
+  }
+
   function runInTerminal(command: string) {
     const trimmed = command.trim();
-    if (!trimmed) return;
-    store.setState((state) => ({
-      pendingTerminalCommand: { command: trimmed, nonce: Date.now() },
-      ...(state.uiMode === "agent" ? { terminalOpen: true } : {}),
-    }));
-    if (store.getState().uiMode === "classic") {
-      dock.openTool("terminal", "Terminal");
-    }
+    const state = store.getState();
+    if (!trimmed || !state.bridge || state.choosingProject) return;
+    openWorkspaceTerminal();
+    store.setState({ pendingTerminalCommand: { command: trimmed, nonce: Date.now() } });
   }
 
   function sendVerifyFailureToAgent() {
@@ -676,12 +743,14 @@ export function createWorkbench() {
         return true;
       case "model": {
         if (isAgent) {
-          if (!lead) {
-            core.reportError("Нет доступных моделей. Откройте настройки провайдеров.");
+          if (!arg) {
+            const trigger = document.querySelector<HTMLButtonElement>("[data-agent-model-trigger]");
+            if (trigger) trigger.click();
+            else if (!lead) settings.current?.showProviders();
             return true;
           }
-          if (!arg) {
-            document.querySelector<HTMLButtonElement>("[data-agent-model-trigger]")?.click();
+          if (!lead) {
+            core.reportError(unavailableProviderMessage(state.providers, state.leadProviderId));
             return true;
           }
           if (arg.toLowerCase() === "default" || arg.toLowerCase() === "auto") {
@@ -728,13 +797,18 @@ export function createWorkbench() {
       }
       case "effort": {
         if (isAgent) {
-          if (!lead) return true;
-          const activeModel = resolveModel(lead, lead.id === state.leadProviderId ? state.leadModel : undefined);
-          const supported = resolveSupportedEfforts(lead, activeModel ?? lead.defaultModel ?? lead.models?.[0]);
           if (!arg) {
-            document.querySelector<HTMLButtonElement>("[data-agent-model-trigger]")?.click();
+            const trigger = document.querySelector<HTMLButtonElement>("[data-agent-model-trigger]");
+            if (trigger) trigger.click();
+            else if (!lead) settings.current?.showProviders();
             return true;
           }
+          if (!lead) {
+            core.reportError(unavailableProviderMessage(state.providers, state.leadProviderId));
+            return true;
+          }
+          const activeModel = resolveModel(lead, lead.id === state.leadProviderId ? state.leadModel : undefined);
+          const supported = resolveSupportedEfforts(lead, activeModel ?? lead.defaultModel ?? lead.models?.[0]);
           const parsedEffort = parseEffortArg(arg);
           if (!parsedEffort) {
             core.reportError(`Неизвестный уровень «${arg}». Используйте auto, minimal, low, medium, high, xhigh или max.`);
@@ -895,11 +969,7 @@ export function createWorkbench() {
         return true;
       }
       case "terminal":
-        if (isAgent) {
-          store.setState((current) => ({ terminalOpen: !current.terminalOpen }));
-        } else if (target) {
-          dock.configure(target.id, { mode: target.config.mode === "terminal" ? "structured" : "terminal" });
-        }
+        toggleTerminalDrawer();
         return true;
       case "split":
         if (isAgent) {
@@ -931,7 +1001,8 @@ export function createWorkbench() {
       case "git":
         if (state.uiMode === "agent") {
           store.setState((current) => ({
-            rightPanelOpen: current.rightPanelOpen && current.rightPanelView === "git" ? false : true,
+            terminalOpen: false,
+            rightPanelOpen: current.terminalOpen || !current.rightPanelOpen || current.rightPanelView !== "git",
             rightPanelView: "git" as RightPanelView,
           }));
         } else {
@@ -977,12 +1048,16 @@ export function createWorkbench() {
     const recentWorkspaces = await bridge.listRecentFolders().catch(() => state.recentWorkspaces);
     store.setState((current) => ({
       workspace: project,
+      ...workspacePermission(current.accessPreferences, project.path),
       recentWorkspaces,
       sidebar: "explorer",
       refreshKey: current.refreshKey + 1,
       ...(changed
         ? {
             composer: "",
+            terminalOpen: false,
+            activeTerminalSessionId: null,
+            pendingTerminalCommand: null,
             selection: null,
             template: null,
             contextPaths: [],
@@ -1067,13 +1142,27 @@ export function createWorkbench() {
     }
     store.setState({ choosingProject: true, error: "" });
     try {
+      const path = state.workspace.path;
+      await bridge.deactivateFolder(path);
       if (state.activeConversationId) {
-        void core.closeConversationSession(state.activeConversationId);
+        await core.closeConversationSession(state.activeConversationId);
       }
-      await bridge.rpc("workspace.close", { path: state.workspace.path });
+      const closeCoreWorkspace = () => bridge.rpc("workspace.close", { path });
+      try {
+        await closeCoreWorkspace();
+      } catch {
+        // The close may have succeeded before its response was lost.
+        await closeCoreWorkspace().catch((reason) => {
+          throw new Error(`${errorMessage(reason)} Повторите закрытие или откройте папку заново.`);
+        });
+      }
       dock.closeEditors();
       store.setState((current) => ({
         workspace: null,
+        ...workspacePermission(current.accessPreferences, null),
+        terminalOpen: false,
+        activeTerminalSessionId: null,
+        pendingTerminalCommand: null,
         refreshKey: current.refreshKey + 1,
         selection: null,
         contextPaths: [],
@@ -1511,7 +1600,12 @@ export function createWorkbench() {
       );
     }
 
-    const judgeProvider = state.providers.find((provider) => provider.id === options.providerId);
+    const { providers } = store.getState();
+    const judgeProvider = resolveLeadProvider(providers, options.providerId);
+    if (!judgeProvider) {
+      core.reportError(unavailableProviderMessage(providers, options.providerId));
+      return;
+    }
     const preferredMode = resolveAccessMode(judgeProvider, "read-only", Boolean(state.workspace));
     if (state.uiMode === "agent") {
       await sendAgentMessage(judgePrompt, {
@@ -1708,6 +1802,12 @@ export function createWorkbench() {
   async function retryAgentRun(run: RunSummary) {
     const promptText = run.prompt?.trim() ?? "";
     const attachments = run.attachments ?? [];
+    if (!promptText && !attachments.length) return;
+    const { providers } = store.getState();
+    if (!resolveLeadProvider(providers, run.providerId)) {
+      core.reportError(unavailableProviderMessage(providers, run.providerId));
+      return;
+    }
     const workspaceFiles = attachments.map(workspaceAttachmentPath)
       .filter((path): path is string => path !== undefined);
     const hasNonRestorableAttachments = workspaceFiles.length !== attachments.length;
@@ -1720,8 +1820,8 @@ export function createWorkbench() {
       requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
       return;
     }
-    if (!promptText && !workspaceFiles.length) return;
     await sendAgentMessage(promptText, {
+      forceMode: run.broadcastGroupId ? "single" : undefined,
       skipDraftContext: true,
       contextPathsOverride: workspaceFiles,
       providerIdOverride: run.providerId,
@@ -1767,13 +1867,14 @@ export function createWorkbench() {
       || Boolean(activeSelection);
     if (!prompt && !hasAttached) return;
 
-    if (prompt && executeSlashCommand(prompt)) {
+    if (!overrides?.providerIdOverride && prompt && executeSlashCommand(prompt)) {
       if (promptOverride === undefined) store.setState({ composer: "" });
       return;
     }
 
     if (!bridge || choosingProject || submitting) return;
-    const effectiveMode = overrides?.forceMode ?? workMode;
+    const requestedMode = overrides?.forceMode ?? workMode;
+    const effectiveMode = requestedMode === "race" && overrides?.providerIdOverride ? "single" : requestedMode;
     const root = state.workspace?.path ?? null;
     const effectiveRequestedPermission: ExecutionMode = overrides?.accessModeOverride
       ?? (root || permissionModeExplicit ? permissionMode : "isolated");
@@ -1886,12 +1987,10 @@ export function createWorkbench() {
       return;
     }
 
-    const lead = overrides?.providerIdOverride
-      ? state.providers.find((entry) => entry.id === overrides.providerIdOverride && entry.available && entry.structured)
-        ?? resolveLeadProvider(state.providers, leadProviderId)
-      : resolveLeadProvider(state.providers, leadProviderId);
+    const requestedProviderId = overrides?.providerIdOverride ?? leadProviderId;
+    const lead = resolveLeadProvider(state.providers, requestedProviderId);
     if (!lead) {
-      core.reportError("Нет доступных моделей. Откройте «Настройки» → «Провайдеры», чтобы подключить CLI или локальную модель.");
+      core.reportError(unavailableProviderMessage(state.providers, requestedProviderId));
       return;
     }
 
@@ -1908,10 +2007,11 @@ export function createWorkbench() {
       return;
     }
 
-    const model = resolveModel(lead, overrides?.modelOverride ?? (lead.id === leadProviderId ? leadModel : undefined));
+    const usesLeadSettings = !overrides?.providerIdOverride && lead.id === leadProviderId;
+    const model = resolveModel(lead, overrides?.modelOverride ?? (usesLeadSettings ? leadModel : undefined));
     const effortLookupModel = model ?? lead.defaultModel ?? lead.models?.[0];
     const supported = resolveSupportedEfforts(lead, effortLookupModel);
-    const desiredEffort = overrides?.effortOverride ?? (lead.id === leadProviderId ? leadEffort : undefined);
+    const desiredEffort = overrides?.effortOverride ?? (usesLeadSettings ? leadEffort : undefined);
     const effort = desiredEffort && (supported.length === 0 || supported.includes(desiredEffort)) ? desiredEffort : undefined;
     const accessMode = resolveAccessMode(lead, effectiveRequestedPermission, Boolean(root));
     const isTeamMode = effectiveMode === "team";
@@ -1995,7 +2095,7 @@ export function createWorkbench() {
   }
 
   function setUiMode(uiMode: UiLayoutMode) {
-    store.setState({ uiMode });
+    store.setState({ uiMode, terminalOpen: false, pendingTerminalCommand: null });
     persistPrefs();
   }
 
@@ -2007,11 +2107,11 @@ export function createWorkbench() {
   function toggleRightPanel(view?: RightPanelView) {
     const state = store.getState();
     if (view) {
-      store.setState({ rightPanelOpen: !state.rightPanelOpen || state.rightPanelView !== view, rightPanelView: view });
+      store.setState({ terminalOpen: false, rightPanelOpen: state.terminalOpen || !state.rightPanelOpen || state.rightPanelView !== view, rightPanelView: view });
       return;
     }
-    const nextOpen = !state.rightPanelOpen;
-    store.setState({ rightPanelOpen: nextOpen, rightPanelPreference: nextOpen });
+    const nextOpen = state.terminalOpen || !state.rightPanelOpen;
+    store.setState({ terminalOpen: false, rightPanelOpen: nextOpen, rightPanelPreference: nextOpen });
     persistPrefs();
   }
 
@@ -2039,32 +2139,36 @@ export function createWorkbench() {
       const exists = base.includes(providerId);
       if (exists && base.length <= 1) return current;
       const next = exists ? base.filter((id) => id !== providerId) : [...base, providerId];
-      const nextLead = current.leadProviderId && next.includes(current.leadProviderId)
-        ? current.leadProviderId
-        : next[0] ?? null;
-      return { teamProviderIds: next, leadProviderId: nextLead };
+      if (current.leadProviderId !== providerId || !exists || !allAvailableIds.includes(providerId)) {
+        return { teamProviderIds: next };
+      }
+      const nextLead = next.find((id) => allAvailableIds.includes(id));
+      if (!nextLead) return current;
+      return { teamProviderIds: next, leadProviderId: nextLead, leadModel: undefined, leadEffort: undefined };
     });
     persistPrefs();
   }
 
-  function toggleRaceProvider(providerId: string) {
-    store.setState((current) => {
-      const allAvailableIds = current.providers
-        .filter((entry) => entry.available && entry.structured)
-        .map((entry) => entry.id);
-      const base = current.raceProviderIds.length >= 2
-        ? current.raceProviderIds
-        : allAvailableIds.slice(0, Math.min(3, allAvailableIds.length));
-      const exists = base.includes(providerId);
-      if (exists && base.length <= 2) return current;
-      const next = exists ? base.filter((id) => id !== providerId) : [...base, providerId].slice(0, 4);
-      return { raceProviderIds: next };
-    });
+  function setRaceProviders(providerIds: string[]) {
+    const providers = store.getState().providers;
+    const selected = [...new Set(providerIds)].filter((id) =>
+      providers.some((entry) => entry.id === id && entry.available && entry.structured));
+    if (selected.length < 2 || selected.length > 4) return;
+    store.setState({ raceProviderIds: selected });
     persistPrefs();
   }
 
-  function setPermissionMode(permissionMode: ExecutionMode) {
-    store.setState({ permissionMode, permissionModeExplicit: true });
+  function setPermissionMode(permissionMode: ExecutionMode | undefined) {
+    store.setState((state) => {
+      const root = state.workspace?.path ?? null;
+      const key = root ?? "";
+      const byWorkspace = { ...state.accessPreferences.byWorkspace };
+      if (permissionMode) byWorkspace[key] = permissionMode;
+      else if (state.accessPreferences.legacyDefault) byWorkspace[key] = "auto";
+      else delete byWorkspace[key];
+      const accessPreferences = { ...state.accessPreferences, byWorkspace };
+      return { accessPreferences, ...workspacePermission(accessPreferences, root) };
+    });
     persistPrefs();
   }
 
@@ -2075,6 +2179,7 @@ export function createWorkbench() {
         ? current.openSubagentTabs.map((item) => item.id === tab.id ? { ...item, title: tab.title, providerId: tab.providerId ?? item.providerId } : item)
         : [...current.openSubagentTabs, { id: tab.id, title: tab.title, providerId: tab.providerId }].slice(-8);
       return {
+        terminalOpen: false,
         rightPanelOpen: true,
         rightPanelView: "subagent" as RightPanelView,
         openSubagentTabs,
@@ -2152,19 +2257,21 @@ export function createWorkbench() {
     forwardReplyToSplit, runJudge, setPaneDraft, executeSlashCommand,
     startNewConversation, openSearch, runInTerminal, sendVerifyFailureToAgent, generateCommitMessage,
     openFileInApp, openDiffInApp,
-    setWorkMode, setUiMode, setLeadProvider, toggleTeamProvider, toggleRaceProvider, setPermissionMode,
+    setWorkMode, setUiMode, setLeadProvider, toggleTeamProvider, setRaceProviders, setPermissionMode,
     focusDialogueCall, openSubagentTab, closeSubagentTab,
-    toggleLeftSidebar: () => store.setState((state) => ({ leftSidebarOpen: !state.leftSidebarOpen })),
+    toggleLeftSidebar: () => store.setState((state) => terminalFoldsSidebar()
+      ? { leftSidebarOpen: true, terminalOpen: false } : { leftSidebarOpen: !state.leftSidebarOpen }),
     toggleRightPanel,
-    setRightPanelView: (rightPanelView: RightPanelView) => store.setState({ rightPanelOpen: true, rightPanelView }),
+    setRightPanelView: (rightPanelView: RightPanelView) => store.setState({ terminalOpen: false, rightPanelOpen: true, rightPanelView }),
     toggleRightPanelWide: () => store.setState((state) => ({ rightPanelWide: !state.rightPanelWide })),
-    toggleTerminalDrawer: () => store.setState((state) => ({ terminalOpen: !state.terminalOpen })),
+    openWorkspaceTerminal, openProviderTerminal, toggleTerminalDrawer, closeTerminalSession,
     openTeamModal: () => teamDialog.current?.(),
     activeRunIdForPane, activeChatPane: getActiveChatPane,
     toggleContext, attachFile, attachGitDiff, attachTerminal, removeAttachment,
     attachNativeFiles, attachBrowserFiles, attachDroppedPaths, removeMediaAttachment, removeFileAttachment, clearComposerAttachments,
     openExternalUrl, previewDiffFromCode,
     readEditorDrafts: () => store.getState().editorDrafts,
+    openSettings: () => settings.current?.showGeneral(),
     openProviders: () => settings.current?.showProviders(),
     openRules: () => settings.current?.showRules(),
     openShortcuts: () => settings.current?.showShortcuts(),
@@ -2194,9 +2301,8 @@ export function createWorkbench() {
       return { broadcastTargets: next, broadcast: true };
     }),
     selectAllBroadcastTargets: () => store.setState({ broadcastTargets: [], broadcast: true }),
-    toggleSidebar: (sidebar: Exclude<SidebarView, null>) => store.setState((state) => ({
-      sidebar: state.sidebar === sidebar ? null : sidebar,
-    })),
+    toggleSidebar: (sidebar: Exclude<SidebarView, null>) => store.setState((state) => terminalFoldsSidebar()
+      ? { sidebar, terminalOpen: false } : { sidebar: state.sidebar === sidebar ? null : sidebar }),
     selectCode(editorId: string, selection: EditorSelection | null) {
       const state = store.getState();
       if (state.dock.editorId === editorId || (state.uiMode === "agent" && editorId === "inspector-editor")) {

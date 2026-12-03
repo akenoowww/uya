@@ -288,6 +288,13 @@ describe("workspace files", () => {
   });
 });
 
+test("closing a project invalidates an earlier in-flight open", async () => {
+  const opening = workspace.open({ path: project });
+  workspace.close();
+  await expect(opening).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(workspace.path).toBeUndefined();
+});
+
 describe("project rules", () => {
   test("returns an empty list when no rules or workspace exist", async () => {
     expect(await workspace.projectRules()).toEqual([]);
@@ -304,6 +311,7 @@ describe("project rules", () => {
       { path: ".uya/rules.md", text: "Uya instructions\n" },
       { path: ".cursorrules", text: "Cursor instructions\n" },
       { path: ".github/copilot-instructions.md", text: "Copilot instructions\n" },
+      { path: "QWEN.md", text: "Qwen instructions\n" },
     ];
     await mkdir(join(project, ".github"));
     await mkdir(join(project, ".uya"));

@@ -1,6 +1,15 @@
 # Providers & Local Runtimes
 
-Uya works directly with the CLI agents you already authenticate with locally and the local model servers running on your machine — **no Uya cloud account, proxy, or API key vault required**.
+Uya can use the CLI agents installed on your computer and models served over local HTTP.
+
+## Bring an existing project
+
+1. Open Settings (`⌘,` / `Ctrl+,`). **General** («Общие») selects the agent layout or the classic editor. Under **Project & Access** («Проект и доступ»), open your existing project folder. Files and uncommitted edits stay in that working tree. Worktree Arena creates separate working trees when you start a comparison in a Git project.
+2. Review the instruction files listed under **Project & Access**. Uya looks for `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `QWEN.md`, `.uya/rules.md`, `.cursorrules`, and `.github/copilot-instructions.md` relative to the project root. The switch controls whether Uya adds their contents to requests. Individual CLIs can also load their own instructions in supported modes.
+3. In **Connections** («Подключения»), select a detected provider as the lead for the agent layout. In classic splits, choose the provider in the chat panel. If a CLI is missing, follow its setup guide and select **Обновить список**. Detection confirms that Uya found the executable. To check account status or sign in, select **Терминал** on that CLI’s row and follow its normal prompts.
+4. For local inference, start Ollama, llama.cpp, MLX LM or LM Studio at one of the addresses below, load a local model, then refresh Connections. The chat becomes available when the server returns a supported model.
+
+Uya saves its own conversations, layout and team choices. IDE-specific chat history, extensions, preferences and MCP servers have no automatic import. Supported CLIs may reuse the configuration they normally read on this machine. OpenCode’s interactive terminal uses its saved profiles. Its structured adapter uses temporary configuration and data directories, an in-memory database and credentials available to the CLI through its environment.
 
 ---
 
@@ -34,8 +43,8 @@ Uya works directly with the CLI agents you already authenticate with locally and
 - **Agent**: Runs with workspace (or Worktree Arena) `cwd` using `--sandbox workspace-write` and native session resume, emitting structured tool events (`command`, `file_change`, `mcp_tool_call`) and cached token counts.
 
 ### Claude Code (`claude`)
-- **Isolated**: `claude -p --output-format stream-json --verbose --tools "" --setting-sources "" --strict-mcp-config` in a scratch directory.
-- **Explore (`read-only`)**: Runs in workspace `cwd` with `--permission-mode plan` and `--allowedTools Read,Glob,Grep,LS`, plus `--resume <sessionId>`.
+- **Isolated** uses a scratch directory, disables tools and hooks, and supplies an empty MCP configuration with `--strict-mcp-config`.
+- **Explore** uses the workspace as its working directory, requests Claude’s `plan` permission mode and disables hooks. Eligible follow-up turns use `--resume`.
 - **Agent**: Runs in workspace (or worktree) `cwd` with `--permission-mode acceptEdits` and `--resume <sessionId>`, capturing structured `tool_use` blocks and `cache_read_input_tokens`.
 
 ### Antigravity (`agy`)
@@ -45,14 +54,15 @@ Uya works directly with the CLI agents you already authenticate with locally and
 - **Agent**: Workspace (or worktree) `cwd`, auto-allows read/search and routes edit/write/shell permissions to **inline Uya approval cards** (`Allow once`, `Allow session`, `Deny`) — failing closed if no approval callback is bound.
 
 ### Gemini CLI (`gemini`) & OpenCode (`opencode`)
-- **Gemini CLI**: Generates strict ephemeral TOML policy profiles per mode (`isolated` denies all tools; `read-only` allows file read/search tools; `agent` allows workspace edits).
+- **Gemini CLI** disables tools, extensions, skills and hooks for Isolated runs. Explore requests Gemini’s `plan` approval mode. Agent uses `yolo`, which can approve tools without a Uya prompt. These two workspace modes can load the CLI’s normal extensions, hooks and MCP configuration.
 - **OpenCode**: Passes explicit ordered permission rules via `OPENCODE_PERMISSION` matching `isolated`, `read-only`, and `agent`.
 
 ---
 
 ## Live Model & Effort Discovery
 
-Uya does not ship stale hardcoded model lists. Discovery runs live with short TTL caching (5 minutes when models are found, 30 seconds when empty) and can be refreshed on demand from any split's model picker or **Providers → Refresh**:
+Uya probes available CLIs and local servers for model choices and caches the result. Open **Connections** and select **Обновить список** to refresh discovery.
+
 - **Codex**: Live paginated `codex app-server` `model/list`, falling back to local Codex CLI cache.
 - **Claude Code**: `stream-json` `initialize` `control_request` handshake.
 - **Antigravity**: Live ACP `configOptions` + `availableModels` with exact per-model effort levels.
@@ -64,6 +74,7 @@ Uya does not ship stale hardcoded model lists. Discovery runs live with short TT
 
 ## Custom CLI Providers
 
-Under **Providers → Custom CLI** (`⌘,` / `Ctrl+,`), you can register any executable on `PATH` or by absolute path:
+Open **Connections → Добавить свой CLI** to register an executable on `PATH` or by absolute path.
+
 - **Interactive Terminal**: Available on both macOS and Windows via native PTY/ConPTY.
 - **Structured Mode (macOS only, opt-in)**: Reads the prompt from `stdin`, streams the reply from `stdout`, and runs inside a verified macOS `/usr/bin/sandbox-exec` profile that restricts filesystem access and blocks network egress.

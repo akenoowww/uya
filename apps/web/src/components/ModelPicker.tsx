@@ -1,11 +1,10 @@
-import { useMemo, useState } from "react";
-import { ActionIcon, Button, Combobox, Group, ScrollArea, Text, useCombobox } from "@mantine/core";
-import { ArrowClockwise, CaretDown, Check, MagnifyingGlass, Plus, Sparkle } from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
+import { ActionIcon, Combobox, Group, InputBase, ScrollArea, Text, useCombobox } from "@mantine/core";
+import { ArrowClockwise, Check, MagnifyingGlass, Plus, Sparkle } from "@phosphor-icons/react";
 import type { Provider } from "@ide/protocol";
 import { resolveModel, shortModelName } from "../workbenchStore";
 
 const DEFAULT_VALUE = "__uya_cli_default__";
-const CUSTOM_PREFIX = "__uya_custom__:";
 
 interface Props {
   paneId: string;
@@ -19,33 +18,36 @@ export function ModelPicker({ paneId, provider, configuredModel, onChange, onRef
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const combobox = useCombobox({
-    onDropdownClose: () => {
+    onDropdownClose: (source) => {
       combobox.resetSelectedOption();
       setQuery("");
+      if (source === "keyboard") combobox.focusTarget();
     },
     onDropdownOpen: () => {
       combobox.focusSearchInput();
     },
   });
 
-  const models = provider?.models ?? [];
   const activeModel = resolveModel(provider, configuredModel);
+  const models = provider?.models ?? [];
   const isCli = provider?.kind === "cli";
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return models;
-    return models.filter((item) => item.toLowerCase().includes(q));
-  }, [models, query]);
+  const choices = isCli && activeModel && !models.includes(activeModel) ? [activeModel, ...models] : models;
+  const trimmedQuery = query.trim();
+  const filtered = choices.filter((name) => name.toLowerCase().includes(trimmedQuery.toLowerCase()));
+  const { dropdownOpened, selectFirstOption, selectActiveOption } = combobox;
+  useEffect(() => {
+    if (!dropdownOpened) return;
+    if (trimmedQuery) selectFirstOption();
+    else selectActiveOption();
+  }, [dropdownOpened, trimmedQuery, selectFirstOption, selectActiveOption]);
 
   if (!provider || (!models.length && !isCli)) return null;
 
-  const trimmedQuery = query.trim();
   const validCustom = isCli
     && trimmedQuery.length > 0
     && !trimmedQuery.startsWith("-")
     && !/\s/.test(trimmedQuery)
-    && !models.includes(trimmedQuery);
+    && !choices.includes(trimmedQuery);
 
   const label = activeModel
     ? shortModelName(activeModel)
@@ -54,10 +56,9 @@ export function ModelPicker({ paneId, provider, configuredModel, onChange, onRef
       : "Default";
 
   function handleSelect(val: string) {
-    if (val === DEFAULT_VALUE) onChange(undefined);
-    else if (val.startsWith(CUSTOM_PREFIX)) onChange(val.slice(CUSTOM_PREFIX.length));
-    else onChange(val);
+    onChange(val === DEFAULT_VALUE ? undefined : val.slice("model:".length));
     combobox.closeDropdown();
+    combobox.focusTarget();
   }
 
   return (
@@ -68,24 +69,28 @@ export function ModelPicker({ paneId, provider, configuredModel, onChange, onRef
       position="bottom-start"
       onOptionSubmit={handleSelect}
     >
-      <Combobox.Target withAriaAttributes={false}>
-        <Button
-          size="compact-xs"
-          variant="default"
+      <Combobox.Target targetType="button" withExpandedAttribute>
+        <InputBase
+          component="button"
+          type="button"
+          size="xs"
+          pointer
           className="mantine-model-trigger"
           data-model-trigger={paneId}
-          aria-label="Model version for split"
+          aria-label={`Model version for split: ${activeModel ?? label}`}
           title={activeModel ? `Model: ${activeModel}` : `Default CLI model${provider.defaultModel ? ` (${provider.defaultModel})` : ""}`}
-          rightSection={<CaretDown size={10} weight="bold" />}
+          rightSection={<Combobox.Chevron size="xs" />}
+          rightSectionWidth={20}
           onClick={() => combobox.toggleDropdown()}
         >
           <span className="model-trigger-label">{label}</span>
-        </Button>
+        </InputBase>
       </Combobox.Target>
 
-      <Combobox.Dropdown className="mantine-dropdown">
+      <Combobox.Dropdown>
         <Combobox.Search
           value={query}
+          aria-label="Filter models"
           onChange={(event) => setQuery(event.currentTarget.value)}
           placeholder={isCli ? "Filter or type model ID…" : "Filter local models…"}
           leftSection={<MagnifyingGlass size={13} />}
@@ -111,19 +116,11 @@ export function ModelPicker({ paneId, provider, configuredModel, onChange, onRef
           ) : undefined}
           rightSectionPointerEvents={onRefresh ? "all" : "none"}
           spellCheck={false}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-              if (filtered.length === 0 && validCustom) {
-                event.preventDefault();
-                handleSelect(`${CUSTOM_PREFIX}${trimmedQuery}`);
-              }
-            }
-          }}
         />
-        <Combobox.Options>
+        <Combobox.Options aria-label="Models">
           <ScrollArea.Autosize mah={250} type="auto">
             {isCli && !trimmedQuery && (
-              <Combobox.Option value={DEFAULT_VALUE} active={!activeModel} className="mantine-option">
+              <Combobox.Option value={DEFAULT_VALUE} active={!activeModel} aria-selected={!activeModel}>
                 <Group gap={7} wrap="nowrap" justify="space-between">
                   <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
                     <Sparkle size={12} weight="duotone" color="var(--accent)" />
@@ -140,7 +137,7 @@ export function ModelPicker({ paneId, provider, configuredModel, onChange, onRef
             {filtered.map((item) => {
               const selected = activeModel === item;
               return (
-                <Combobox.Option value={item} key={item} active={selected} className="mantine-option">
+                <Combobox.Option value={`model:${item}`} key={item} active={selected} aria-selected={selected} title={item}>
                   <Group gap={6} wrap="nowrap" justify="space-between">
                     <Text size="11px" ff="monospace" truncate="end">{item}</Text>
                     {selected && <Check size={12} weight="bold" color="var(--accent)" />}
@@ -150,7 +147,7 @@ export function ModelPicker({ paneId, provider, configuredModel, onChange, onRef
             })}
 
             {validCustom && (
-              <Combobox.Option value={`${CUSTOM_PREFIX}${trimmedQuery}`} className="mantine-option">
+              <Combobox.Option value={`model:${trimmedQuery}`}>
                 <Group gap={6} wrap="nowrap">
                   <Plus size={12} weight="bold" color="var(--accent)" />
                   <Text size="xs" c="var(--uya-accent-text)" truncate="end">Use “{trimmedQuery}”</Text>

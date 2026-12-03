@@ -167,6 +167,12 @@ export function SynapseCallCard({
                 </Group>
               )}
 
+              {call.fallbackFromProviderId && (
+                <Text size="xs" c="dimmed" mb={6}>
+                  {call.fallbackFromProviderId} недоступен. Задача передана {targetName}.
+                </Text>
+              )}
+
               {call.reply && (
                 <div className="handoff-reply-markdown">
                   <MarkdownView
@@ -202,7 +208,7 @@ export function SynapseCallCard({
                 </Stack>
               )}
 
-              {!isRichDialogue && call.summary && (
+              {(!isRichDialogue || call.status === "error") && call.summary && (
                 <Text size="12px" c="dimmed" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
                   {call.summary}
                 </Text>

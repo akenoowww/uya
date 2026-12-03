@@ -22,8 +22,9 @@ import {
 } from "./provider-adapter";
 import type { Providers } from "./providers";
 import {
-  buildSynapseAwarenessPrompt, extractSynapseFallbackActions, MAX_CALLS_PER_RUN, MAX_SYNAPSE_DEPTH,
-  type SynapseBroker, type TeamRosterEntry,
+  buildSynapseAwarenessPrompt, compactFailedConsultationForPrompt, compactWorkbenchToolReplyForPrompt,
+  extractSynapseFallbackActions, MAX_CALLS_PER_RUN, MAX_SYNAPSE_DEPTH, type SynapseBroker,
+  type SynapseRunSessionContext, type TeamRosterEntry,
 } from "./synapse-broker";
 import { RpcError } from "./validation";
 import { discoverVerifyPresets, type VerifyManager } from "./verify";
@@ -51,6 +52,8 @@ const GENERATED_IMAGES_DIR = "generated_images";
 const VALID_CAPABILITY_DOMAINS = new Set<CapabilityDomain>([
   "code", "webdev", "text", "vision", "search", "audio", "image", "video",
 ]);
+
+class ProviderRouteError extends RpcError {}
 
 function firstString(...values: unknown[]): string | undefined {
   for (const value of values) {
@@ -119,6 +122,10 @@ function nativeTeamCapabilities(providers: readonly Provider[]) {
 
 function availableSpecialists(providers: readonly Provider[], roster: readonly string[] | undefined): Provider[] {
   return providers.filter(({ id, available, structured }) => available && structured && (!roster?.length || roster.includes(id)));
+}
+
+function listsModel(provider: Provider, model: string): boolean {
+  return provider.defaultModel === model || provider.models?.includes(model) === true;
 }
 
 function rememberImagePath(paths: Map<string, boolean>, root: string, reported: string, native: boolean): void {
@@ -443,7 +450,7 @@ export class Runs {
       return provider ? [provider] : [];
     });
     const preferred = targets[0];
-    if (!preferred) throw new RpcError(-32006, "The selected route has no available structured provider.");
+    if (!preferred) throw new ProviderRouteError(-32006, "The selected route has no available structured provider.");
     const accessMode = normalizeExecutionMode(input.accessMode) ?? (input.arenaId || internal?.parentArena ? "agent" : "isolated");
     const { mediaAttachments } = input;
     const media = mediaAttachments ?? [];
@@ -457,7 +464,7 @@ export class Runs {
     const selectedModel = first.id === primaryId && (input.providerId === undefined || input.providerId === first.id)
       ? input.model : undefined;
     if (first.kind === "runtime" && first.models && selectedModel && !first.models.includes(selectedModel)) {
-      throw new RpcError(-32602, "The selected local model is no longer available.");
+      throw new ProviderRouteError(-32602, "The selected local model is no longer available.");
     }
     let arenaScope = internal?.parentArena;
     if (!arenaScope && (input.arenaId || input.arenaSlotId)) {
@@ -743,6 +750,7 @@ export class Runs {
     const lifetime = new AbortController();
     const signal = AbortSignal.any([attempt, lifetime.signal]);
     const operations = new Set<Promise<unknown>>();
+    const activeConsultations = new Set<string>();
 
     const track = <T>(operation: Promise<T>): Promise<T> => {
       operations.add(operation);
@@ -799,6 +807,202 @@ export class Runs {
       }
     };
 
+    const consultSpecialist: SynapseRunSessionContext["consultSpecialist"] = async (consultInput) => {
+      const { domain, providerId: requestedProviderId, model: requestedModel } = consultInput;
+      if (isolated && (consultInput.attachDiff || consultInput.attachPaths?.length)) {
+        throw new RpcError(-32003, "An isolated consultation cannot attach additional workspace files or diffs.");
+      }
+      if (consultInput.depth > MAX_SYNAPSE_DEPTH) {
+        throw new RpcError(-32005, "Maximum specialist consultation depth reached.");
+      }
+      if (requestedProviderId && ctx.teamProviderIds?.length && !ctx.teamProviderIds.includes(requestedProviderId)) {
+        throw new RpcError(-32602, `Provider ${requestedProviderId} is outside the selected team.`);
+      }
+
+      const childAccessMode = clampChildAccessMode(consultInput.accessMode, ctx.accessMode);
+      const subagentId = sanitizeSubagentSlug(consultInput.subagentId) ?? crypto.randomUUID();
+      const conversationId = "sub_" + createHash("sha256").update(JSON.stringify([roomId, subagentId])).digest("hex");
+      if (activeConsultations.has(subagentId)) {
+        throw new RpcError(-32005, `Wait for subagent ${subagentId} to finish its current turn.`);
+      }
+
+      const rank = (candidates: Provider[]) => synapse.matrix.rankSpecialists(candidates, domain, {
+        workspacePath: ctx.workspacePath ?? null,
+      });
+      const alternativesFor = async (providerId: string) => {
+        const discovered = await this.providers.list().catch(() => []);
+        return rank(availableSpecialists(discovered, ctx.teamProviderIds).filter(({ id }) => id !== providerId));
+      };
+      const execute = async (): ReturnType<SynapseRunSessionContext["consultSpecialist"]> => {
+        signal.throwIfAborted();
+        const allProviders = await this.providers.list();
+        const candidates = availableSpecialists(allProviders, ctx.teamProviderIds);
+        const previous = consultInput.subagentId ? this.history.conversation(conversationId, ctx.workspacePath, 1)[0]?.run : undefined;
+        const assignedProviderId = previous?.providerId ?? requestedProviderId;
+        const assignedProvider = candidates.find(({ id }) => id === assignedProviderId);
+        const previousTitle = consultInput.title?.trim() || previous?.originActor?.alias;
+
+        const unavailable = (error: string) => ({
+          status: "failed" as const,
+          error,
+          alternatives: rank(candidates.filter(({ id }) => id !== assignedProviderId)),
+          providerId: assignedProviderId,
+          providerName: previous?.providerName ?? allProviders.find(({ id }) => id === assignedProviderId)?.name
+            ?? assignedProviderId ?? "Specialist",
+          model: previous?.model ?? requestedModel,
+          effort: previous?.effort ?? consultInput.effort,
+          accessMode: childAccessMode,
+          subagentId,
+          title: previousTitle,
+          reply: error,
+        });
+        if (previous && requestedProviderId && requestedProviderId !== previous.providerId) {
+          return unavailable(`Subagent ${subagentId} is assigned to ${previous.providerId}. Continue with that provider or use a new subagentId.`);
+        }
+        if (previous && !assignedProvider) {
+          return unavailable(`Subagent ${subagentId} is assigned to ${previous.providerId}, which is unavailable in this team. Use a new subagentId to consult another provider.`);
+        }
+
+        const unpairedModel = requestedProviderId ? undefined : requestedModel;
+        if (assignedProvider && unpairedModel && unpairedModel !== previous?.model && !listsModel(assignedProvider, unpairedModel)) {
+          return unavailable(`Subagent ${subagentId} is assigned to ${assignedProvider.id}, which does not list model ${unpairedModel}. Choose an available model for this provider or use a new subagentId.`);
+        }
+        const eligible = unpairedModel && !assignedProvider ? candidates.filter((entry) => listsModel(entry, unpairedModel)) : candidates;
+        // Prefer peers for general consultations, while allowing the lead's native image tools.
+        const recommended = assignedProvider ? undefined : (domain === "image" ? rank(eligible)[0]
+          : rank(eligible.filter(({ id }) => id !== provider.id))[0] ?? rank(eligible)[0]);
+        const targetProvider = assignedProvider ?? candidates.find(({ id }) => id === recommended?.providerId);
+        if (!targetProvider) {
+          if (unpairedModel) {
+            return unavailable(`No available specialist for ${domain} lists model ${unpairedModel}. Choose a provider and model from uya_get_workbench or omit the model.`);
+          }
+          const error = ctx.teamProviderIds?.length ? "No available specialist for this request in the selected team."
+            : "No available specialist provider found.";
+          if (requestedProviderId) return unavailable(error);
+          throw new RpcError(-32006, error);
+        }
+        const fallbackFromProviderId = requestedProviderId !== targetProvider.id ? requestedProviderId : undefined;
+        const model = (fallbackFromProviderId ? undefined : requestedModel ?? previous?.model) ?? recommended?.model;
+        const effort = (fallbackFromProviderId ? undefined : consultInput.effort ?? previous?.effort) ?? recommended?.effort;
+        const targetEffort = resolveProviderEffort(targetProvider, model ?? targetProvider.defaultModel, effort ?? targetProvider.defaultEffort);
+        const subagentTitle = previousTitle || `${targetProvider.name} (${domain})`;
+
+        const attachments: TextContext[] = [];
+        if (consultInput.attachDiff && executionRoot) {
+          const diffRes = await gitDiff(executionRoot, { staged: false }).catch(() => undefined);
+          if (diffRes?.diff.trim()) {
+            attachments.push({ path: "@git-diff", text: diffRes.diff.slice(0, MAX_ATTACHED_DIFF_CHARS) });
+          }
+        }
+
+        signal.throwIfAborted();
+        const sharedRoom = this.formatRoomContext(roomKey);
+        const imageTask = domain === "image" && targetProvider.nativeCapabilities?.includes("image");
+        const specialistPrompt = [
+          `Subagent task "${subagentTitle}" (subagentId: ${subagentId}) assigned by Lead Orchestrator ${provider.name} (@${callerAlias}) for domain: ${domain}.`,
+          ...(sharedRoom ? [sharedRoom] : []),
+          "Focus strictly on your assigned task and return a concise, direct, actionable engineering response for the Lead and teammates.",
+          ...(imageTask ? [
+            `If asked to generate an image, use ${targetProvider.nativeTools?.join(" or ") || "your native image generation tool"}.`,
+            ...(childAccessMode === "agent" ? [
+              `Save each generated image at the requested workspace path, or in ${GENERATED_IMAGES_DIR}/ if no path was requested. Include a workspace-relative Markdown link to each saved image in your reply.`,
+            ] : []),
+          ] : []),
+          consultInput.task,
+        ].join("\n\n");
+
+        this.appendRoomLog(roomKey, {
+          from: provider.name,
+          to: targetProvider.name,
+          title: subagentTitle,
+          subagentId,
+          text: consultInput.task,
+        });
+
+        const specialist = {
+          providerId: targetProvider.id,
+          providerName: targetProvider.name,
+          model,
+          effort: targetEffort,
+          accessMode: effectiveProviderMode(targetProvider, childAccessMode),
+          subagentId,
+          title: subagentTitle,
+        };
+        let finished;
+        try {
+          finished = await startChild({
+            conversationId,
+            providerId: targetProvider.id,
+            model,
+            effort: targetEffort,
+            accessMode: childAccessMode,
+            mode: "manual",
+            synapseEnabled: true,
+            originActor: {
+              alias: subagentTitle,
+              providerId: provider.id,
+              kind: "consult",
+            },
+            contextPaths: consultInput.attachPaths,
+            attachments: attachments.length ? attachments : undefined,
+            prompt: specialistPrompt,
+          }, { depth: consultInput.depth, skipWorkspaceLock: true, specialistDomain: domain });
+        } catch (error) {
+          if (!(error instanceof ProviderRouteError)) throw error;
+          signal.throwIfAborted();
+          return {
+            ...specialist,
+            status: "failed",
+            error: error.message,
+            alternatives: await alternativesFor(targetProvider.id),
+            reply: error.message,
+          };
+        }
+
+        signal.throwIfAborted();
+        const status = finished.run.status === "succeeded" ? "succeeded"
+          : finished.run.status === "cancelled" ? "cancelled" : "failed";
+        const error = status === "succeeded" ? undefined : finished.run.error
+          ?? (status === "cancelled" ? "The specialist run was cancelled." : "The specialist run failed.");
+        const artifacts = domain === "image" ? finished.artifacts.filter(({ kind }) => kind === "image") : [];
+        for (const artifact of artifacts) this.event(run.id, { type: "artifact", artifact });
+        const reply = finished.text.trim() || error
+          || (artifacts.length ? `Generated ${artifacts.map(({ path }) => path).join(", ")}.` : "Specialist completed without text output.");
+        this.appendRoomLog(roomKey, {
+          from: finished.run.providerName ?? targetProvider.name,
+          to: provider.name,
+          title: subagentTitle,
+          subagentId,
+          text: error ?? reply,
+        });
+
+        // A started provider may have used tools even if it never emitted a reply.
+        const alternatives = error ? await alternativesFor(finished.run.providerId) : undefined;
+        signal.throwIfAborted();
+
+        return {
+          ...specialist,
+          status,
+          error,
+          alternatives,
+          fallbackFromProviderId,
+          providerId: finished.run.providerId,
+          providerName: finished.run.providerName ?? targetProvider.name,
+          model: finished.run.model,
+          effort: finished.run.effort ?? targetEffort,
+          reply,
+          childRunId: finished.run.id,
+          ...(artifacts.length ? { artifacts } : {}),
+        };
+      };
+      activeConsultations.add(subagentId);
+      try {
+        return await track(childAccessMode === "agent" ? serializeAgentWrite(execute) : execute());
+      } finally {
+        activeConsultations.delete(subagentId);
+      }
+    };
+
     const session = synapse.broker.registerSession({
       runId: run.id,
       providerId: provider.id,
@@ -823,6 +1027,7 @@ export class Runs {
         return {
           snapshot,
           recommendations: matrixSnap.recommendations,
+          specialistCandidates: matrixSnap.specialistCandidates,
           teamCapabilities: nativeTeamCapabilities(teamProviders),
           arenaSource: matrixSnap.source,
           capabilities,
@@ -835,126 +1040,7 @@ export class Runs {
       emitMissionProposed: (mission) => this.event(run.id, { type: "mission_proposed", mission }),
       requestApproval: isolated ? undefined : this.createApprovalHandler(run.id, signal),
       runVerify: (command) => track(runVerify(command)),
-      consultSpecialist: async (consultInput) => {
-        if (isolated && (consultInput.attachDiff || consultInput.attachPaths?.length)) {
-          throw new RpcError(-32003, "An isolated consultation cannot attach additional workspace files or diffs.");
-        }
-        if (consultInput.depth > MAX_SYNAPSE_DEPTH) {
-          throw new RpcError(-32005, "Maximum specialist consultation depth reached.");
-        }
-        const candidates = availableSpecialists(await this.providers.list(), ctx.teamProviderIds);
-        let targetProviderId = consultInput.providerId;
-        let targetModel = consultInput.model;
-        let targetEffort: EffortLevel | undefined = consultInput.effort;
-
-        if (targetProviderId && ctx.teamProviderIds?.length && !ctx.teamProviderIds.includes(targetProviderId)) {
-          throw new RpcError(-32602, `Provider ${targetProviderId} is outside the selected team.`);
-        }
-        if (!targetProviderId || !candidates.some((entry) => entry.id === targetProviderId)) {
-          const otherProviders = candidates.filter((entry) => entry.id !== provider.id);
-          const recommend = (providers: Provider[]) =>
-            synapse.matrix.recommend(providers, consultInput.domain, { workspacePath: ctx.workspacePath ?? null });
-          const recommended = consultInput.domain === "image" ? recommend(candidates)
-            : recommend(otherProviders) ?? recommend(candidates);
-          targetProviderId = recommended?.providerId;
-          targetModel ??= recommended?.model;
-          targetEffort ??= recommended?.effort;
-        }
-
-        const targetProvider = candidates.find((entry) => entry.id === targetProviderId);
-        if (!targetProvider) {
-          throw new RpcError(-32006, ctx.teamProviderIds?.length
-            ? "No available specialist for this request in the selected team."
-            : "No available specialist provider found.");
-        }
-        const resolvedModel = targetModel ?? targetProvider.defaultModel;
-        targetEffort = resolveProviderEffort(targetProvider, resolvedModel, targetEffort ?? targetProvider.defaultEffort);
-        const childAccessMode = clampChildAccessMode(consultInput.accessMode, ctx.accessMode);
-        const subagentId = sanitizeSubagentSlug(consultInput.subagentId) ?? crypto.randomUUID();
-        const subagentTitle = consultInput.title?.trim() || `${targetProvider.name} (${consultInput.domain})`;
-        const scopedSubagentConversationId = "sub_" + createHash("sha256")
-          .update(JSON.stringify([roomId, subagentId])).digest("hex");
-
-        const attachments: TextContext[] = [];
-        if (consultInput.attachDiff && executionRoot) {
-          const diffRes = await gitDiff(executionRoot, { staged: false }).catch(() => undefined);
-          if (diffRes?.diff.trim()) {
-            attachments.push({ path: "@git-diff", text: diffRes.diff.slice(0, MAX_ATTACHED_DIFF_CHARS) });
-          }
-        }
-
-        signal.throwIfAborted();
-        const sharedRoom = this.formatRoomContext(roomKey);
-        const imageTask = consultInput.domain === "image" && targetProvider.nativeCapabilities?.includes("image");
-        const specialistPrompt = [
-          `Subagent task "${subagentTitle}" (subagentId: ${subagentId}) assigned by Lead Orchestrator ${provider.name} (@${callerAlias}) for domain: ${consultInput.domain}.`,
-          ...(sharedRoom ? [sharedRoom] : []),
-          "Focus strictly on your assigned task and return a concise, direct, actionable engineering response for the Lead and teammates.",
-          ...(imageTask ? [
-            `If asked to generate an image, use ${targetProvider.nativeTools?.join(" or ") || "your native image generation tool"}.`,
-            ...(childAccessMode === "agent" ? [
-              `Save each generated image at the requested workspace path, or in ${GENERATED_IMAGES_DIR}/ if no path was requested. Include a workspace-relative Markdown link to each saved image in your reply.`,
-            ] : []),
-          ] : []),
-          consultInput.task,
-        ].join("\n\n");
-
-        this.appendRoomLog(roomKey, {
-          from: provider.name,
-          to: targetProvider.name,
-          title: subagentTitle,
-          subagentId,
-          text: consultInput.task,
-        });
-
-        const executeChild = () => startChild({
-          conversationId: scopedSubagentConversationId,
-          providerId: targetProvider.id,
-          model: targetModel,
-          effort: targetEffort,
-          accessMode: childAccessMode,
-          mode: "manual",
-          synapseEnabled: true,
-          originActor: {
-            alias: subagentTitle,
-            providerId: provider.id,
-            kind: "consult",
-          },
-          contextPaths: consultInput.attachPaths,
-          attachments: attachments.length ? attachments : undefined,
-          prompt: specialistPrompt,
-        }, { depth: consultInput.depth, skipWorkspaceLock: true, specialistDomain: consultInput.domain });
-
-        const finished = childAccessMode === "agent"
-          ? await serializeAgentWrite(executeChild)
-          : await executeChild();
-
-        signal.throwIfAborted();
-        const artifacts = consultInput.domain === "image" ? finished.artifacts.filter(({ kind }) => kind === "image") : [];
-        for (const artifact of artifacts) this.event(run.id, { type: "artifact", artifact });
-        const reply = finished.text.trim() || finished.run.error
-          || (artifacts.length ? `Generated ${artifacts.map(({ path }) => path).join(", ")}.` : "Specialist completed without text output.");
-        this.appendRoomLog(roomKey, {
-          from: finished.run.providerName ?? targetProvider.name,
-          to: provider.name,
-          title: subagentTitle,
-          subagentId,
-          text: reply,
-        });
-
-        return {
-          providerId: finished.run.providerId,
-          providerName: finished.run.providerName ?? targetProvider.name,
-          model: finished.run.model,
-          effort: finished.run.effort ?? targetEffort,
-          accessMode: finished.run.accessMode ?? childAccessMode,
-          subagentId,
-          title: subagentTitle,
-          reply,
-          childRunId: finished.run.id,
-          ...(artifacts.length ? { artifacts } : {}),
-        };
-      },
+      consultSpecialist,
       runRedTeam: async (redTeamInput) => {
         if (isolated && redTeamInput.includeGitDiff) {
           throw new RpcError(-32003, "An isolated review cannot attach a workspace diff.");
@@ -1210,8 +1296,13 @@ export class Runs {
                 });
                 return `${action.tool} error: ${payload.error.message ?? "failed"}`;
               }
-              if (payload?.result?.content?.[0]?.text) {
-                return `${action.tool}: ${payload.result.content[0].text.slice(0, 6_000)}`;
+              const reply = payload?.result?.content?.[0]?.text;
+              if (reply) {
+                const isError = payload?.result?.isError;
+                let promptReply = reply.slice(0, 6_000);
+                if (action.tool === "uya_get_workbench" && !isError) promptReply = compactWorkbenchToolReplyForPrompt(reply);
+                if (action.tool === "uya_consult_specialist" && isError) promptReply = compactFailedConsultationForPrompt(reply);
+                return `${action.tool}${isError ? " error" : ""}: ${promptReply}`;
               }
               return null;
             } catch (err) {

@@ -34,7 +34,7 @@ export const SHORTCUTS: readonly ShortcutEntry[] = [
   { id: "toggle-history", label: "История и чаты", category: "Рабочая область", mac: ["⌘", "⇧", "H"], other: ["Ctrl", "Shift", "H"] },
   { id: "open-prompts", label: "Библиотека промптов", category: "Рабочая область", mac: ["⌘", "⇧", "L"], other: ["Ctrl", "Shift", "L"] },
   { id: "open-terminal", label: "Встроенный терминал", category: "Рабочая область", mac: ["⌘", "J"], other: ["Ctrl", "J"] },
-  { id: "open-providers", label: "Настройки и провайдеры", category: "Рабочая область", mac: ["⌘", ","], other: ["Ctrl", ","] },
+  { id: "open-settings", label: "Настройки", category: "Рабочая область", mac: ["⌘", ","], other: ["Ctrl", ","] },
   { id: "open-rules", label: "Правила маршрутизации", category: "Рабочая область", mac: ["⌘", "⇧", "R"], other: ["Ctrl", "Shift", "R"] },
 ];
 
@@ -107,7 +107,7 @@ export function useWorkbenchShortcuts(
       }
       if (key === "," && !event.shiftKey) {
         event.preventDefault();
-        workbench.openProviders();
+        workbench.openSettings();
         return;
       }
       if (key === "o" && !event.shiftKey) {
@@ -167,8 +167,7 @@ export function useWorkbenchShortcuts(
       }
       if (key === "j" && !event.shiftKey) {
         event.preventDefault();
-        if (workbench.store.getState().uiMode === "agent") workbench.toggleTerminalDrawer();
-        else workbench.dock.openTool("terminal", "Terminal");
+        workbench.toggleTerminalDrawer();
         return;
       }
       if (key === "n" && !event.shiftKey) {

@@ -24,6 +24,7 @@ const ARENA_BASE_URL = "https://raw.githubusercontent.com/oolong-tea-2026/arena-
 const REQUEST_TIMEOUT_MS = 8_000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const WARM_SESSION_BONUS = 28;
+const MAX_SPECIALIST_CANDIDATES = 5;
 const MODEL_ALIAS_SUFFIX = /(?::(?:latest|\d+(?:\.\d+)?b)|-(?:\d{8}|\d{4}-\d{2}-\d{2}|preview(?:-\d{2}-\d{2})?)){1,3}$/u;
 const BALANCED_MODEL = /(?:^|[-/])(?:flash|haiku|mini|nano|carbon|hydrogen)(?:[-/]|$)/u;
 const REASONING_MODEL = /(?:^|[-/])(?:opus|reasoning|thinking|o[134]|coder|codex|neon|astra|deepseek-r1|gemini-\d+(?:\.\d+)?-pro|gpt-[56](?:\.\d+)?)(?:[-/]|$)/u;
@@ -409,26 +410,29 @@ function scoreModel(
   };
 }
 
-type RankedCandidate = { candidate: Candidate; points: number };
+type RankedCandidate = { candidate: Candidate; points: number; index: number };
 
-function rankCandidate(
-  candidates: readonly Candidate[], domain: CapabilityDomain, providerId?: string, requireRating = false,
-): RankedCandidate | undefined {
-  let best: RankedCandidate | undefined;
-  for (const candidate of candidates) {
-    if (providerId !== undefined && candidate.provider.id !== providerId) continue;
+function rankCandidates(
+  candidates: readonly Candidate[], domain: CapabilityDomain,
+  requireRating = domain === "audio" || domain === "image" || domain === "video",
+): RankedCandidate[] {
+  const byProvider = new Map<string, RankedCandidate>();
+  for (const [index, candidate] of candidates.entries()) {
+    const { provider } = candidate;
     const elo = candidate.score.domainScores[domain]?.elo;
-    const native = candidate.provider.nativeCapabilities?.includes(domain);
+    const native = provider.nativeCapabilities?.includes(domain);
     if (elo === undefined && requireRating && !native) continue;
     const points = domain === "image" || (requireRating && elo === undefined)
       ? elo ?? 0
       : (elo ?? candidate.fallbackElo) + candidate.outcomeBonus;
+    const best = byProvider.get(provider.id);
     const preferDefaultImageModel = domain === "image" && native && best?.points === points
-      && best.candidate.provider.id === candidate.provider.id
-      && candidate.score.model === candidate.provider.defaultModel;
-    if (!best || points > best.points || preferDefaultImageModel) best = { candidate, points };
+      && candidate.score.model === provider.defaultModel;
+    if (!best || points > best.points || preferDefaultImageModel) {
+      byProvider.set(provider.id, { candidate, points, index: preferDefaultImageModel ? best.index : index });
+    }
   }
-  return best;
+  return [...byProvider.values()].sort((a, b) => b.points - a.points || a.index - b.index);
 }
 
 function toRecommendation(
@@ -459,24 +463,39 @@ type MatrixCandidates = {
   score: (provider: Provider, model: string) => Candidate;
 };
 
+function overrideRecommendation(matrix: MatrixCandidates, domain: CapabilityDomain): SpecialistRecommendation | undefined {
+  const override = matrix.overrides[domain];
+  if (!override) return;
+  const candidates = matrix.candidates.filter(({ provider }) => provider.id === override.providerId);
+  const model = override.model;
+  const candidate = model === undefined
+    ? rankCandidates(candidates, domain, false)[0]?.candidate
+    : candidates.find(({ score }) => score.model === model)
+      ?? (candidates[0]?.provider.kind === "cli" ? matrix.score(candidates[0].provider, model) : undefined);
+  if (candidate) return toRecommendation(candidate, domain, `User override for ${domain}`, override);
+}
+
+function listSpecialists(matrix: MatrixCandidates, domain: CapabilityDomain): SpecialistRecommendation[] {
+  const override = overrideRecommendation(matrix, domain);
+  const ranked = rankCandidates(matrix.candidates, domain)
+    .filter(({ candidate }) => candidate.provider.id !== override?.providerId);
+  const offset = override ? 1 : 0;
+  const specialists = ranked.slice(0, MAX_SPECIALIST_CANDIDATES - offset).map(({ candidate }, index) =>
+    toRecommendation(candidate, domain, `#${index + offset + 1} installed for ${domain}`),
+  );
+  return override ? [override, ...specialists] : specialists;
+}
+
 function selectSpecialist(
   matrix: MatrixCandidates, domain: CapabilityDomain, warmProviderId?: string,
 ): SpecialistRecommendation | null {
-  const override = matrix.overrides[domain];
-  if (override) {
-    const ranked = rankCandidate(matrix.candidates, domain, override.providerId);
-    if (ranked) {
-      const candidate = override.model === undefined || override.model === ranked.candidate.score.model
-        ? ranked.candidate : matrix.score(ranked.candidate.provider, override.model);
-      return toRecommendation(candidate, domain, `User override for ${domain}`, override);
-    }
-  }
-
-  const requireRating = domain === "audio" || domain === "image" || domain === "video";
-  const top = rankCandidate(matrix.candidates, domain, undefined, requireRating);
+  const override = overrideRecommendation(matrix, domain);
+  if (override) return override;
+  const ranked = rankCandidates(matrix.candidates, domain);
+  const top = ranked[0];
   if (!top) return null;
   if (warmProviderId !== undefined && warmProviderId !== top.candidate.provider.id) {
-    const warm = rankCandidate(matrix.candidates, domain, warmProviderId, requireRating);
+    const warm = ranked.find(({ candidate }) => candidate.provider.id === warmProviderId);
     if (warm && warm.points + WARM_SESSION_BONUS >= top.points) {
       const gap = Math.ceil(top.points - warm.points);
       return toRecommendation(warm.candidate, domain, `Kept warm session within ${gap} points of top specialist`);
@@ -509,14 +528,24 @@ export class CapabilityMatrixEngine {
   snapshot(providers: readonly Provider[], workspacePath?: string | null): CapabilityMatrixSnapshot {
     const matrix = this.prepare(providers, workspacePath);
     const recommendations: CapabilityMatrixSnapshot["recommendations"] = {};
+    const specialistCandidates: CapabilityMatrixSnapshot["specialistCandidates"] = {};
     for (const domain of SPECIALIST_DOMAINS) {
-      const specialist = selectSpecialist(matrix, domain);
-      if (specialist) recommendations[domain] = specialist;
+      const specialists = listSpecialists(matrix, domain);
+      if (specialists.length) {
+        specialistCandidates[domain] = specialists;
+        recommendations[domain] = specialists[0];
+      }
     }
     return {
       syncedAt: matrix.ratings.syncedAt, source: matrix.ratings.source, entriesCount: matrix.ratings.entries.length,
-      models: matrix.candidates.map(({ score }) => score), recommendations, overrides: matrix.overrides,
+      models: matrix.scoredModels.map(({ score }) => score), recommendations, specialistCandidates, overrides: matrix.overrides,
     };
+  }
+
+  rankSpecialists(
+    providers: readonly Provider[], domain: CapabilityDomain, options?: { workspacePath?: string | null },
+  ): SpecialistRecommendation[] {
+    return listSpecialists(this.prepare(providers, options?.workspacePath), domain);
   }
 
   recommend(
@@ -574,11 +603,12 @@ export class CapabilityMatrixEngine {
       const vendor = nativeImageVendor(provider);
       return scoreModel(provider, model, indexed, telemetry.get(modelKey(provider.id, model)), vendor ? imageBenchmarks[vendor] : undefined);
     };
-    const candidates = available.flatMap((provider) => {
+    const scoredModels = available.flatMap((provider) => {
       const models = provider.models?.length ? provider.models : [provider.defaultModel ?? provider.id];
       return Array.from(new Set(models), (model) => score(provider, model));
     });
-    return { ratings, candidates, score, overrides: this.history.synapseOverrides() };
+    const candidates = scoredModels.filter(({ provider }) => provider.kind === "cli" || provider.models?.length);
+    return { ratings, scoredModels, candidates, score, overrides: this.history.synapseOverrides() };
   }
 
   private async refreshRatings(): Promise<void> {

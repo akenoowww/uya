@@ -146,11 +146,29 @@ impl Workspace {
             .pending
             .take_if(|path| path.as_path() == requested)
             .ok_or("The selected project folder changed. Select it again.")?;
+        if canonical_directory(&path).as_ref() != Some(&path) {
+            return Err("The selected project folder changed. Select it again.".into());
+        }
         let watcher = watch(&path);
         folders.active = Some(SelectedFolder {
             path,
             _watcher: watcher,
         });
+        Ok(())
+    }
+
+    fn deactivate(&self, expected: &Path) -> Result<(), String> {
+        let mut folders = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if folders
+            .active
+            .as_ref()
+            .is_some_and(|active| active.path != expected)
+        {
+            return Err("The open project folder changed. Select it again.".into());
+        }
+        // The stored path is canonical. Closing must still revoke access if the folder was removed or renamed.
+        folders.pending.take_if(|path| path == expected);
+        folders.active = None;
         Ok(())
     }
 
@@ -235,6 +253,11 @@ pub async fn activate_workspace(
     state.activate(Path::new(&path), |folder| {
         watch_folder(&window, folder).ok()
     })
+}
+
+#[tauri::command]
+pub fn deactivate_workspace(state: State<'_, Workspace>, path: String) -> Result<(), String> {
+    state.deactivate(Path::new(&path))
 }
 
 fn watch_folder(window: &WebviewWindow, path: &Path) -> notify::Result<RecommendedWatcher> {
@@ -422,6 +445,63 @@ mod tests {
             reopened.prepare_recent(&fixture.file, &folder),
             Err(PICK_FOLDER_FIRST.into())
         );
+    }
+
+    #[test]
+    fn closing_revokes_the_active_folder_and_preserves_a_different_pending_selection() {
+        let fixture = RecentFixture::new();
+        let workspace = Workspace::default();
+        let open = canonicalize_clean(&fixture.folder("open")).unwrap();
+        let next = canonicalize_clean(&fixture.folder("next")).unwrap();
+        workspace
+            .record_picker_selection(&fixture.file, &open)
+            .unwrap();
+        workspace.activate(&open, |_| None).unwrap();
+        workspace
+            .record_picker_selection(&fixture.file, &next)
+            .unwrap();
+
+        assert!(workspace.deactivate(&next).is_err());
+        assert!(workspace.terminal_directory(Some(&open), || None).is_ok());
+        workspace.deactivate(&open).unwrap();
+        workspace.deactivate(&open).unwrap();
+        assert!(workspace.terminal_directory(Some(&open), || None).is_err());
+        workspace.activate(&next, |_| None).unwrap();
+        assert!(workspace.deactivate(&open).is_err());
+        assert!(workspace.terminal_directory(Some(&next), || None).is_ok());
+    }
+
+    #[test]
+    fn closing_a_removed_folder_drops_its_watcher_and_matching_pending_selection() {
+        let fixture = RecentFixture::new();
+        let workspace = Workspace::default();
+        let path = canonicalize_clean(&fixture.folder("removed")).unwrap();
+        workspace
+            .record_picker_selection(&fixture.file, &path)
+            .unwrap();
+        workspace.activate(&path, |_| None).unwrap();
+        workspace.prepare_recent(&fixture.file, &path).unwrap();
+        fs::remove_dir(&path).unwrap();
+
+        workspace.deactivate(&path).unwrap();
+        assert!(workspace.0.lock().unwrap().active.is_none());
+        fs::create_dir(&path).unwrap();
+        assert!(workspace.activate(&path, |_| None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_replaced_by_a_symlink_after_selection_requires_a_new_selection() {
+        let fixture = RecentFixture::new();
+        let workspace = Workspace::default();
+        let path = canonicalize_clean(&fixture.folder("selected")).unwrap();
+        workspace
+            .record_picker_selection(&fixture.file, &path)
+            .unwrap();
+        fs::remove_dir(&path).unwrap();
+        symlink(fixture.folder("replacement"), &path).unwrap();
+        assert!(workspace.activate(&path, |_| None).is_err());
+        assert!(workspace.0.lock().unwrap().active.is_none());
     }
 
     #[test]

@@ -42,7 +42,7 @@ const MAX_FRONT_MATTER = 64 * 1024;
 const MAX_CONTEXT_BYTES = 256 * 1024;
 const MAX_SELECTION_BYTES = 128 * 1024;
 const MAX_PROJECT_RULE_BYTES = 64 * 1024;
-const PROJECT_RULE_PATHS = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".uya/rules.md", ".cursorrules", ".github/copilot-instructions.md"];
+const PROJECT_RULE_PATHS = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".uya/rules.md", ".cursorrules", ".github/copilot-instructions.md", "QWEN.md"];
 const VARIABLE_NAME = /^[A-Za-z_][\w-]*$/u;
 const PLACEHOLDER = /\{\{[ \t]*([A-Za-z_][\w-]*)[ \t]*\}\}/gu;
 
@@ -204,6 +204,7 @@ export class Workspace {
   }
 
   close() {
+    this.selectionVersion++;
     this.root = undefined;
   }
 

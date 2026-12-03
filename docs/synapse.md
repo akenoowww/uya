@@ -22,10 +22,10 @@ Stateless providers and local HTTP models (`Ollama`, `llama.cpp`, `MLX`, `LM Stu
 
 | Tool | Purpose | Safety & Recursion Policy |
 | --- | --- | --- |
-| `uya_get_workbench` | Inspect active workspace, open peer splits (`@alias`, model, busy state), domain specialist rankings, verify presets, and enabled capabilities | Read-only; never exposes secret values |
+| `uya_get_workbench` | Inspect the workspace and available team rankings. Pass `{"domain":"webdev"}` for the best candidate from each of up to five distinct providers | Read-only |
 | `uya_open_file` | Open a confined workspace-relative file in Uya's Monaco editor (optional 1-based line) | Path-confined; live runs only |
 | `uya_run_verify` | Execute the workspace verification preset (or an approved custom command) and record empirical pass/fail telemetry | Custom commands require inline user approval |
-| `uya_consult_specialist` | Synchronously ask the highest-rated installed specialist for `code`, `webdev`, `text`, `vision`, or `search` without breaking the caller's warm session | Root turns only (`depth === 0`); child runs in `read-only` / `isolated` |
+| `uya_consult_specialist` | Ask an explicit specialist or let Uya choose an available provider and model for the domain. If a requested CLI is unavailable before a new run begins, Uya can choose another team provider with that provider's model. A failed run reports its error and available alternatives | Root turns only (`depth === 0`). A child cannot exceed the caller's access |
 | `uya_red_team` | Spawn up to 3 independent reviewers in parallel across Security, Edge-Case, and Architecture lenses | Root turns only (`depth === 0`); `read-only` / `isolated` |
 | `uya_propose_mission` | Propose a multi-step **Mission** (`agent`, `capability`, and `verify` steps) rendered as an interactive Gatekeeper card in the transcript | Never auto-executes; waits for explicit user approval |
 | `uya_use_capability` | Invoke an enabled multimodal or external pack (`elevenlabs-tts`, `suno-music`, `fal-image`, `openai-speech`, custom REST, or custom MCP) | Requires inline approval when `requiresApproval: true` |

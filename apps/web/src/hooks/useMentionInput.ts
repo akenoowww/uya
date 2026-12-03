@@ -73,7 +73,7 @@ export function useMentionInput({
     const q = query.toLowerCase();
     const statics = STATIC_MENTIONS.filter((item) => {
       if (item.kind === "git-diff" && !root) return false;
-      if (item.kind === "terminal" && !hasTerminalOutput()) return false;
+      if (item.kind === "terminal" && !hasTerminalOutput(root)) return false;
       return !q || item.id.includes(q) || item.label.slice(1).includes(q);
     });
     const fileItems: MentionItem[] = files.map((path) => ({

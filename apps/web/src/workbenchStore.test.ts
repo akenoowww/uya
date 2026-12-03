@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Provider, RunDetail } from "@ide/protocol";
+import type { Provider, RunDetail, RunInput, RunSummary } from "@ide/protocol";
 import { parseAccessModeArg } from "./components/AccessModePicker";
 import { parseEffortArg, resolveSupportedEfforts } from "./components/EffortPicker";
 import { buildJudgePrompt, extractRunReplyText } from "./components/JudgeModal";
@@ -11,7 +11,7 @@ import { matchSlashSuggestions, parseSlashInvocation } from "./slashCommands";
 import { clearTerminalSession, readLatestTerminalOutput, recordTerminalOutput, stripAnsi } from "./terminalBuffer";
 import {
   estimateContextBudget, formatDurationCompact, isSubagentRunForConversation, paneDisplayTitle,
-  resolveAccessMode, resolveModel, routingTargets, sortSidebarProjects,
+  resolveAccessMode, resolveLeadProvider, resolveModel, routingTargets, sortSidebarProjects,
 } from "./workbenchStore";
 import type { DockSnapshot } from "./workbenchStore";
 
@@ -28,6 +28,137 @@ const ollama: Provider = {
   models: ["llama3.2:latest", "qwen2.5-coder:7b"],
 };
 
+function workbenchWithRunRecorder() {
+  const workbench = createWorkbench();
+  const requests: RunInput[] = [];
+  const runs: RunSummary[] = [];
+  const bridge = {
+    rpc: async (method: string, params: RunInput | { id: string }) => {
+      if (method === "runs.start" && "providerId" in params) {
+        requests.push(params);
+        const run: RunSummary = {
+          id: `run-${runs.length + 1}`, providerId: params.providerId, prompt: params.prompt,
+          conversationId: params.conversationId, broadcastGroupId: params.broadcastGroupId,
+          status: "succeeded", startedAt: 1,
+        };
+        runs.push(run);
+        return run;
+      }
+      if (method === "runs.get" && "id" in params) {
+        return { run: runs.find((run) => run.id === params.id), events: [] };
+      }
+      if (method === "runs.list" || method === "runs.conversations") return [];
+      throw new Error(`Unexpected RPC ${method}`);
+    },
+  } as unknown as Bridge;
+  workbench.store.setState({ bridge, workspace: null });
+  return { workbench, requests, runs };
+}
+
+test("an explicit lead requires an available structured provider while auto follows the priority", () => {
+  const providers = [codex, claude, { ...ollama, structured: false }];
+  expect(resolveLeadProvider(providers, "codex")).toBe(codex);
+  expect(resolveLeadProvider(providers, "ollama")).toBeUndefined();
+  expect(resolveLeadProvider(providers, "removed")).toBeUndefined();
+  expect(resolveLeadProvider([{ ...codex, available: false }, claude], "codex")).toBeUndefined();
+  expect(resolveLeadProvider(providers, null)).toBe(claude);
+  expect(resolveLeadProvider([ollama], undefined)).toBe(ollama);
+});
+
+test.each(["single", "team"] as const)("an unavailable lead blocks a %s send and preserves the draft for recovery", async (workMode) => {
+  const { workbench, requests } = workbenchWithRunRecorder();
+  const contextPaths = ["src/example.ts"];
+  workbench.store.setState({
+    workMode, providers: [{ ...codex, available: false }, claude], leadProviderId: codex.id,
+    leadModel: "gpt-6.2-sol", leadEffort: "max", composer: "Unsent draft", contextPaths,
+  });
+
+  await workbench.sendAgentMessage();
+  expect(requests).toHaveLength(0);
+  expect(workbench.store.getState()).toMatchObject({ composer: "Unsent draft", contextPaths, leadProviderId: codex.id });
+  expect(workbench.store.getState().error).toContain("«Codex» недоступен");
+
+  workbench.store.setState({ providers: [codex, claude] });
+  await workbench.sendAgentMessage();
+  expect(requests[0]).toMatchObject({
+    providerId: codex.id, model: "gpt-6.2-sol", effort: "max", prompt: "Unsent draft", contextPaths,
+  });
+  expect(workbench.store.getState()).toMatchObject({ composer: "", contextPaths: [], error: "" });
+});
+
+test("automatic lead selection still routes a draft and changing team members keeps the lead preference", async () => {
+  const { workbench, requests } = workbenchWithRunRecorder();
+  workbench.store.setState({
+    workMode: "team", providers: [{ ...codex, available: false }, claude, ollama],
+    leadProviderId: codex.id, leadModel: "gpt-6.2-sol", leadEffort: "max", teamProviderIds: [claude.id, ollama.id],
+  });
+  workbench.toggleTeamProvider(ollama.id);
+  expect(workbench.store.getState()).toMatchObject({
+    leadProviderId: codex.id, leadModel: "gpt-6.2-sol", leadEffort: "max", teamProviderIds: [claude.id],
+  });
+  workbench.store.setState({ leadProviderId: null, composer: "Automatic selection" });
+  workbench.toggleTeamProvider(ollama.id);
+  expect(workbench.store.getState().leadProviderId).toBeNull();
+  await workbench.sendAgentMessage();
+  expect(requests[0]).toMatchObject({ providerId: claude.id, model: undefined, effort: undefined });
+});
+
+test("comparison ignores the unavailable lead and retrying one contender launches just that provider", async () => {
+  const { workbench, requests, runs } = workbenchWithRunRecorder();
+  workbench.store.setState({
+    workMode: "race", providers: [claude, ollama], leadProviderId: codex.id, composer: "Compare responses",
+    raceProviderIds: [claude.id, ollama.id],
+  });
+  await workbench.sendAgentMessage();
+  expect(requests.map(({ providerId }) => providerId)).toEqual([claude.id, ollama.id]);
+  expect(requests[0].broadcastGroupId).toBeTruthy();
+  expect(requests[1].broadcastGroupId).toBe(requests[0].broadcastGroupId);
+
+  workbench.store.setState({ workMode: "team", composer: "Unsent draft" });
+  await workbench.retryAgentRun(runs[1]);
+  expect(requests).toHaveLength(3);
+  expect(requests[2]).toMatchObject({ providerId: ollama.id, orchestratorMode: "direct", prompt: "Compare responses" });
+  expect(requests[2].broadcastGroupId).toBeUndefined();
+  expect(workbench.store.getState()).toMatchObject({ workMode: "team", composer: "Unsent draft", leadProviderId: codex.id });
+});
+
+test("retry and judge stop if their exact provider is unavailable and leave the current draft alone", async () => {
+  const { workbench, requests } = workbenchWithRunRecorder();
+  const contextPaths = ["src/work-in-progress.ts"];
+  const previous: RunSummary = { id: "original", providerId: codex.id, prompt: "Previous question", status: "succeeded", startedAt: 1 };
+  workbench.store.setState({
+    workMode: "race", providers: [{ ...codex, structured: false }, claude, ollama], leadProviderId: claude.id,
+    composer: "Unsent draft", contextPaths, lastBroadcastRunIds: ["candidate-one", "candidate-two"],
+    details: {
+      "candidate-one": { run: { ...previous, id: "candidate-one", providerId: claude.id }, events: [] },
+      "candidate-two": { run: { ...previous, id: "candidate-two", providerId: ollama.id }, events: [] },
+    },
+  });
+
+  await workbench.retryAgentRun({ ...previous, attachments: [{ name: "diagram.png", kind: "image" }] });
+  expect(workbench.store.getState().error).toContain("«Codex» недоступен");
+  await workbench.sendAgentMessage(previous.prompt, { providerIdOverride: codex.id });
+  expect(workbench.store.getState().error).toContain("«Codex» недоступен");
+  await workbench.runJudge({ providerId: codex.id, preset: "review" });
+  expect(workbench.store.getState().error).toContain("«Codex» недоступен");
+  expect(requests).toHaveLength(0);
+  expect(workbench.store.getState()).toMatchObject({ composer: "Unsent draft", contextPaths, leadProviderId: claude.id });
+});
+
+test("an exact provider override uses its own default model and effort even when it matches the selected lead", async () => {
+  const { workbench, requests } = workbenchWithRunRecorder();
+  workbench.store.setState({
+    workMode: "race", providers: [codex, claude], leadProviderId: codex.id,
+    leadModel: "gpt-6.2-sol", leadEffort: "max", composer: "Unsent draft",
+  });
+  await workbench.sendAgentMessage("Run on the original defaults", { providerIdOverride: codex.id });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ providerId: codex.id, model: undefined, effort: undefined, orchestratorMode: "direct" });
+  expect(workbench.store.getState()).toMatchObject({
+    workMode: "race", leadProviderId: codex.id, leadModel: "gpt-6.2-sol", leadEffort: "max", composer: "Unsent draft",
+  });
+});
+
 test("resolveModel allows CLI default, presets, and custom model IDs while confining local runtimes", () => {
   expect(resolveModel(codex, undefined)).toBeUndefined();
   expect(resolveModel(codex, "gpt-6.2-astra")).toBe("gpt-6.2-astra");
@@ -42,6 +173,22 @@ test("paneDisplayTitle reflects provider, model version, and terminal mode", () 
   expect(paneDisplayTitle(codex, { model: "gpt-6.2-sol" }, 0)).toBe("Codex · gpt-6.2-sol");
   expect(paneDisplayTitle(claude, { model: "anthropic/claude-opus-4-6" }, 1)).toBe("Claude Code · claude-opus-4-6");
   expect(paneDisplayTitle(codex, { mode: "terminal" }, 0)).toBe("Codex (TUI)");
+});
+
+test("comparison participant selection stores two to four available models and replaces stale IDs", () => {
+  const workbench = createWorkbench();
+  const five = ["one", "two", "three", "four", "five"];
+  workbench.store.setState({
+    providers: five.map((id) => ({ ...codex, id })),
+    raceProviderIds: ["removed", "one"],
+  });
+  workbench.setRaceProviders(["two", "one", "removed", "two"]);
+  expect(workbench.store.getState().raceProviderIds).toEqual(["two", "one"]);
+  workbench.setRaceProviders(["two"]);
+  workbench.setRaceProviders(five);
+  expect(workbench.store.getState().raceProviderIds).toEqual(["two", "one"]);
+  workbench.setRaceProviders(five.slice(0, 4));
+  expect(workbench.store.getState().raceProviderIds).toEqual(five.slice(0, 4));
 });
 
 test("routingTargets remembers lastChatPaneId and respects broadcast target subsets", () => {
@@ -322,16 +469,181 @@ test("changing chats clears attached native files", async () => {
   expect(workbench.store.getState().fileAttachments).toEqual([]);
 });
 
-test("failed workspace close keeps the active project and its draft", async () => {
+test.each(["native", "core", "lost reply"] as const)("closing a project handles %s failure without granting access again", async (failure) => {
   const workbench = createWorkbench();
   const workspace = { name: "fixture", path: "/fixture" };
+  const calls: string[] = [];
+  let manualRetry = false;
+  let nativeActive = true;
+  let coreActive = true;
   const bridge = {
-    rpc: async (method: string) => {
-      if (method === "workspace.close") throw new Error("close failed");
+    deactivateFolder: async (path: string) => {
+      expect(path).toBe(workspace.path);
+      calls.push("deactivate");
+      if (!manualRetry && failure === "native") throw new Error("close failed");
+      nativeActive = false;
+    },
+    rpc: async (method: string, params: { path?: string }) => {
+      calls.push(method);
+      if (method === "workspace.close") {
+        expect(params.path).toBe(workspace.path);
+        if (!manualRetry && failure === "core") throw new Error("close failed");
+        const wasActive = coreActive;
+        coreActive = false;
+        if (wasActive && failure === "lost reply") throw new Error("response lost");
+      }
       return null;
     },
   } as unknown as Bridge;
   workbench.store.setState({ bridge, workspace, composer: "unsent message" });
-  await workbench.closeProject();
-  expect(workbench.store.getState()).toMatchObject({ workspace, composer: "unsent message", error: "close failed" });
+  const closeOrder = ["deactivate", "runs.closeSession", "workspace.close"];
+  const frame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => 0;
+  try {
+    await workbench.closeProject();
+    expect(calls).toEqual(failure === "native" ? ["deactivate"] : [...closeOrder, "workspace.close"]);
+    if (failure !== "lost reply") {
+      const error = failure === "core" ? "close failed Повторите закрытие или откройте папку заново." : "close failed";
+      expect(workbench.store.getState()).toMatchObject({ workspace, composer: "unsent message", error, choosingProject: false });
+      expect(nativeActive).toBe(failure === "native");
+      expect(coreActive).toBe(true);
+      calls.length = 0;
+      manualRetry = true;
+      await workbench.closeProject();
+      expect(calls).toEqual(closeOrder);
+    }
+    expect(nativeActive).toBe(false);
+    expect(coreActive).toBe(false);
+    expect(workbench.store.getState()).toMatchObject({ workspace: null, composer: "", error: "", choosingProject: false });
+  } finally {
+    if (frame) globalThis.requestAnimationFrame = frame;
+    else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
+  }
+});
+
+
+test("manual CLI sessions retain argument boundaries and are separate from shell command execution", () => {
+  const workbench = createWorkbench();
+  const provider = { ...codex, command: "/tools with spaces/codex", terminalArgs: ["--profile", "my profile"] };
+  const workspace = { name: "project-one", path: "/project-one" };
+  workbench.store.setState({ bridge: {} as Bridge, workspace, providers: [provider] });
+  expect(workbench.openProviderTerminal("missing")).toBe(false);
+  expect(workbench.openProviderTerminal(provider.id)).toBe(true);
+  const [cli] = workbench.store.getState().terminalSessions;
+  expect(cli).toMatchObject({ title: provider.name, program: provider.command, args: provider.terminalArgs, cwd: workspace.path });
+
+  workbench.toggleTerminalDrawer();
+  expect(workbench.store.getState().terminalOpen).toBe(false);
+  workbench.openProviderTerminal(provider.id);
+  expect(workbench.store.getState().terminalSessions).toEqual([cli!]);
+
+  workbench.runInTerminal("echo check");
+  const { terminalSessions, activeTerminalSessionId, pendingTerminalCommand } = workbench.store.getState();
+  expect(terminalSessions).toHaveLength(2);
+  expect(terminalSessions.find((tab) => tab.id === activeTerminalSessionId)).toMatchObject({ title: "Оболочка", cwd: workspace.path });
+  expect(terminalSessions.find((tab) => tab.id === activeTerminalSessionId)?.program).toBeUndefined();
+  expect(pendingTerminalCommand?.command).toBe("echo check");
+
+  workbench.store.setState({ workspace: { name: "project-two", path: "/project-two" } });
+  workbench.openProviderTerminal(provider.id);
+  expect(workbench.store.getState().terminalSessions.map((tab) => tab.cwd)).toEqual(["/project-one", "/project-one", "/project-two"]);
+  workbench.closeTerminalSession(workbench.store.getState().activeTerminalSessionId!);
+  expect(workbench.store.getState().terminalSessions).toEqual(terminalSessions);
+  expect(workbench.store.getState().terminalOpen).toBe(false);
+
+  workbench.store.setState({ uiMode: "classic" });
+  expect(workbench.openProviderTerminal(provider.id)).toBe(true);
+  expect(workbench.store.getState().uiMode).toBe("classic");
+  expect(workbench.store.getState().terminalOpen).toBe(true);
+  workbench.openWorkspaceTerminal();
+  expect(workbench.store.getState().terminalOpen).toBe(true);
+  const classicShell = workbench.store.getState().activeTerminalSessionId;
+  expect(workbench.store.getState().terminalSessions.find((tab) => tab.id === classicShell)?.program).toBeUndefined();
+  workbench.runInTerminal("echo classic");
+  expect(workbench.store.getState()).toMatchObject({ activeTerminalSessionId: classicShell, pendingTerminalCommand: { command: "echo classic" } });
+});
+
+test("normal terminal actions share the side panel and restore the active inspector", async () => {
+  const workbench = createWorkbench();
+  const workspace = { name: "project", path: "/project" };
+  workbench.store.setState({ workspace, bridge: {} as Bridge, rightPanelOpen: true, rightPanelView: "git" });
+  for (const uiMode of ["agent", "classic"] as const) {
+    workbench.setUiMode(uiMode);
+    expect(await workbench.executeSlashCommand("/terminal")).toBe(true);
+    const { activeTerminalSessionId } = workbench.store.getState();
+    expect(workbench.store.getState()).toMatchObject({ terminalOpen: true, rightPanelOpen: true, rightPanelView: "git" });
+    expect(await workbench.executeSlashCommand("/terminal")).toBe(true);
+    expect(workbench.store.getState()).toMatchObject({ terminalOpen: false, rightPanelOpen: true, rightPanelView: "git" });
+    workbench.openWorkspaceTerminal();
+    expect(workbench.store.getState().activeTerminalSessionId).toBe(activeTerminalSessionId);
+    workbench.toggleRightPanel("git");
+    expect(workbench.store.getState()).toMatchObject({ terminalOpen: false, rightPanelOpen: true, rightPanelView: "git" });
+    expect(workbench.store.getState().terminalSessions).toHaveLength(1);
+  }
+  workbench.setUiMode("agent");
+  workbench.openWorkspaceTerminal();
+  workbench.openFileInApp("demo.ts");
+  expect(workbench.store.getState()).toMatchObject({ terminalOpen: false, rightPanelOpen: true, rightPanelView: "file" });
+  workbench.toggleTerminalDrawer();
+  workbench.setRightPanelView("search");
+  expect(workbench.store.getState()).toMatchObject({ terminalOpen: false, rightPanelView: "search" });
+});
+
+test("terminal context stays in the project that produced it", () => {
+  recordTerminalOutput("terminal-a", "CLI", "a", "/project-a");
+  recordTerminalOutput("terminal-b", "Shell", "b", "/project-b");
+  try {
+    expect(readLatestTerminalOutput(80, "/project-a")?.text).toBe("a");
+    expect(readLatestTerminalOutput(80, "/project-b")?.text).toBe("b");
+    expect(readLatestTerminalOutput(80, "/untouched")).toBeNull();
+  } finally {
+    clearTerminalSession("terminal-a");
+    clearTerminalSession("terminal-b");
+  }
+});
+
+test("the agent remembers access per folder and keeps legacy restrictions until explicitly reset", async () => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const data = new Map([["uya:agent-prefs:v1", JSON.stringify({ permissionMode: "read-only" })]]);
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+    },
+  });
+  const bridge = {
+    prepareRecentFolder: async (path: string) => path,
+    activateFolder: async () => {},
+    listRecentFolders: async () => [],
+    rpc: async (method: string, params: { path?: string }) => method === "workspace.open"
+      ? { path: params.path, name: params.path }
+      : [],
+  } as unknown as Bridge;
+
+  try {
+    const first = createWorkbench();
+    first.store.setState({ bridge });
+    expect(first.store.getState().permissionMode).toBe("read-only");
+    first.setPermissionMode("isolated");
+    await first.pickProject(false, "/project-a");
+    expect(first.store.getState()).toMatchObject({ permissionMode: "read-only", permissionModeExplicit: true });
+    first.setPermissionMode("agent");
+    await first.pickProject(false, "/project-b");
+    expect(first.store.getState().permissionMode).toBe("read-only");
+    first.setPermissionMode(undefined);
+
+    const next = createWorkbench();
+    next.store.setState({ bridge });
+    expect(next.store.getState()).toMatchObject({ permissionMode: "isolated", permissionModeExplicit: true });
+    await next.pickProject(false, "/project-b");
+    expect(next.store.getState().permissionModeExplicit).toBe(false);
+    await next.pickProject(false, "/project-a");
+    expect(next.store.getState()).toMatchObject({ permissionMode: "agent", permissionModeExplicit: true });
+    await next.pickProject(false, "/untouched");
+    expect(next.store.getState()).toMatchObject({ permissionMode: "read-only", permissionModeExplicit: true });
+  } finally {
+    if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
 });

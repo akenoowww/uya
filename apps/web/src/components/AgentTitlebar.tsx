@@ -187,9 +187,9 @@ export function AgentTitlebar({
       component="header"
       className={`agent-titlebar${isMac && isTauri() ? " agent-titlebar-mac" : ""}`}
       data-sidebar-open={sidebarVisible}
-      data-tauri-drag-region
+      data-tauri-drag-region="deep"
     >
-      <Group className="agent-titlebar-rail" gap={4} wrap="nowrap" data-tauri-drag-region>
+      <Group className="agent-titlebar-rail" gap={4} wrap="nowrap">
         <HintTooltip label="Боковая панель" shortcut={formatShortcut("toggle-explorer")}>
           <ActionIcon
             variant={sidebarVisible ? "light" : "subtle"}
@@ -208,7 +208,7 @@ export function AgentTitlebar({
           </ActionIcon>
         </HintTooltip>
       </Group>
-      <div className="agent-titlebar-context" data-tauri-drag-region>
+      <div className="agent-titlebar-context">
         <Menu position="bottom-start" width={280}>
           <Menu.Target>
             <Button
@@ -260,7 +260,7 @@ export function AgentTitlebar({
 
         <span className="agent-context-separator" aria-hidden="true">/</span>
 
-        <Text className="agent-thread-title" size="sm" fw={550} truncate="end" title={threadTitle} data-tauri-drag-region>
+        <Text className="agent-thread-title" size="sm" fw={550} truncate="end" title={threadTitle}>
           {threadTitle}
         </Text>
       </div>

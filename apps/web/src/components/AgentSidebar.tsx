@@ -1,12 +1,12 @@
-import { useMemo, useRef, useState } from "react";
-import { ActionIcon, Button, Group, Kbd, Menu, NavLink, ScrollArea, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
+import { useId, useMemo, useRef, useState } from "react";
+import { ActionIcon, Button, Group, Menu, NavLink, ScrollArea, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import {
-  CaretUp, ChartBar, ChatCircle, DotsThree, Folder, FolderOpen, GearSix, MagnifyingGlass, Moon,
+  CaretUp, ChartBar, ChatCircle, DotsThree, Folder, FolderOpen, FolderPlus, GearSix, MagnifyingGlass, Moon,
   PencilSimple, Plus, SlidersHorizontal, Sun, Trash, UsersThree, Wrench, X,
 } from "@phosphor-icons/react";
 import type { ConversationSummary } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
-import { formatShortcut } from "../shortcuts";
+import { formatShortcut, isMac } from "../shortcuts";
 import { useColorScheme } from "../theme";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
@@ -25,12 +25,26 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
     core, pickProject, closeProject, startNewThread, startNewThreadInProject, openThread,
     renameConversation, openTeamModal, openSynapse, openSettings,
   } = useWorkbench();
+  const searchId = useId();
   const searchInput = useRef<HTMLInputElement>(null);
+  const searchToggle = useRef<HTMLButtonElement>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   const { resolved: colorScheme, toggle: toggleTheme } = useColorScheme();
+
+  function closeSearch() {
+    setFilter("");
+    setSearchOpen(false);
+    searchToggle.current?.focus();
+  }
+
+  function clearSearch() {
+    setFilter("");
+    searchInput.current?.focus();
+  }
 
   const {
     workspace, recentWorkspaces, allConversations, activeConversationId, offline,
@@ -73,7 +87,7 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
     const result: ProjectGroup[] = [];
     for (const path of orderedPaths) {
       const threads = (byPath.get(path) ?? []).sort((a, b) => b.lastRunAt - a.lastRunAt);
-      if (query && threads.length === 0 && !workspaceLabel(path).toLowerCase().includes(query)) continue;
+      if (query && threads.length === 0 && !path.toLowerCase().includes(query)) continue;
       result.push({
         path,
         label: workspaceLabel(path),
@@ -96,63 +110,88 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
   return (
     <aside hidden={hidden} className="agent-sidebar" aria-label="Проекты и задачи">
       <div className="agent-sidebar-top">
-        <Button
-          fullWidth justify="space-between" variant="default" size="sm"
-          leftSection={<Plus size={15} aria-hidden="true" />}
-          rightSection={<Kbd>{formatShortcut("new-conversation")}</Kbd>}
-          onClick={startNewThread}
-        >
-          Новый чат
-        </Button>
+        <div className="agent-sidebar-actions">
+          <Button
+            className="agent-sidebar-new-chat"
+            justify="flex-start"
+            variant="default"
+            leftSection={<Plus size={15} aria-hidden="true" />}
+            aria-keyshortcuts={isMac ? "Meta+N" : "Control+N"}
+            title={`Новый чат (${formatShortcut("new-conversation")})`}
+            onClick={startNewThread}
+          >
+            Новый чат
+          </Button>
+          <ActionIcon
+            ref={searchToggle}
+            className="quiet-icon-btn agent-sidebar-search-toggle"
+            size={30}
+            aria-label="Поиск по чатам"
+            aria-controls={searchId}
+            aria-expanded={searchOpen}
+            title={searchOpen ? "Закрыть поиск по чатам" : "Поиск по чатам"}
+            onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}
+          >
+            <MagnifyingGlass size={16} aria-hidden="true" />
+          </ActionIcon>
+        </div>
 
-        <TextInput
-          ref={searchInput}
-          size="sm"
-          type="text"
-          aria-label="Поиск по чатам"
-          placeholder="Поиск по чатам"
-          leftSection={<MagnifyingGlass size={15} />}
-          rightSectionPointerEvents="auto"
-          value={filter}
-          onChange={(event) => setFilter(event.currentTarget.value)}
+        <div
+          hidden={!searchOpen}
+          id={searchId}
+          role="search"
+          aria-label="История чатов"
           onKeyDown={(event) => {
-            if (event.key === "Escape") setFilter("");
+            if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (filter) clearSearch();
+            else closeSearch();
           }}
-          rightSection={filter ? (
-            <ActionIcon
-              size={24}
-              variant="subtle"
-              color="gray"
-              aria-label="Очистить поиск"
-              onClick={() => {
-                setFilter("");
-                searchInput.current?.focus();
-              }}
-            >
-              <X size={13} />
-            </ActionIcon>
-          ) : undefined}
-        />
+        >
+          {searchOpen && (
+            <TextInput
+              ref={searchInput}
+              size="xs"
+              role="searchbox"
+              aria-label="Поиск по чатам"
+              placeholder="Поиск по чатам"
+              autoComplete="off"
+              autoFocus
+              leftSection={<MagnifyingGlass size={14} aria-hidden="true" />}
+              rightSectionPointerEvents="auto"
+              value={filter}
+              onChange={(event) => setFilter(event.currentTarget.value)}
+              rightSection={filter ? (
+                <ActionIcon
+                  size={24}
+                  aria-label="Очистить поиск"
+                  title="Очистить поиск"
+                  onClick={clearSearch}
+                >
+                  <X size={13} aria-hidden="true" />
+                </ActionIcon>
+              ) : undefined}
+            />
+          )}
+        </div>
       </div>
 
       <div className="agent-sidebar-section-head">
         <h2 className="sidebar-section-heading">Проекты</h2>
-        {groups.length > 0 && (
-          <ActionIcon
-            size={26}
-            variant="subtle"
-            color="gray"
-            aria-label="Открыть папку проекта"
-            title="Открыть папку проекта"
-            onClick={() => void pickProject()}
-          >
-            <Plus size={13} />
-          </ActionIcon>
-        )}
+        <ActionIcon
+          className="quiet-icon-btn"
+          size={26}
+          aria-label="Открыть папку проекта"
+          title="Открыть папку проекта"
+          onClick={() => void pickProject()}
+        >
+          <FolderPlus size={16} aria-hidden="true" />
+        </ActionIcon>
       </div>
 
       <ScrollArea className="agent-sidebar-scroll" type="auto">
-        <Stack gap={12} px={8} pb={12}>
+        <Stack gap={8} px={8} pb={8}>
           {groups.length === 0 && filter.trim() ? (
             <Text size="xs" c="dimmed" px={10} py={6} role="status">Ничего не найдено</Text>
           ) : groups.length === 0 ? (
@@ -169,6 +208,7 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
                 <div className={`sidebar-project-head${group.isCurrent ? " current" : ""}`}>
                   <UnstyledButton
                     className="sidebar-project-row"
+                    aria-current={group.isCurrent ? "location" : undefined}
                     onClick={() => {
                       if (group.path) {
                         if (!group.isCurrent) void pickProject(false, group.path);
@@ -178,38 +218,31 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
                     }}
                     title={group.path ?? "Общие чаты без привязки к папке"}
                   >
-                    <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-                      {group.path === null ? (
-                        <ChatCircle size={14} weight="regular" color={group.isCurrent ? "var(--uya-text-muted)" : "var(--uya-text-subtle)"} />
-                      ) : group.isCurrent ? (
-                        <FolderOpen size={14} weight="regular" color="var(--uya-text-muted)" />
-                      ) : (
-                        <Folder size={14} weight="regular" color="var(--uya-text-subtle)" />
-                      )}
-                      <Text size="sm" fw={group.isCurrent ? 500 : 400} c={group.isCurrent ? "var(--uya-text-primary)" : "dimmed"} truncate="end" className="safe-truncate">
-                        {group.label}
-                      </Text>
-                    </Group>
+                    {group.path === null ? (
+                      <ChatCircle size={15} aria-hidden="true" />
+                    ) : group.isCurrent ? (
+                      <FolderOpen size={15} aria-hidden="true" />
+                    ) : (
+                      <Folder size={15} aria-hidden="true" />
+                    )}
+                    <Text size="sm" fw={500} truncate="end" className="safe-truncate">
+                      {group.label}
+                    </Text>
                   </UnstyledButton>
 
                   <ActionIcon
-                    size="xs"
-                    variant="subtle"
-                    color="gray"
+                    size={24}
                     className="sidebar-project-add"
                     aria-label={group.path ? `Новый чат в ${group.label}` : "Новый чат без проекта"}
                     title={group.path ? `Новый чат в ${group.label}` : "Новый чат без проекта"}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void startNewThreadInProject(group.path);
-                    }}
+                    onClick={() => void startNewThreadInProject(group.path)}
                   >
-                    <Plus size={13} />
+                    <Plus size={13} aria-hidden="true" />
                   </ActionIcon>
                 </div>
 
                 {visible.length > 0 ? (
-                  <div className="sidebar-thread-list">
+                  <div className="sidebar-thread-list" role="group" aria-label={group.label}>
                     {visible.map((conv) => {
                       const rowKey = `${conv.workspacePath ?? ""}:${conv.id}`;
                       const isActive = conv.id === activeConversationId && conv.workspacePath === (workspace?.path ?? null);
@@ -258,7 +291,7 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
                                 title={conv.title}
                               >
                                 <Group gap={6} wrap="nowrap" justify="space-between" style={{ width: "100%", minWidth: 0 }}>
-                                  <Text size="sm" c={isActive ? "var(--uya-text-primary)" : "var(--uya-text-secondary)"} truncate="end" className="safe-truncate" style={{ flex: 1, minWidth: 0 }}>
+                                  <Text size="sm" fw={isActive ? 500 : undefined} c={isActive ? "var(--uya-text-primary)" : "var(--uya-text-secondary)"} truncate="end" className="safe-truncate" style={{ flex: 1, minWidth: 0 }}>
                                     {conv.title}
                                   </Text>
                                   <Group gap={5} wrap="nowrap" style={{ flexShrink: 0 }}>

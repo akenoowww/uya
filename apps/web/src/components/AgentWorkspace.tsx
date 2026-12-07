@@ -4,9 +4,9 @@ import {
 } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
 import {
-  ArrowClockwise, ArrowDown, CaretRight, DotsThree, Check, CheckCircle, Copy,
+  ArrowClockwise, ArrowDown, CaretRight, ChatText, DotsThree, Check, CheckCircle, Copy,
   File, FileArchive, FileCode, FilePdf, FileText, FolderOpen, GitBranch, GitDiff, GitFork, Globe,
-  Image, Lightning, MagnifyingGlass, PencilSimple, Play, Scales, ShieldCheck, Terminal, Trash,
+  Image, MagnifyingGlass, PencilSimple, Play, Scales, ShieldCheck, Terminal, Trash,
   Wrench, X, XCircle,
 } from "@phosphor-icons/react";
 import type {
@@ -85,15 +85,15 @@ function groupRunEvents(events: RunEvent[]): GroupedEvent[] {
   return groups;
 }
 
-function QuietToolIcon({ kind }: { kind: ToolKind }) {
+function QuietToolIcon({ kind, size = 14 }: { kind: ToolKind; size?: number }) {
   switch (kind) {
-    case "read": return <FileText size={12} color="var(--uya-text-muted)" />;
-    case "search": return <MagnifyingGlass size={12} color="var(--uya-text-muted)" />;
+    case "read": return <FileText size={size} className="activity-icon" aria-hidden="true" />;
+    case "search": return <MagnifyingGlass size={size} className="activity-icon" aria-hidden="true" />;
     case "edit":
-    case "write": return <PencilSimple size={12} color="var(--uya-positive)" />;
-    case "shell": return <Terminal size={12} color="var(--uya-text-muted)" />;
-    case "fetch": return <Globe size={12} color="var(--uya-text-muted)" />;
-    default: return <Wrench size={12} color="var(--uya-text-muted)" />;
+    case "write": return <PencilSimple size={size} className="activity-icon edit" aria-hidden="true" />;
+    case "shell": return <Terminal size={size} className="activity-icon" aria-hidden="true" />;
+    case "fetch": return <Globe size={size} className="activity-icon" aria-hidden="true" />;
+    default: return <Wrench size={size} className="activity-icon" aria-hidden="true" />;
   }
 }
 
@@ -220,6 +220,37 @@ function groupCompletedSteps(events: GroupedEvent[], running: boolean) {
   return result;
 }
 
+function summarizeActivitySteps(steps: ActivityStep[]): { label: string; kind: ToolKind } {
+  let reads = 0;
+  let searches = 0;
+  let edits = 0;
+  let shells = 0;
+  let fetches = 0;
+
+  for (const step of steps) {
+    if (step.type !== "tool") continue;
+    switch (step.meta?.kind) {
+      case "read": reads += 1; break;
+      case "search": searches += 1; break;
+      case "edit":
+      case "write": edits += 1; break;
+      case "shell": shells += 1; break;
+      case "fetch": fetches += 1; break;
+      default: break;
+    }
+  }
+
+  if (edits > 0 && shells > 0) return { label: "Изменил файлы и выполнил команды", kind: "edit" };
+  if (edits > 0) return { label: "Внёс правки в файлы", kind: "edit" };
+  if (shells > 0 && (reads > 0 || searches > 0)) return { label: "Проверил проект и команды", kind: "shell" };
+  if (shells > 0) return { label: "Выполнил команды", kind: "shell" };
+  if (searches > 0 && reads > 0) return { label: "Изучил файлы и поиск", kind: "search" };
+  if (searches > 0) return { label: "Выполнил поиск", kind: "search" };
+  if (reads > 0) return { label: "Прочитал файлы", kind: "read" };
+  if (fetches > 0) return { label: "Проверил внешние источники", kind: "fetch" };
+  return { label: "Ход работы", kind: "other" };
+}
+
 function QuietToolRow({ text, meta, onOpenFile }: {
   text: string;
   meta?: ToolMeta;
@@ -251,7 +282,7 @@ function QuietToolRow({ text, meta, onOpenFile }: {
             {workspaceLabel(meta.path)}
           </UnstyledButton>
         )}
-        {meta?.status === "running" && <Loader size={12} aria-label="Выполняется" />}
+        {meta?.status === "running" && <Loader size={11} aria-label="Выполняется" />}
         {meta?.status === "error" && <Text size="xs" c="var(--uya-danger)">Ошибка</Text>}
       </div>
       {opened && output && <pre className="quiet-tool-output">{output}</pre>}
@@ -259,30 +290,46 @@ function QuietToolRow({ text, meta, onOpenFile }: {
   );
 }
 
-function ActivityStepRow({ step, onOpenFile }: { step: ActivityStep; onOpenFile: (path: string) => void }) {
+function ActivityStepRow({
+  step,
+  onOpenFile,
+  active,
+  nested,
+}: {
+  step: ActivityStep;
+  onOpenFile: (path: string) => void;
+  active?: boolean;
+  nested?: boolean;
+}) {
   if (step.type === "tool") return <QuietToolRow text={step.text} meta={step.meta} onOpenFile={onOpenFile} />;
+  const bodyText = step.text.trim();
   return (
-    <details className="agent-activity">
+    <details className="agent-activity agent-thinking">
       <summary>
-        <Lightning size={13} aria-hidden="true" />
-        Рассуждение
+        {nested && <ChatText size={14} className="activity-icon" aria-hidden="true" />}
+        <span className={active ? "activity-summary-label pulsing" : "activity-summary-label"}>
+          {active ? "Рассуждение…" : "Рассуждение"}
+        </span>
         <CaretRight size={11} aria-hidden="true" className="activity-chevron" />
       </summary>
-      <pre className="quiet-tool-output">{step.text}</pre>
+      {bodyText && <div className="activity-thinking-body">{bodyText}</div>}
     </details>
   );
 }
 
 function ActivitySequence({ steps, onOpenFile }: { steps: ActivityStep[]; onOpenFile: (path: string) => void }) {
   if (steps.length === 1) return <ActivityStepRow step={steps[0]} onOpenFile={onOpenFile} />;
+  const summary = summarizeActivitySteps(steps);
   return (
     <details className="agent-activity">
       <summary>
-        Ход работы <span className="activity-count">{steps.length}</span>
+        <QuietToolIcon kind={summary.kind} />
+        <span className="activity-summary-label">{summary.label}</span>
+        <span className="activity-count">{steps.length}</span>
         <CaretRight size={11} aria-hidden="true" className="activity-chevron" />
       </summary>
       <div className="activity-steps">
-        {steps.map((step) => <ActivityStepRow key={step.seq} step={step} onOpenFile={onOpenFile} />)}
+        {steps.map((step) => <ActivityStepRow key={step.seq} step={step} onOpenFile={onOpenFile} nested />)}
       </div>
     </details>
   );
@@ -499,7 +546,8 @@ function AgentTurn({
             if (group.type === "activity") {
               return <ActivitySequence key={group.seq} steps={group.steps} onOpenFile={openFileInApp} />;
             }
-            return <ActivityStepRow key={group.seq} step={group} onOpenFile={openFileInApp} />;
+            const isActiveThinking = group.type === "thinking" && run.status === "running" && group === visibleGroups.at(-1);
+            return <ActivityStepRow key={group.seq} step={group} onOpenFile={openFileInApp} active={isActiveThinking} />;
           })}
 
           {pendingApprovals.map((req) => (

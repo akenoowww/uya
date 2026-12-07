@@ -1527,27 +1527,53 @@
     color: var(--uya-text-primary);
   }
 
+  /* Activity Disclosures, Reasoning & Quiet Tool Rows (Codex Style) */
   .agent-activity {
     min-inline-size: 0;
     color: var(--uya-text-muted);
-    font-size: var(--uya-text-xs);
+    font-size: var(--uya-text-sm);
+  }
+
+  @supports (interpolate-size: allow-keywords) {
+    .agent-activity::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      overflow-clip-margin: 4px;
+      contain: layout;
+    }
+
+    .agent-activity:not([open])::details-content {
+      block-size: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .agent-activity::details-content {
+        transition: block-size, content-visibility, display;
+        transition-duration: 180ms;
+        transition-timing-function: ease-out;
+        transition-behavior: allow-discrete;
+      }
+    }
   }
 
   .agent-activity > summary,
   .quiet-tool-trigger {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    min-block-size: 1.75rem;
+    gap: 7px;
+    min-block-size: 1.625rem;
     max-inline-size: 100%;
-    color: var(--uya-text-secondary);
-    font-size: var(--uya-text-xs);
+    color: var(--uya-text-muted);
+    font-size: var(--uya-text-sm);
+    line-height: var(--uya-lh-ui);
     text-align: start;
+    transition: color 120ms ease;
   }
 
   .agent-activity > summary {
     width: fit-content;
-    padding-inline: 3px;
+    padding-block: 2px;
+    padding-inline: 0;
     border-radius: var(--uya-radius-xs);
     cursor: pointer;
     list-style: none;
@@ -1558,19 +1584,59 @@
   .agent-activity > summary:hover,
   button.quiet-tool-trigger:hover {
     color: var(--uya-text-primary);
-    background: var(--uya-bg-hover);
+  }
+
+  .activity-icon {
+    flex-shrink: 0;
+    color: var(--uya-text-subtle);
+  }
+
+  .activity-icon.edit {
+    color: var(--uya-positive);
+    opacity: 0.88;
+  }
+
+  .activity-summary-label {
+    min-inline-size: 0;
+  }
+
+  .activity-summary-label.pulsing {
+    animation: uya-pulse 1.8s ease-in-out infinite;
   }
 
   .activity-count {
-    color: var(--uya-text-muted);
+    color: var(--uya-text-subtle);
+    font-size: var(--uya-text-xs);
     font-variant-numeric: tabular-nums;
   }
 
   .activity-steps {
-    display: grid;
-    margin-inline-start: 3px;
-    padding-inline-start: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-block: 3px 4px;
+    margin-inline-start: 6px;
+    padding-block: 2px;
+    padding-inline-start: 16px;
     border-inline-start: 1px solid var(--uya-border-subtle);
+  }
+
+  .activity-thinking-body {
+    margin-block: 4px 6px;
+    margin-inline-start: 4px;
+    padding-block: 2px 3px;
+    padding-inline: 14px 4px;
+    border-inline-start: 1px solid var(--uya-border-subtle);
+    font-family: var(--uya-font-sans);
+    font-size: var(--uya-text-sm);
+    line-height: 1.58;
+    color: var(--uya-text-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-block-size: 260px;
+    overflow-y: auto;
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   .activity-chevron,
@@ -1578,9 +1644,27 @@
     flex-shrink: 0;
   }
 
+  .activity-chevron {
+    color: var(--uya-text-subtle);
+    opacity: 0.78;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .activity-chevron {
+      transition: transform 150ms ease, opacity 120ms ease;
+    }
+  }
+
   .activity-chevron.expanded,
   .agent-activity[open] > summary > .activity-chevron {
     transform: rotate(90deg);
+  }
+
+  .agent-activity > summary:hover > .activity-chevron,
+  button.quiet-tool-trigger:hover > .activity-chevron,
+  .handoff-branch-head:hover .activity-chevron {
+    opacity: 1;
+    color: var(--uya-text-muted);
   }
 
   .quiet-tool-head {
@@ -1592,7 +1676,8 @@
 
   .quiet-tool-trigger {
     min-inline-size: 0;
-    padding-inline: 3px;
+    padding-block: 2px;
+    padding-inline: 0;
     border-radius: var(--uya-radius-xs);
   }
 
@@ -1605,10 +1690,11 @@
   .quiet-file-link {
     font-family: var(--uya-font-mono);
     font-size: var(--uya-text-xs);
-    color: var(--uya-text-muted);
-    padding: 2px 6px;
+    color: var(--uya-text-subtle);
+    padding: 1px 5px;
     border-radius: var(--uya-radius-xs);
-    background: var(--uya-bg-control);
+    background: transparent;
+    transition: color 110ms ease, background-color 110ms ease;
   }
 
   .quiet-tool-head > .quiet-file-link {
@@ -1621,80 +1707,171 @@
 
   .quiet-file-link:hover {
     color: var(--uya-text-primary);
-    background: var(--uya-bg-hover);
+    background: var(--uya-bg-control);
   }
 
   .quiet-tool-output {
     margin-block: 4px 6px;
-    padding: 10px 12px;
-    border-radius: var(--uya-radius-lg);
-    border: 1px solid var(--uya-border-subtle);
-    background: var(--uya-bg-code);
+    margin-inline-start: 6px;
+    padding: 8px 12px;
+    border-inline-start: 1px solid var(--uya-border-default);
+    border-radius: 0 var(--uya-radius-sm) var(--uya-radius-sm) 0;
+    background: color-mix(in oklab, var(--uya-bg-code) 72%, transparent);
     font-family: var(--uya-font-mono);
     font-size: var(--uya-text-xs);
     line-height: 1.5;
     color: var(--uya-text-muted);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    max-block-size: 240px;
+    max-block-size: 220px;
     overflow: auto;
   }
 
-  /* Model-to-Model Handoff & Dialogue Cards */
-  .handoff-thread-item {
+  /* Model-to-Model Handoff & Subagent Branch (Hybrid Codex + Curved Thread Style) */
+  .handoff-branch {
+    position: relative;
     margin-block: 4px;
-    padding-inline-start: 14px;
-    border-inline-start: 2px solid var(--uya-border-subtle);
-    transition: border-color 180ms ease;
+    padding-inline-start: 22px;
+    min-inline-size: 0;
   }
 
-  .handoff-thread-item.highlighted {
-    border-inline-start-color: var(--uya-accent);
-  }
-
-  .handoff-thread-item.highlighted .handoff-card {
-    border-color: var(--uya-accent-border);
-  }
-
-  .handoff-card {
-    border-radius: var(--uya-radius-lg);
-    border: 1px solid var(--uya-border-subtle);
-    background: var(--uya-bg-elevated);
-    overflow: hidden;
+  .handoff-branch::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 5px;
+    inset-block-start: -2px;
+    inline-size: 12px;
+    block-size: 16px;
+    border-inline-start: 1px solid var(--uya-border-default);
+    border-block-end: 1px solid var(--uya-border-default);
+    border-end-start-radius: 8px;
+    pointer-events: none;
     transition: border-color 160ms ease;
   }
 
-  .handoff-card-head-row {
-    display: flex;
-    align-items: center;
+  .handoff-branch.highlighted::before {
+    border-color: var(--uya-accent);
   }
 
-  .handoff-card-head {
+  .handoff-branch-head-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-inline-size: 0;
+  }
+
+  .handoff-branch-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 12px;
     flex: 1;
     min-inline-size: 0;
-    min-block-size: 2.375rem;
-    padding: 8px 12px;
+    min-block-size: 1.75rem;
+    padding: 2px 4px 2px 0;
+    border-radius: var(--uya-radius-xs);
     text-align: start;
-    transition: background-color 110ms ease;
+    color: var(--uya-text-secondary);
+    transition: color 120ms ease;
   }
 
-  .handoff-card-head:hover {
-    background: var(--uya-bg-control);
+  .handoff-branch-head:hover {
+    color: var(--uya-text-primary);
+  }
+
+  .handoff-branch-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-inline-size: 0;
+    flex: 1 1 auto;
+  }
+
+  .handoff-branch-kind-icon {
+    color: var(--uya-text-muted);
+    flex-shrink: 0;
+  }
+
+  .handoff-branch-title {
+    font-size: var(--uya-text-sm);
+    font-weight: 520;
+    line-height: var(--uya-lh-ui);
+    color: var(--uya-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .handoff-branch-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-inline-size: 0;
+    flex: 0 1 auto;
+    max-inline-size: 56%;
+  }
+
+  .handoff-branch-meta {
+    font-family: var(--uya-font-mono);
+    font-size: var(--uya-text-xs);
+    color: var(--uya-text-subtle);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .handoff-branch-sep {
+    font-size: var(--uya-text-xs);
+    color: var(--uya-text-subtle);
+    opacity: 0.65;
+    flex-shrink: 0;
+  }
+
+  .handoff-branch-duration {
+    font-family: var(--uya-font-mono);
+    font-size: var(--uya-text-xs);
+    color: var(--uya-text-subtle);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .handoff-status-dot {
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 999px;
+    background: var(--uya-warning);
+    flex-shrink: 0;
+  }
+
+  .handoff-status-dot.running {
+    animation: uya-pulse 1.6s ease-in-out infinite;
+  }
+
+  .handoff-status-check {
+    color: var(--uya-positive);
+    flex-shrink: 0;
+  }
+
+  .handoff-status-error {
+    color: var(--uya-danger);
+    flex-shrink: 0;
   }
 
   .handoff-open-tab-btn {
-    display: grid;
+    display: inline-grid;
     place-items: center;
-    min-inline-size: 1.75rem;
-    min-block-size: 1.75rem;
-    margin-inline-end: 6px;
-    border-radius: var(--uya-radius-sm);
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    border-radius: var(--uya-radius-xs);
     color: var(--uya-text-subtle);
-    transition: background-color 110ms ease, color 110ms ease;
+    opacity: 0.55;
+    flex-shrink: 0;
+    transition: background-color 110ms ease, color 110ms ease, opacity 120ms ease;
+  }
+
+  .handoff-branch:hover .handoff-open-tab-btn,
+  .handoff-branch:focus-within .handoff-open-tab-btn {
+    opacity: 1;
   }
 
   .handoff-open-tab-btn:hover {
@@ -1702,14 +1879,95 @@
     color: var(--uya-text-primary);
   }
 
-  .handoff-card-body {
-    padding: 10px 14px 12px;
-    border-block-start: 1px solid var(--uya-border-subtle);
-    background: var(--uya-bg-canvas);
+  .handoff-branch-preview {
+    display: block;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    padding-inline-start: 21px;
+    padding-block: 1px 2px;
+    font-size: var(--uya-text-xs);
+    line-height: 1.45;
+    color: var(--uya-text-subtle);
+    text-align: start;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: color 120ms ease;
+  }
+
+  .handoff-branch-preview:hover {
+    color: var(--uya-text-muted);
+  }
+
+  .handoff-branch-body {
+    margin-block-start: 3px;
+    margin-inline-start: 6px;
+    padding-block: 3px 6px;
+    padding-inline-start: 15px;
+    border-inline-start: 1px solid var(--uya-border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color 160ms ease;
+  }
+
+  .handoff-branch.highlighted .handoff-branch-body {
+    border-inline-start-color: var(--uya-accent-border);
+  }
+
+  .handoff-branch-task {
+    margin: 0;
+    font-size: var(--uya-text-sm);
+    line-height: 1.55;
+    color: var(--uya-text-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .handoff-branch-task.muted {
+    font-size: var(--uya-text-xs);
+    line-height: 1.5;
+    color: var(--uya-text-subtle);
+  }
+
+  .handoff-branch-waiting {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--uya-text-xs);
+    line-height: 1.45;
+    color: var(--uya-text-muted);
+  }
+
+  .handoff-branch-note {
+    margin: 0;
+    font-size: var(--uya-text-xs);
+    line-height: 1.5;
+    color: var(--uya-text-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .handoff-branch-error {
+    margin: 0;
+    font-size: var(--uya-text-xs);
+    line-height: 1.5;
+    color: var(--uya-danger);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .handoff-critiques {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
 
   .handoff-reply-markdown {
     font-size: var(--uya-text-sm);
+    color: var(--uya-text-secondary);
   }
 
   .handoff-reply-markdown .markdown {
@@ -1717,7 +1975,7 @@
   }
 
   .handoff-reply-markdown .markdown > :first-child {
-    margin-block-start: 2px;
+    margin-block-start: 0;
   }
 
   .redteam-lens-block + .redteam-lens-block {
@@ -2816,7 +3074,9 @@
       --dv-active-sash-transition-duration: 0s;
     }
     .run-state.running .state-dot,
-    .mini-dot.running {
+    .mini-dot.running,
+    .handoff-status-dot.running,
+    .activity-summary-label.pulsing {
       animation: none;
     }
   }
@@ -2827,10 +3087,13 @@
       outline: 2px solid Highlight;
     }
     .unified-composer-card,
-    .handoff-card,
     .changed-files-card,
     .inspector-surface {
       border: 1px solid ButtonBorder;
+    }
+    .handoff-branch::before,
+    .handoff-branch-body {
+      border-color: ButtonBorder;
     }
   }
 }

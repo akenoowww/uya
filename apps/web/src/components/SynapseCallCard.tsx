@@ -1,7 +1,7 @@
-import { useId, useState } from "react";
-import { Collapse, Group, Loader, Stack, Text, UnstyledButton } from "@mantine/core";
+import { useEffect, useId, useRef, useState } from "react";
+import { Collapse, Group, Text, UnstyledButton } from "@mantine/core";
 import {
-  ArrowSquareOut, CaretDown, CaretRight, ChatCircleDots, Check, GitBranch, PlugsConnected,
+  ArrowSquareOut, CaretRight, ChatCircleDots, Check, GitBranch, PlugsConnected,
   Scales, ShieldCheck, Warning,
 } from "@phosphor-icons/react";
 import type { SynapseCallInfo } from "@ide/protocol";
@@ -19,10 +19,32 @@ const CALL_KINDS = {
   handoff: { title: "Uya", icon: GitBranch },
 };
 
+function compactReplyPreview(call: SynapseCallInfo): string | undefined {
+  if (call.reply) {
+    const plain = call.reply
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/^[#>\-*+\s]+/gm, "")
+      .replace(/[*_~]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (plain) return plain;
+  }
+  if (call.critiques && call.critiques.length > 0) {
+    const reviewers = call.critiques.map((c) => c.reviewer).join(", ");
+    return `${call.critiques.length} ревью · ${reviewers}`;
+  }
+  if (call.summary) {
+    const trimmed = call.summary.trim();
+    if (trimmed && !/^Consulted [^.]+\.?$/i.test(trimmed)) return trimmed;
+  }
+  return undefined;
+}
+
 export function SynapseCallCard({
   call,
-  callerProviderId,
-  callerName,
+  callerProviderId: _callerProviderId,
+  callerName: _callerName,
   highlighted,
   onOpenSubagent,
   onOpenFile,
@@ -41,182 +63,200 @@ export function SynapseCallCard({
   onRunCommand?: (command: string) => void;
 }) {
   const isRichDialogue = Boolean(call.reply || (call.critiques && call.critiques.length > 0));
+  const userToggledRef = useRef(false);
   const [expanded, setExpanded] = useState(
-    () => call.kind === "consult" || call.kind === "red_team",
+    () => call.status === "running" || call.status === "error",
   );
   const summaryId = useId();
   const { title, icon: Icon } = CALL_KINDS[call.kind];
 
+  useEffect(() => {
+    if (userToggledRef.current) return;
+    setExpanded(call.status === "running" || call.status === "error");
+  }, [call.status]);
+
   const targetName = call.providerName ?? call.target;
-  const specMeta = [
+  const isDialogueCall = call.kind === "consult" || call.kind === "red_team";
+  const headingTitle = isDialogueCall
+    ? (call.title?.trim() || (call.kind === "red_team" ? "Ревью команды" : targetName))
+    : (call.title?.trim() || `${title} · ${targetName}`);
+
+  const includeProviderInMeta = isDialogueCall
+    && targetName.trim().toLowerCase() !== headingTitle.trim().toLowerCase();
+  const rightMeta = [
     call.model ? shortModelName(call.model) : undefined,
     call.effort ? EFFORT_META[call.effort].short : undefined,
     call.accessMode === "agent" ? "edit" : undefined,
+    includeProviderInMeta ? targetName : undefined,
   ].filter(Boolean).join(" · ");
-  const hasBody = Boolean(call.reply || call.critiques?.length || call.summary || (call.task && call.task.length > 40));
+
   const taskPreview = call.task ? call.task.replace(/\s+/g, " ").trim() : undefined;
-  const canInspectSubagent = Boolean(onOpenSubagent && (call.kind === "consult" || call.kind === "red_team"));
+  const hasBody = Boolean(
+    call.status === "running"
+    || call.reply
+    || call.critiques?.length
+    || call.summary
+    || taskPreview
+    || call.fallbackFromProviderId,
+  );
+  const collapsedPreview = call.status === "done" ? compactReplyPreview(call) : undefined;
+  const canInspectSubagent = Boolean(onOpenSubagent && isDialogueCall);
+
+  const toggleExpanded = () => {
+    if (!hasBody) return;
+    userToggledRef.current = true;
+    setExpanded((current) => !current);
+  };
 
   return (
     <div
-      className={`handoff-thread-item${highlighted ? " highlighted" : ""}`}
+      className={`handoff-branch${highlighted ? " highlighted" : ""}${expanded ? " expanded" : ""}`}
+      data-status={call.status}
       data-synapse-call-id={call.id}
     >
-      <div className="handoff-card">
-        <div className="handoff-card-head-row">
-          <UnstyledButton
-            className="handoff-card-head"
-            aria-expanded={hasBody ? expanded : undefined}
-            aria-controls={hasBody ? summaryId : undefined}
-            onClick={() => { if (hasBody) setExpanded((current) => !current); }}
-            style={{ cursor: hasBody ? "pointer" : "default" }}
-          >
-            <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-              {hasBody ? (
-                expanded
-                  ? <CaretDown size={10} weight="bold" color="var(--uya-text-subtle)" />
-                  : <CaretRight size={10} weight="bold" color="var(--uya-text-subtle)" />
-              ) : (
-                <span style={{ width: 10 }} />
-              )}
+      <div className="handoff-branch-head-row">
+        <UnstyledButton
+          className="handoff-branch-head"
+          aria-expanded={hasBody ? expanded : undefined}
+          aria-controls={hasBody ? summaryId : undefined}
+          onClick={toggleExpanded}
+          style={{ cursor: hasBody ? "pointer" : "default" }}
+        >
+          <span className="handoff-branch-left">
+            {call.providerId ? (
+              <ProviderIcon providerId={call.providerId} size={14} framed={false} />
+            ) : (
+              <Icon size={14} weight="regular" className="handoff-branch-kind-icon" aria-hidden="true" />
+            )}
+            <span className="handoff-branch-title" title={headingTitle}>
+              {headingTitle}
+            </span>
+            {hasBody && (
+              <CaretRight
+                size={11}
+                aria-hidden="true"
+                className={expanded ? "activity-chevron expanded" : "activity-chevron"}
+              />
+            )}
+          </span>
 
-              {(call.kind === "consult" || call.kind === "red_team") && callerName ? (
-                <Group gap={5} wrap="nowrap" style={{ minWidth: 0 }}>
-                  {callerProviderId && <ProviderIcon providerId={callerProviderId} size={13} framed={false} />}
-                  <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>{callerName}</Text>
-                  <Text size="11px" c="dimmed" style={{ opacity: 0.45, flexShrink: 0 }}>→</Text>
-                  {call.providerId ? (
-                    <ProviderIcon providerId={call.providerId} size={13} framed={false} />
-                  ) : (
-                    <Icon size={13} weight="duotone" color="var(--uya-accent-text)" aria-hidden="true" />
-                  )}
-                  <Text size="xs" fw={500} c="var(--uya-text-primary)" style={{ flexShrink: 0 }}>
-                    {call.title ?? (call.kind === "red_team" ? "Ревью команды" : targetName)}
-                  </Text>
-                  {specMeta && (
-                    <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
-                      · {specMeta}
-                    </Text>
-                  )}
-                  {!call.title && taskPreview && (
-                    <Text size="xs" c="dimmed" truncate="end" title={taskPreview}>
-                      · {taskPreview}
-                    </Text>
-                  )}
-                  {call.title && (
-                    <Text size="xs" c="dimmed" truncate="end">
-                      · {targetName}
-                    </Text>
-                  )}
-                </Group>
-              ) : (
-                <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-                  <Icon size={13} weight="duotone" color="var(--uya-text-muted)" aria-hidden="true" />
-                  <Text size="xs" fw={500} c="var(--uya-text-secondary)" truncate="end">
-                    {title} · {targetName}
-                  </Text>
-                </Group>
-              )}
-            </Group>
-
-            <Group gap={7} wrap="nowrap" style={{ flexShrink: 0 }}>
-              {call.durationMs !== undefined && call.status !== "running" && (
-                <Text size="xs" c="dimmed" ff="monospace">
+          <span className="handoff-branch-right">
+            {rightMeta && (
+              <span className="handoff-branch-meta" title={rightMeta}>
+                {rightMeta}
+              </span>
+            )}
+            {call.durationMs !== undefined && call.status !== "running" && (
+              <>
+                {rightMeta && <span className="handoff-branch-sep" aria-hidden="true">·</span>}
+                <span className="handoff-branch-duration">
                   {formatDurationCompact(call.durationMs)}
-                </Text>
-              )}
-              {call.status === "running" ? (
-                <Loader size={11} />
-              ) : call.status === "done" ? (
-                <Check size={12} weight="bold" color="var(--uya-positive)" />
-              ) : (
-                <Warning size={12} weight="bold" color="var(--uya-danger)" />
-              )}
-            </Group>
+                </span>
+              </>
+            )}
+            {call.status === "running" && !expanded && (
+              <span className="handoff-status-dot running" aria-label="Выполняется" />
+            )}
+            {call.status === "done" && (
+              <Check size={12} weight="bold" className="handoff-status-check" aria-label="Готово" />
+            )}
+            {call.status === "error" && (
+              <Warning size={12} weight="bold" className="handoff-status-error" aria-label="Ошибка" />
+            )}
+          </span>
+        </UnstyledButton>
+
+        {canInspectSubagent && (
+          <UnstyledButton
+            className="handoff-open-tab-btn"
+            title="Открыть субагента во вкладке справа"
+            aria-label="Открыть субагента"
+            onClick={() => onOpenSubagent?.(call)}
+          >
+            <ArrowSquareOut size={13} />
           </UnstyledButton>
-
-          {canInspectSubagent && (
-            <UnstyledButton
-              className="handoff-open-tab-btn"
-              title="Открыть субагента во вкладке справа"
-              aria-label="Открыть субагента"
-              onClick={() => onOpenSubagent?.(call)}
-            >
-              <ArrowSquareOut size={13} />
-            </UnstyledButton>
-          )}
-        </div>
-
-        {hasBody && (
-          <Collapse id={summaryId} expanded={expanded}>
-            <div className="handoff-card-body">
-              {taskPreview && (
-                <Text size="xs" c="dimmed" mb={6} lh={1.45}>
-                  <span style={{ opacity: 0.7 }}>Задание: </span>{taskPreview}
-                </Text>
-              )}
-
-              {call.status === "running" && !isRichDialogue && (
-                <Group gap={7} py={2}>
-                  <Loader size={10} type="dots" />
-                  <Text size="xs" c="dimmed">
-                    {call.kind === "red_team"
-                      ? "Независимые модели проверяют код и ищут слабые места…"
-                      : `Ждём ответ от ${targetName}${specMeta ? ` (${specMeta})` : ""}…`}
-                  </Text>
-                </Group>
-              )}
-
-              {call.fallbackFromProviderId && (
-                <Text size="xs" c="dimmed" mb={6}>
-                  {call.fallbackFromProviderId} недоступен. Задача передана {targetName}.
-                </Text>
-              )}
-
-              {call.reply && (
-                <div className="handoff-reply-markdown">
-                  <MarkdownView
-                    text={call.reply}
-                    onOpenFile={onOpenFile}
-                    onOpenUrl={onOpenUrl}
-                    onPreviewDiff={onPreviewDiff}
-                    onRunCommand={onRunCommand}
-                  />
-                </div>
-              )}
-
-              {call.critiques && call.critiques.length > 0 && (
-                <Stack gap={10}>
-                  {call.critiques.map((item, idx) => (
-                    <div key={`${item.reviewer}-${idx}`} className="redteam-lens-block">
-                      <Group gap={6} mb={4} wrap="nowrap">
-                        {item.providerId && <ProviderIcon providerId={item.providerId} size={13} framed={false} />}
-                        <Text size="12px" fw={580} c="var(--uya-text-primary)">{item.reviewer}</Text>
-                        <Text size="11px" c="dimmed">· {item.lens}</Text>
-                      </Group>
-                      <div className="handoff-reply-markdown">
-                        <MarkdownView
-                          text={item.findings}
-                          onOpenFile={onOpenFile}
-                          onOpenUrl={onOpenUrl}
-                          onPreviewDiff={onPreviewDiff}
-                          onRunCommand={onRunCommand}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </Stack>
-              )}
-
-              {(!isRichDialogue || call.status === "error") && call.summary && (
-                <Text size="12px" c="dimmed" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-                  {call.summary}
-                </Text>
-              )}
-            </div>
-          </Collapse>
         )}
       </div>
+
+      {!expanded && collapsedPreview && hasBody && (
+        <UnstyledButton
+          className="handoff-branch-preview"
+          onClick={toggleExpanded}
+          title={collapsedPreview}
+        >
+          {collapsedPreview}
+        </UnstyledButton>
+      )}
+
+      {hasBody && (
+        <Collapse id={summaryId} expanded={expanded}>
+          <div className="handoff-branch-body">
+            {taskPreview && (
+              <p className={isRichDialogue ? "handoff-branch-task muted" : "handoff-branch-task"}>
+                {taskPreview}
+              </p>
+            )}
+
+            {call.status === "running" && !isRichDialogue && (
+              <div className="handoff-branch-waiting" role="status">
+                <span className="handoff-status-dot running" aria-hidden="true" />
+                <span>
+                  {call.kind === "red_team"
+                    ? "Независимые модели проверяют код и ищут слабые места…"
+                    : `Ждём ответ от ${targetName}`}
+                </span>
+              </div>
+            )}
+
+            {call.fallbackFromProviderId && (
+              <p className="handoff-branch-note">
+                {call.fallbackFromProviderId} недоступен — задача передана {targetName}.
+              </p>
+            )}
+
+            {call.reply && (
+              <div className="handoff-reply-markdown">
+                <MarkdownView
+                  text={call.reply}
+                  onOpenFile={onOpenFile}
+                  onOpenUrl={onOpenUrl}
+                  onPreviewDiff={onPreviewDiff}
+                  onRunCommand={onRunCommand}
+                />
+              </div>
+            )}
+
+            {call.critiques && call.critiques.length > 0 && (
+              <div className="handoff-critiques">
+                {call.critiques.map((item, idx) => (
+                  <div key={`${item.reviewer}-${idx}`} className="redteam-lens-block">
+                    <Group gap={6} mb={4} wrap="nowrap">
+                      {item.providerId && <ProviderIcon providerId={item.providerId} size={13} framed={false} />}
+                      <Text size="12px" fw={550} c="var(--uya-text-primary)">{item.reviewer}</Text>
+                      <Text size="11px" c="dimmed">· {item.lens}</Text>
+                    </Group>
+                    <div className="handoff-reply-markdown">
+                      <MarkdownView
+                        text={item.findings}
+                        onOpenFile={onOpenFile}
+                        onOpenUrl={onOpenUrl}
+                        onPreviewDiff={onPreviewDiff}
+                        onRunCommand={onRunCommand}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {(!isRichDialogue || call.status === "error") && call.summary && (
+              <p className={call.status === "error" ? "handoff-branch-error" : "handoff-branch-note"}>
+                {call.summary}
+              </p>
+            )}
+          </div>
+        </Collapse>
+      )}
     </div>
   );
 }

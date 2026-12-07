@@ -5,6 +5,7 @@ import {
 import { Crown, PlugsConnected, Sparkle } from "@phosphor-icons/react";
 import type { EffortLevel } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
+import { AntigravityModelTable } from "./AntigravityModelTable";
 import { EFFORT_META, resolveSupportedEfforts } from "./EffortPicker";
 import { ProviderIcon } from "./ProviderIcon";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
@@ -55,6 +56,7 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
   const leadModels = lead?.kind === "cli" && effectiveLeadModel && !reportedLeadModels.includes(effectiveLeadModel)
     ? [effectiveLeadModel, ...reportedLeadModels]
     : reportedLeadModels;
+  const showModelList = lead?.id !== "antigravity" && leadModels.length > 0;
   const leadEfforts = resolveSupportedEfforts(lead, effortLookupModel);
 
   return (
@@ -143,9 +145,17 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
           </Stack>
         )}
 
-        {lead && (leadModels.length > 0 || leadEfforts.length > 0) && (
+        {lead?.id === "antigravity" && (
+          <AntigravityModelTable
+            models={reportedLeadModels}
+            selectedModel={effectiveLeadModel}
+            onSelect={(model) => setLeadProvider(lead.id, model, leadEffort)}
+          />
+        )}
+
+        {lead && (showModelList || leadEfforts.length > 0) && (
           <Group gap="xs" grow>
-            {leadModels.length > 0 && (
+            {showModelList && (
               <Select
                 size="xs"
                 label={`Модель для ${lead.name}`}

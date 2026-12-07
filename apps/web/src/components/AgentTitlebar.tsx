@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   ActionIcon, Badge, Box, Button, Group, Kbd, Loader, Menu, Popover, ScrollArea,
-  Stack, Text, TextInput, UnstyledButton,
+  Stack, Text, TextInput,
 } from "@mantine/core";
 import {
   Bug, CaretDown, ChatCircle, Check, CheckCircle, FolderOpen, MagnifyingGlass, Play, SidebarSimple,
@@ -10,7 +10,6 @@ import {
 import { isTauri } from "@tauri-apps/api/core";
 import { useShallow } from "zustand/react/shallow";
 import { HintTooltip } from "./Tooltip";
-import { UyaBrandMark } from "./ProviderIcon";
 import { formatShortcut, isMac } from "../shortcuts";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import { conversationKey, formatDurationCompact, workspaceLabel } from "../workbenchStore";
@@ -48,7 +47,7 @@ function QuietVerifyTrigger() {
           <ActionIcon
             variant={status === "failed" || status === "running" ? "light" : "subtle"}
             color={status === "passed" ? "teal" : status === "failed" ? "red" : status === "running" ? "brand" : "gray"}
-            size="sm"
+            size={28}
             aria-label="Проверить проект"
             onClick={() => setOpened((v) => !v)}
           >
@@ -188,37 +187,42 @@ export function AgentTitlebar({
       component="header"
       className={`agent-titlebar${isMac && isTauri() ? " agent-titlebar-mac" : ""}`}
       data-sidebar-open={sidebarVisible}
-      data-tauri-drag-region
+      data-tauri-drag-region="deep"
     >
-      <div className="agent-titlebar-rail" data-tauri-drag-region>
-        <div className="agent-wordmark" data-tauri-drag-region>
-          <UyaBrandMark size={22} />
-          <span>Uya</span>
-        </div>
+      <Group className="agent-titlebar-rail" gap={4} wrap="nowrap">
         <HintTooltip label="Боковая панель" shortcut={formatShortcut("toggle-explorer")}>
           <ActionIcon
-            variant="subtle"
-            color="gray"
-            size="sm"
-            className="quiet-icon-btn"
+            variant={sidebarVisible ? "light" : "subtle"}
+            color={sidebarVisible ? "ink" : "gray"}
+            size={28}
             aria-label="Переключить боковую панель"
             aria-pressed={sidebarVisible}
             onClick={toggleLeftSidebar}
           >
-            <SidebarSimple size={16} />
+            <SidebarSimple size={17} weight={sidebarVisible ? "fill" : "regular"} aria-hidden="true" />
           </ActionIcon>
         </HintTooltip>
-      </div>
-      <div className="agent-titlebar-context" data-tauri-drag-region>
+        <HintTooltip label="Команды" shortcut={formatShortcut("palette")}>
+          <ActionIcon variant="subtle" color="gray" size={28} aria-label="Команды" onClick={onOpenPalette}>
+            <MagnifyingGlass size={17} aria-hidden="true" />
+          </ActionIcon>
+        </HintTooltip>
+      </Group>
+      <div className="agent-titlebar-context">
         <Menu position="bottom-start" width={280}>
           <Menu.Target>
-            <UnstyledButton className="breadcrumb-project" disabled={blocked} title={workspace?.path ?? "Выбрать проект"}>
-              <FolderOpen size={15} />
-              <Text size="sm" truncate="end">
+            <Button
+              className="agent-project-trigger"
+              variant="subtle" color="gray" size="compact-sm"
+              leftSection={<FolderOpen size={15} aria-hidden="true" />}
+              rightSection={<CaretDown size={10} aria-hidden="true" />}
+              disabled={blocked}
+              title={workspace?.path ?? "Выбрать проект"}
+            >
+              <Text component="span" size="sm" truncate="end">
                 {workspace?.name ?? "Без проекта"}
               </Text>
-              <CaretDown size={10} weight="bold" />
-            </UnstyledButton>
+            </Button>
           </Menu.Target>
           <Menu.Dropdown>
             <Menu.Item
@@ -256,56 +260,44 @@ export function AgentTitlebar({
 
         <span className="agent-context-separator" aria-hidden="true">/</span>
 
-        <Text className="agent-thread-title" size="sm" fw={550} truncate="end" title={threadTitle} data-tauri-drag-region>
+        <Text className="agent-thread-title" size="sm" fw={550} truncate="end" title={threadTitle}>
           {threadTitle}
         </Text>
       </div>
 
-      <Group className="agent-titlebar-actions" gap={4} wrap="nowrap">
+      <Group className="agent-titlebar-actions" gap={4} wrap="nowrap" role="group" aria-label="Инструменты рабочей области">
         {onRestartToUpdate && (
           <Button color="ink" size="compact-xs" onClick={onRestartToUpdate}>
             Обновить Uya
           </Button>
         )}
-        <HintTooltip label="Команды" shortcut={formatShortcut("palette")}>
-          <ActionIcon
-            variant="subtle"
-            color="gray"
-            size="sm"
-            className="quiet-icon-btn"
-            aria-label="Команды"
-            onClick={onOpenPalette}
-          >
-            <MagnifyingGlass size={15} />
-          </ActionIcon>
-        </HintTooltip>
-
         <QuietVerifyTrigger />
 
         <HintTooltip label="Терминал" shortcut={formatShortcut("open-terminal")}>
           <ActionIcon
             variant={terminalOpen ? "light" : "subtle"}
-            color="gray"
-            size="sm"
-            className="quiet-icon-btn"
+            color={terminalOpen ? "ink" : "gray"}
+            size={28}
             aria-label="Терминал"
             aria-pressed={terminalOpen}
             onClick={toggleTerminalDrawer}
           >
-            <TerminalWindow size={15} weight={terminalOpen ? "fill" : "regular"} />
+            <TerminalWindow size={17} weight={terminalOpen ? "fill" : "regular"} aria-hidden="true" />
           </ActionIcon>
         </HintTooltip>
 
         <HintTooltip label={gitChangeCount > 0 ? `Детали и изменения (${gitChangeCount})` : "Панель деталей"} shortcut={formatShortcut("new-split")}>
-          <UnstyledButton
-            className="agent-details-toggle"
+          <ActionIcon
+            variant={rightPanelOpen ? "light" : "subtle"}
+            color={rightPanelOpen ? "ink" : "gray"}
+            size={28}
             aria-label="Панель деталей"
             aria-pressed={rightPanelOpen}
             onClick={() => toggleRightPanel()}
           >
-            <SidebarSimple size={16} style={{ transform: "scaleX(-1)" }} />
-            <span>Детали</span>
-          </UnstyledButton>
+            <SidebarSimple size={17} weight={rightPanelOpen ? "fill" : "regular"}
+              style={{ transform: "scaleX(-1)" }} aria-hidden="true" />
+          </ActionIcon>
         </HintTooltip>
       </Group>
     </Box>

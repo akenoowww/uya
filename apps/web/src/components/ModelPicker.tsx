@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { ActionIcon, Combobox, Group, InputBase, ScrollArea, Text, useCombobox } from "@mantine/core";
+import { ActionIcon, Combobox, Group, InputBase, Popover, ScrollArea, Text, useCombobox } from "@mantine/core";
 import { ArrowClockwise, Check, MagnifyingGlass, Plus, Sparkle } from "@phosphor-icons/react";
 import type { Provider } from "@ide/protocol";
 import { resolveModel, shortModelName } from "../workbenchStore";
+import { AntigravityModelTable } from "./AntigravityModelTable";
 
 const DEFAULT_VALUE = "__uya_cli_default__";
 
@@ -14,7 +15,53 @@ interface Props {
   onRefresh?: () => Promise<void> | void;
 }
 
-export function ModelPicker({ paneId, provider, configuredModel, onChange, onRefresh }: Props) {
+export function ModelPicker(props: Props) {
+  if (props.provider?.id === "antigravity") {
+    return <AntigravitySplitModelPicker {...props} provider={props.provider} />;
+  }
+  return <ModelCombobox {...props} />;
+}
+
+function AntigravitySplitModelPicker({ paneId, provider, configuredModel, onChange }: Props & { provider: Provider }) {
+  const [opened, setOpened] = useState(false);
+  const model = resolveModel(provider, configuredModel);
+  const label = shortModelName(model ?? provider.defaultModel) || provider.name;
+
+  return (
+    <Popover opened={opened} onChange={setOpened} position="bottom-start" width="min(44rem, calc(100vw - 20px))"
+      trapFocus returnFocus withinPortal
+    >
+      <Popover.Target>
+        <InputBase
+          component="button"
+          type="button"
+          size="xs"
+          pointer
+          className="mantine-model-trigger"
+          data-model-trigger={paneId}
+          aria-label={`Model version for split: ${model ?? label}`}
+          rightSection={<Combobox.Chevron size="xs" />}
+          rightSectionWidth={20}
+          onClick={() => setOpened(!opened)}
+        >
+          <span className="model-trigger-label">{label}</span>
+        </InputBase>
+      </Popover.Target>
+      <Popover.Dropdown aria-label="Модели Antigravity">
+        <AntigravityModelTable
+          models={provider.models ?? []}
+          selectedModel={model}
+          onSelect={(nextModel) => {
+            onChange(nextModel);
+            setOpened(false);
+          }}
+        />
+      </Popover.Dropdown>
+    </Popover>
+  );
+}
+
+function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh }: Props) {
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const combobox = useCombobox({

@@ -199,9 +199,9 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
   const otherRecents = recentWorkspaces.filter((path) => path !== workspace?.path);
 
   return (
-    <Box component="header" className={`titlebar${isMac && isTauri() ? " titlebar-mac-overlay" : ""}`} data-tauri-drag-region>
+    <Box component="header" className={`titlebar${isMac && isTauri() ? " titlebar-mac-overlay" : ""}`} data-tauri-drag-region="deep">
       <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-        <span className="brand-mark" data-tauri-drag-region><UyaBrandMark size={20} /></span>
+        <span className="brand-mark"><UyaBrandMark size={20} /></span>
         <Menu position="bottom-start" width={290}>
           <Menu.Target>
             <Button
@@ -244,7 +244,7 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
         </Menu>
       </Group>
 
-      <Group justify="center" wrap="nowrap" data-tauri-drag-region>
+      <Group justify="center" wrap="nowrap">
         <HintTooltip label="Command palette" shortcut={formatShortcut("palette")}>
           <Button
             variant="default"

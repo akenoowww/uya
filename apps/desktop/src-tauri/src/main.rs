@@ -157,7 +157,8 @@ fn main() {
             #[cfg(target_os = "macos")]
             let window = window
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true);
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(12.0, 24.0));
             window
                 .on_navigation(|url| {
                     let scheme = url.scheme();

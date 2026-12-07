@@ -798,9 +798,13 @@ export function createWorkbench() {
       case "effort": {
         if (isAgent) {
           if (!arg) {
-            const trigger = document.querySelector<HTMLButtonElement>("[data-agent-model-trigger]");
-            if (trigger) trigger.click();
-            else if (!lead) settings.current?.showProviders();
+            const trigger = document.querySelector<HTMLInputElement>("[data-agent-effort-trigger]");
+            if (trigger) {
+              trigger.focus();
+              trigger.click();
+            } else if (!lead) {
+              settings.current?.showProviders();
+            }
             return true;
           }
           if (!lead) {

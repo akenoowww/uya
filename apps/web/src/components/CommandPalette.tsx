@@ -91,7 +91,7 @@ export function CommandPalette({
       if (lead) {
         const currentLeadModel = resolveModel(lead, lead.id === leadProviderId ? leadModel : undefined);
         const leadModels = lead.models ?? [];
-        if (leadModels.length > 0) {
+        if (lead.id !== "antigravity" && leadModels.length > 0) {
           const modelActions: SpotlightActionData[] = [];
           if (lead.kind === "cli") {
             modelActions.push({
@@ -217,7 +217,7 @@ export function CommandPalette({
 
       const activeModels = activeProvider?.models ?? [];
       const currentModel = resolveModel(activeProvider, activePane?.config.model);
-      if (activePane && activeProvider && activeModels.length > 0) {
+      if (activePane && activeProvider && activeProvider.id !== "antigravity" && activeModels.length > 0) {
         const modelActions: SpotlightActionData[] = [];
         if (activeProvider.kind === "cli") {
           modelActions.push({

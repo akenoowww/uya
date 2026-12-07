@@ -2313,11 +2313,6 @@
     text-align: start;
   }
 
-  .composer-periodic-expanded {
-    max-inline-size: 78rem;
-    margin-inline: auto;
-  }
-
   @media (max-width: 560px) {
     .composer-model-discovery {
       grid-template-columns: minmax(0, 1fr);

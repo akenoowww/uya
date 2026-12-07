@@ -1,6 +1,6 @@
 import { UnstyledButton } from "@mantine/core";
-import { CaretDown, Check, X } from "@phosphor-icons/react";
-import { Fragment, useEffect, useId, useRef, useState } from "react";
+import { Check } from "@phosphor-icons/react";
+import { Fragment } from "react";
 import { getPeriodicElementByName, PERIODIC_ELEMENTS } from "./periodicElements";
 import type { PeriodicElement } from "./periodicElements";
 import classes from "./AntigravityModelTable.module.css";
@@ -12,31 +12,19 @@ const detachedSeries = [
   { period: 7, row: 10, name: "Актиноиды", range: "89–103" },
 ];
 
-function modelParts(model: string): string[] {
-  const id = model.split("/").at(-1) ?? "";
-  return id.match(/\d+(?:\.\d+)+[a-z0-9]*|[^-_.:]+/gi) ?? [];
-}
+function getAntigravityModelElement(model: string): PeriodicElement | undefined {
+  const id = model.toLowerCase().split("/").at(-1) ?? "";
+  const parts: string[] = id.match(/\d+(?:\.\d+)+[a-z0-9]*|[^-_.:]+/g) ?? [];
+  if (parts.includes("orchestrator")) return undefined;
 
-export function getAntigravityModelElement(model: string): PeriodicElement | undefined {
   let element: PeriodicElement | undefined;
-  for (const token of modelParts(model.toLowerCase())) {
+  for (const token of parts) {
     const match = getPeriodicElementByName(token);
     if (!match) continue;
     if (element && element !== match) return undefined;
     element = match;
   }
   return element;
-}
-
-function modelLabel(model: string, element: PeriodicElement): string {
-  const parts = modelParts(model);
-  const gemini = parts[0]?.toLowerCase() === "gemini";
-  if (gemini) parts.shift();
-  const variant = parts.filter((part) => getPeriodicElementByName(part) !== element);
-  const hasVersion = /^\d/.test(variant[0] ?? "");
-  const words = variant.map((part) => part.charAt(0).toUpperCase() + part.slice(1));
-  if (gemini && hasVersion) words.unshift("Gemini");
-  return words.join(" ") || model;
 }
 
 interface Props {
@@ -46,75 +34,16 @@ interface Props {
 }
 
 export function AntigravityModelTable({ models, selectedModel, onSelect }: Props) {
-  const [expandedElement, setExpandedElement] = useState<PeriodicElement>();
-  const variantPanelId = useId();
-  const variantTrigger = useRef<HTMLButtonElement>(null);
-  const firstVariant = useRef<HTMLButtonElement>(null);
-  const modelsByElement = new Map<PeriodicElement, string[]>();
-  for (const model of new Set(models)) {
+  const modelsByElement = new Map<PeriodicElement, string>();
+  for (const model of models) {
     const element = getAntigravityModelElement(model);
-    if (!element) continue;
-    const variants = modelsByElement.get(element);
-    if (variants) variants.push(model);
-    else modelsByElement.set(element, [model]);
-  }
-
-  const expandedVariants = expandedElement ? modelsByElement.get(expandedElement) ?? [] : [];
-  const variantsOpen = expandedVariants.length > 1;
-  const labels = expandedElement ? expandedVariants.map((model) => modelLabel(model, expandedElement)) : [];
-  useEffect(() => {
-    if (variantsOpen) firstVariant.current?.focus();
-    else if (expandedElement) setExpandedElement(undefined);
-  }, [expandedElement, variantsOpen]);
-
-  function closeVariants() {
-    setExpandedElement(undefined);
-    variantTrigger.current?.focus();
+    if (element && (!modelsByElement.has(element) || model === selectedModel)) {
+      modelsByElement.set(element, model);
+    }
   }
 
   return (
     <div className={classes.wrapper} role="group" aria-label="Модели Antigravity по элементам">
-      {variantsOpen && expandedElement && (
-        <div
-          className={classes.variantPanel}
-          id={variantPanelId}
-          role="group"
-          aria-label={`Варианты модели ${expandedElement.name}`}
-        >
-          <div className={classes.variantHeading}>
-            <strong>{expandedElement.symbol} · {expandedElement.name}</strong>
-            <UnstyledButton
-              type="button" className={classes.close} aria-label="Закрыть варианты"
-              onClick={closeVariants}
-            >
-              <X size={13} aria-hidden="true" />
-            </UnstyledButton>
-          </div>
-          <div className={classes.variantChoices}>
-            {expandedVariants.map((model, index) => {
-              const shortLabel = labels[index];
-              const collision = labels.indexOf(shortLabel) !== labels.lastIndexOf(shortLabel);
-              const label = collision ? model : shortLabel;
-              const selected = model === selectedModel;
-              return (
-                <UnstyledButton
-                  key={model}
-                  ref={index === 0 ? firstVariant : undefined}
-                  type="button"
-                  aria-label={collision ? model : `${label} (${model})`}
-                  aria-pressed={selected}
-                  title={model}
-                  className={classes.variant}
-                  onClick={() => onSelect(model)}
-                >
-                  <span>{label}</span>
-                  {selected && <Check aria-hidden="true" size={12} weight="bold" />}
-                </UnstyledButton>
-              );
-            })}
-          </div>
-        </div>
-      )}
       <div
         className={classes.scroll}
         role="region"
@@ -164,7 +93,7 @@ export function AntigravityModelTable({ models, selectedModel, onSelect }: Props
           ))}
           {PERIODIC_ELEMENTS.map((element) => {
             const { name, symbol, atomicNumber, group, period, column, row } = element;
-            const variants = modelsByElement.get(element);
+            const model = modelsByElement.get(element);
             const style = { gridColumn: column + 1, gridRow: row + 1 };
             const series = group === undefined ? period : undefined;
             const mark = (
@@ -175,7 +104,7 @@ export function AntigravityModelTable({ models, selectedModel, onSelect }: Props
               </>
             );
 
-            if (!variants) {
+            if (!model) {
               return (
                 <span
                   key={symbol}
@@ -193,13 +122,7 @@ export function AntigravityModelTable({ models, selectedModel, onSelect }: Props
               );
             }
 
-            const multiple = variants.length > 1;
-            const model = variants[0];
-            const selected = selectedModel !== undefined && variants.includes(selectedModel);
-            const expanded = variantsOpen && expandedElement === element;
-            const description = multiple
-              ? `вариантов ${variants.length}${selected ? `, выбрана ${selectedModel}` : ""}`
-              : model;
+            const selected = model === selectedModel;
 
             return (
               <UnstyledButton
@@ -209,26 +132,14 @@ export function AntigravityModelTable({ models, selectedModel, onSelect }: Props
                 data-element={symbol}
                 data-group={group}
                 data-series={series}
-                data-selected={selected || undefined}
-                aria-label={`${symbol} · ${name}, ${description}`}
-                aria-pressed={multiple ? undefined : selected}
-                aria-expanded={multiple ? expanded : undefined}
-                aria-controls={expanded ? variantPanelId : undefined}
-                title={multiple ? `Варианты модели ${name}` : model}
+                aria-label={`${symbol} · ${name}, ${model}`}
+                aria-pressed={selected}
+                title={model}
                 style={style}
-                onClick={(event) => {
-                  if (!multiple) {
-                    onSelect(model);
-                    return;
-                  }
-                  variantTrigger.current = event.currentTarget;
-                  setExpandedElement(expanded ? undefined : element);
-                }}
+                onClick={() => onSelect(model)}
               >
                 {mark}
-                {selected
-                  ? <Check className={classes.stateMark} size={9} weight="bold" aria-hidden="true" />
-                  : multiple && <CaretDown className={classes.stateMark} size={8} weight="bold" aria-hidden="true" />}
+                {selected && <Check className={classes.stateMark} size={9} weight="bold" aria-hidden="true" />}
               </UnstyledButton>
             );
           })}

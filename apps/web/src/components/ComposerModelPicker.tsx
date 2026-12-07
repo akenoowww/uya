@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { ActionIcon, Button, Group, Modal, NavLink, Popover, Stack, Tabs, Text, TextInput } from "@mantine/core";
+import { useRef, useState } from "react";
+import { ActionIcon, Button, Group, NavLink, Popover, Stack, Tabs, Text, TextInput } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
-import { ArrowClockwise, ArrowsOutSimple, CaretDown, CaretRight, Check, MagnifyingGlass } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretDown, CaretRight, Check, MagnifyingGlass } from "@phosphor-icons/react";
 import type { Provider } from "@ide/protocol";
-import { AntigravityModelTable, getAntigravityModelElement } from "./AntigravityModelTable";
+import { AntigravityModelTable } from "./AntigravityModelTable";
 import { ProviderIcon } from "./ProviderIcon";
 import { shortModelName } from "../workbenchStore";
 
@@ -17,25 +17,20 @@ interface Props {
   onRefresh: () => Promise<void>;
 }
 
-function ProviderModels({ provider, selected, selectedModel, onChoose, onRefresh, onExpand, expanded = false }: {
+function ProviderModels({ provider, selected, selectedModel, onChoose, onRefresh }: {
   provider: Provider;
   selected: boolean;
   selectedModel?: string;
   onChoose: (model?: string) => void;
   onRefresh: () => Promise<void>;
-  onExpand?: () => void;
-  expanded?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
-  const periodic = provider.id === "antigravity";
   const models = provider.models ?? [];
-  const choices = !periodic && selectedModel && !models.includes(selectedModel) ? [selectedModel, ...models] : models;
+  const choices = selectedModel && !models.includes(selectedModel) ? [selectedModel, ...models] : models;
   const filter = query.trim().toLowerCase();
   const filtered = choices.filter((model) => model.toLowerCase().includes(filter));
-  const otherModels = periodic ? filtered.filter((model) => !getAntigravityModelElement(model)) : filtered;
-  const showPeriodic = periodic && (!filter || filtered.some((model) => getAntigravityModelElement(model)));
 
   async function refreshModels() {
     if (refreshing) return;
@@ -52,8 +47,8 @@ function ProviderModels({ provider, selected, selectedModel, onChoose, onRefresh
 
   return (
     <Stack gap={8}>
-      <Group justify={expanded ? "flex-end" : "space-between"} gap={6} wrap="nowrap">
-        {!expanded && <Text size="md" fw={650} truncate="end">{provider.name}</Text>}
+      <Group justify="space-between" gap={6} wrap="nowrap">
+        <Text size="md" fw={650} truncate="end">{provider.name}</Text>
         <Group gap={4} wrap="nowrap">
           {provider.kind === "cli" && (
             <Button
@@ -72,14 +67,6 @@ function ProviderModels({ provider, selected, selectedModel, onChoose, onRefresh
           >
             <ArrowClockwise size={14} aria-hidden="true" />
           </ActionIcon>
-          {periodic && onExpand && (
-            <ActionIcon
-              size="sm" variant="subtle" color="gray" onClick={onExpand}
-              aria-label="Развернуть таблицу" title="Развернуть таблицу"
-            >
-              <ArrowsOutSimple size={15} aria-hidden="true" />
-            </ActionIcon>
-          )}
         </Group>
       </Group>
       {refreshFailed && <Text size="xs" c="var(--uya-danger)" role="status">Не удалось обновить список моделей.</Text>}
@@ -90,13 +77,9 @@ function ProviderModels({ provider, selected, selectedModel, onChoose, onRefresh
           value={query} onChange={(event) => setQuery(event.currentTarget.value)}
         />
       )}
-      {showPeriodic && (
-        <AntigravityModelTable models={filtered} selectedModel={selectedModel} onSelect={onChoose} />
-      )}
-      {otherModels.length > 0 && (
+      {filtered.length > 0 && (
         <Stack gap={2}>
-          {showPeriodic && <Text size="xs" c="dimmed" fw={600}>Другие модели</Text>}
-          {otherModels.map((model) => {
+          {filtered.map((model) => {
             const isSelected = model === selectedModel;
             return (
               <NavLink
@@ -122,17 +105,11 @@ function ProviderModels({ provider, selected, selectedModel, onChoose, onRefresh
 export function ComposerModelPicker({ providers, lead, unavailableLeadId, selectedModel, displayModel, onSelect, onRefresh }: Props) {
   const [opened, setOpened] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
   const compact = useMediaQuery("(max-width: 560px)");
-  const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const currentTab = useRef<HTMLButtonElement>(null);
   const preview = providers.find(({ id }) => id === previewId) ?? lead ?? providers[0];
   const antigravity = providers.find(({ id }) => id === "antigravity");
-
-  useEffect(() => {
-    if (!antigravity) setExpanded(false);
-  }, [antigravity]);
 
   if (!preview) return null;
 
@@ -141,9 +118,9 @@ export function ComposerModelPicker({ providers, lead, unavailableLeadId, select
     setOpened(true);
   }
 
-  function closeExpanded() {
-    setExpanded(false);
-    requestAnimationFrame(() => trigger.current?.focus());
+  function chooseModel(model?: string) {
+    onSelect(preview.id, model);
+    setOpened(false);
   }
 
   return (
@@ -162,12 +139,11 @@ export function ComposerModelPicker({ providers, lead, unavailableLeadId, select
           },
         }}
         transitionProps={{ duration: 0 }}
-        trapFocus returnFocus={!expanded} withinPortal
+        trapFocus returnFocus withinPortal
         preventPositionChangeWhenVisible={false}
       >
         <Popover.Target>
           <Button
-            ref={trigger}
             data-agent-model-trigger="true"
             className="composer-model-settings"
             size="xs" variant="subtle" color="gray"
@@ -225,46 +201,26 @@ export function ComposerModelPicker({ providers, lead, unavailableLeadId, select
                   currentTab.current?.focus();
                 }}
               >
-                {provider.id === preview.id && (
+                {provider.id === preview.id && (provider.id === "antigravity" ? (
+                  <AntigravityModelTable
+                    models={provider.models ?? []}
+                    selectedModel={provider.id === lead?.id ? selectedModel : undefined}
+                    onSelect={chooseModel}
+                  />
+                ) : (
                   <ProviderModels
                     provider={provider}
                     selected={provider.id === lead?.id}
                     selectedModel={provider.id === lead?.id ? selectedModel : undefined}
                     onRefresh={onRefresh}
-                    onExpand={() => {
-                      setOpened(false);
-                      setExpanded(true);
-                    }}
-                    onChoose={(model) => {
-                      onSelect(provider.id, model);
-                      setOpened(false);
-                    }}
+                    onChoose={chooseModel}
                   />
-                )}
+                ))}
               </Tabs.Panel>
             ))}
           </Tabs>
         </Popover.Dropdown>
       </Popover>
-      {expanded && antigravity && (
-        <Modal
-          opened onClose={closeExpanded}
-          title="Модели Antigravity" fullScreen returnFocus={false}
-          transitionProps={{ duration: 0 }}
-        >
-          <div className="composer-periodic-expanded">
-            <ProviderModels
-              provider={antigravity} selected={lead?.id === antigravity.id}
-              selectedModel={lead?.id === antigravity.id ? selectedModel : undefined}
-              onRefresh={onRefresh} expanded
-              onChoose={(model) => {
-                onSelect(antigravity.id, model);
-                closeExpanded();
-              }}
-            />
-          </div>
-        </Modal>
-      )}
     </>
   );
 }

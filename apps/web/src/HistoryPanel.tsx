@@ -9,7 +9,7 @@ import { extractRunReplyText } from "./components/JudgeModal";
 import { ProviderIcon } from "./components/ProviderIcon";
 import { RunStatus } from "./RunPane";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
-import { shortModelName, workspaceLabel } from "./workbenchStore";
+import { isSubagentConversation, shortModelName, workspaceLabel } from "./workbenchStore";
 
 export function HistoryPanel() {
   const { core, openHistory, resumeConversation, forkConversationToSplit } = useWorkbench();
@@ -19,7 +19,7 @@ export function HistoryPanel() {
   const [filter, setFilter] = useState("");
   const { history, conversations, providers, workspace, bridge } = useWorkbenchState(useShallow((state) => ({
     history: state.history,
-    conversations: state.conversations,
+    conversations: state.conversations.filter((conv) => !isSubagentConversation(conv)),
     providers: state.providers,
     workspace: state.workspace,
     bridge: state.bridge,

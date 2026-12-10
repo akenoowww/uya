@@ -36,7 +36,7 @@ interface CliDefinition {
 }
 
 const CLI_MODELS_CACHE_TTL_MS = 5 * 60_000;
-const CLI_MODELS_EMPTY_TTL_MS = 30_000;
+const CLI_MODELS_EMPTY_TTL_MS = 3 * 60_000;
 
 interface CachedCliModels {
   command: string;

@@ -1,8 +1,10 @@
-import type { ApprovalDecision, MissionPlan, RpcParams, RunDetail, RunSummary, UiCommand } from "@ide/protocol";
+import type {
+  ApprovalDecision, ConversationSummary, MissionPlan, RpcParams, RunDetail, RunSummary, UiCommand,
+} from "@ide/protocol";
 import { connect, errorMessage } from "./bridge";
 import type { Bridge } from "./bridge";
 import { createRunStreams } from "./runStreams";
-import { conversationKey } from "./workbenchStore";
+import { conversationKey, isSubagentConversation } from "./workbenchStore";
 import type { WorkbenchStore } from "./workbenchStore";
 
 export function createCoreSession(store: WorkbenchStore) {
@@ -86,10 +88,31 @@ export function createCoreSession(store: WorkbenchStore) {
     }
   }
 
+  function syncConversationStatus(
+    list: ConversationSummary[],
+    paneRuns: Record<string, string[]>,
+    run: RunSummary,
+  ): ConversationSummary[] {
+    if (!run.conversationId) return list;
+    let changed = false;
+    const next = list.map((conv) => {
+      if (conv.id !== run.conversationId) return conv;
+      const key = conversationKey(conv.workspacePath, conv.id);
+      const belongsToConv = paneRuns[key]?.includes(run.id) || conv.lastRunAt === run.startedAt;
+      if (!belongsToConv || conv.lastRunAt > run.startedAt || conv.lastStatus === run.status) {
+        return conv;
+      }
+      changed = true;
+      return { ...conv, lastStatus: run.status, lastRunAt: Math.max(conv.lastRunAt, run.startedAt) };
+    });
+    return changed ? next : list;
+  }
+
   function recordDetail(detail: RunDetail) {
     const { run } = detail;
     let shouldRefreshArena = false;
     let shouldRefreshCheckpoints = false;
+    let shouldRefreshHistory = false;
     const liveCommands: UiCommand[] = [];
     store.setState((state) => {
       const saved = state.details[run.id];
@@ -97,6 +120,7 @@ export function createCoreSession(store: WorkbenchStore) {
       const sequence = detail.events.at(-1)?.seq ?? 0;
       if (savedSequence > sequence || (saved && savedSequence === sequence && saved.run.status === run.status)) return state;
       if (saved?.run.status === "running" && run.status !== "running") {
+        shouldRefreshHistory = true;
         if (run.arenaId) shouldRefreshArena = true;
         if (run.checkpointId) shouldRefreshCheckpoints = true;
       }
@@ -129,9 +153,13 @@ export function createCoreSession(store: WorkbenchStore) {
         ? state.history
         : [run, ...state.history.filter((item) => item.id !== run.id)]
           .sort((a, b) => b.startedAt - a.startedAt).slice(0, 100);
+      const conversations = syncConversationStatus(state.conversations, state.paneRuns, run);
+      const allConversations = syncConversationStatus(state.allConversations, state.paneRuns, run);
       return {
         details: { ...state.details, [run.id]: detail },
         history,
+        ...(conversations !== state.conversations ? { conversations } : {}),
+        ...(allConversations !== state.allConversations ? { allConversations } : {}),
         ...(nextMissions ? { missionsById: nextMissions } : {}),
         ...(sawLiveArtifact ? { refreshKey: state.refreshKey + 1 } : {}),
       };
@@ -139,6 +167,7 @@ export function createCoreSession(store: WorkbenchStore) {
     for (const command of liveCommands) {
       uiCommandHandler?.(command);
     }
+    if (shouldRefreshHistory) void refreshHistory();
     if (shouldRefreshArena && run.arenaId) void refreshActiveArena(run.arenaId);
     if (shouldRefreshCheckpoints) {
       const root = store.getState().workspace?.path ?? null;
@@ -166,12 +195,18 @@ export function createCoreSession(store: WorkbenchStore) {
       isUnfiltered ? Promise.resolve(null) : bridge.rpc("runs.conversations", { limit: 80 }),
     ]);
     if (store.getState().bridge !== bridge || generation !== historyGeneration) return;
+    const visibleConvs = convsResult.status === "fulfilled"
+      ? convsResult.value.filter((conv) => !isSubagentConversation(conv))
+      : undefined;
+    const visibleAllConvs = allConvsResult.status === "fulfilled" && allConvsResult.value
+      ? allConvsResult.value.filter((conv) => !isSubagentConversation(conv))
+      : undefined;
     store.setState((state) => ({
       history: runsResult.status === "fulfilled" ? runsResult.value : state.history,
-      conversations: convsResult.status === "fulfilled" ? convsResult.value : state.conversations,
+      conversations: visibleConvs ?? state.conversations,
       allConversations: isUnfiltered
-        ? (convsResult.status === "fulfilled" ? convsResult.value : state.allConversations)
-        : (allConvsResult.status === "fulfilled" && allConvsResult.value ? allConvsResult.value : state.allConversations),
+        ? (visibleConvs ?? state.allConversations)
+        : (visibleAllConvs ?? state.allConversations),
     }));
   }
 
@@ -241,7 +276,14 @@ export function createCoreSession(store: WorkbenchStore) {
         bridge.listRecentFolders(),
       ]);
       if (!current) return;
-      store.setState({ bridge, history, conversations, allConversations: conversations, recentWorkspaces });
+      const visibleConversations = conversations.filter((conv) => !isSubagentConversation(conv));
+      store.setState({
+        bridge,
+        history,
+        conversations: visibleConversations,
+        allConversations: visibleConversations,
+        recentWorkspaces,
+      });
 
       void bridge.watchFolder((path) => {
         if (!current || path !== store.getState().workspace?.path) return;
@@ -306,11 +348,34 @@ export function createCoreSession(store: WorkbenchStore) {
     return () => { current = false; };
   }
 
-  function addRun(bridge: Bridge, root: string | null, conversationId: string | undefined, run: RunSummary) {
+  function addRun(
+    bridge: Bridge,
+    root: string | null,
+    conversationId: string | undefined,
+    run: RunSummary,
+    replaceRunId?: string,
+  ) {
     if (store.getState().bridge !== bridge) return;
     recordDetail({ run, events: [] });
     const key = conversationKey(root, conversationId);
-    store.setState((state) => ({ paneRuns: { ...state.paneRuns, [key]: [...(state.paneRuns[key] ?? []), run.id].slice(-12) } }));
+    store.setState((state) => {
+      const existing = state.paneRuns[key] ?? [];
+      const nextIds = replaceRunId && existing.includes(replaceRunId)
+        ? existing.map((id) => (id === replaceRunId ? run.id : id))
+        : [...existing, run.id].slice(-12);
+      if (!replaceRunId || replaceRunId === run.id) {
+        return { paneRuns: { ...state.paneRuns, [key]: nextIds } };
+      }
+      const nextDetails = { ...state.details };
+      delete nextDetails[replaceRunId];
+      const nextPreviews = { ...state.runMediaPreviews };
+      delete nextPreviews[replaceRunId];
+      return {
+        details: nextDetails,
+        runMediaPreviews: nextPreviews,
+        paneRuns: { ...state.paneRuns, [key]: nextIds },
+      };
+    });
     if (run.status === "running") {
       streams.follow(bridge, run);
     } else {

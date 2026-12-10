@@ -4,7 +4,7 @@ import {
   Stack, Text, TextInput,
 } from "@mantine/core";
 import {
-  Bug, CaretDown, ChatCircle, Check, CheckCircle, FolderOpen, MagnifyingGlass, Play, SidebarSimple,
+  Bug, ChatCircle, Check, CheckCircle, FolderOpen, Play, SidebarSimple,
   Stop, TerminalWindow, XCircle,
 } from "@phosphor-icons/react";
 import { isTauri } from "@tauri-apps/api/core";
@@ -145,7 +145,7 @@ function QuietVerifyTrigger() {
 
 export function AgentTitlebar({
   sidebarVisible,
-  onOpenPalette,
+  onOpenPalette: _onOpenPalette,
   onRestartToUpdate,
 }: {
   sidebarVisible: boolean;
@@ -154,7 +154,7 @@ export function AgentTitlebar({
 }) {
   const { pickProject, closeProject, toggleLeftSidebar, toggleRightPanel, toggleTerminalDrawer } = useWorkbench();
   const {
-    workspace, recentWorkspaces, blocked, rightPanelOpen, terminalOpen,
+    workspace, recentWorkspaces, blocked, sidePaneOpen,
     threadTitle, gitChangeCount,
   } = useWorkbenchState(useShallow((state) => {
     const root = state.workspace?.path ?? null;
@@ -173,8 +173,7 @@ export function AgentTitlebar({
       workspace: state.workspace,
       recentWorkspaces: state.recentWorkspaces,
       blocked: !state.bridge || state.choosingProject || state.submitting,
-      rightPanelOpen: state.rightPanelOpen && !state.terminalOpen,
-      terminalOpen: state.terminalOpen,
+      sidePaneOpen: state.rightPanelOpen || state.terminalOpen,
       threadTitle: trimmed || (state.workMode === "race" ? "Сравнение моделей" : "Новый чат"),
       gitChangeCount: state.gitChangeCount,
     };
@@ -192,19 +191,16 @@ export function AgentTitlebar({
       <Group className="agent-titlebar-rail" gap={4} wrap="nowrap">
         <HintTooltip label="Боковая панель" shortcut={formatShortcut("toggle-explorer")}>
           <ActionIcon
-            variant={sidebarVisible ? "light" : "subtle"}
-            color={sidebarVisible ? "ink" : "gray"}
+            variant="subtle"
+            color="gray"
+            className="quiet-icon-btn"
+            data-active={sidebarVisible || undefined}
             size={28}
             aria-label="Переключить боковую панель"
             aria-pressed={sidebarVisible}
             onClick={toggleLeftSidebar}
           >
-            <SidebarSimple size={17} weight={sidebarVisible ? "fill" : "regular"} aria-hidden="true" />
-          </ActionIcon>
-        </HintTooltip>
-        <HintTooltip label="Команды" shortcut={formatShortcut("palette")}>
-          <ActionIcon variant="subtle" color="gray" size={28} aria-label="Команды" onClick={onOpenPalette}>
-            <MagnifyingGlass size={17} aria-hidden="true" />
+            <SidebarSimple size={16} weight="regular" aria-hidden="true" />
           </ActionIcon>
         </HintTooltip>
       </Group>
@@ -214,8 +210,6 @@ export function AgentTitlebar({
             <Button
               className="agent-project-trigger"
               variant="subtle" color="gray" size="compact-sm"
-              leftSection={<FolderOpen size={15} aria-hidden="true" />}
-              rightSection={<CaretDown size={10} aria-hidden="true" />}
               disabled={blocked}
               title={workspace?.path ?? "Выбрать проект"}
             >
@@ -273,32 +267,38 @@ export function AgentTitlebar({
         )}
         <QuietVerifyTrigger />
 
-        <HintTooltip label="Терминал" shortcut={formatShortcut("open-terminal")}>
-          <ActionIcon
-            variant={terminalOpen ? "light" : "subtle"}
-            color={terminalOpen ? "ink" : "gray"}
-            size={28}
-            aria-label="Терминал"
-            aria-pressed={terminalOpen}
-            onClick={toggleTerminalDrawer}
-          >
-            <TerminalWindow size={17} weight={terminalOpen ? "fill" : "regular"} aria-hidden="true" />
-          </ActionIcon>
-        </HintTooltip>
+        {!sidePaneOpen && (
+          <>
+            <HintTooltip label="Терминал" shortcut={formatShortcut("open-terminal")}>
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                className="quiet-icon-btn"
+                size={28}
+                aria-label="Терминал"
+                aria-pressed={false}
+                onClick={toggleTerminalDrawer}
+              >
+                <TerminalWindow size={16} weight="regular" aria-hidden="true" />
+              </ActionIcon>
+            </HintTooltip>
 
-        <HintTooltip label={gitChangeCount > 0 ? `Детали и изменения (${gitChangeCount})` : "Панель деталей"} shortcut={formatShortcut("new-split")}>
-          <ActionIcon
-            variant={rightPanelOpen ? "light" : "subtle"}
-            color={rightPanelOpen ? "ink" : "gray"}
-            size={28}
-            aria-label="Панель деталей"
-            aria-pressed={rightPanelOpen}
-            onClick={() => toggleRightPanel()}
-          >
-            <SidebarSimple size={17} weight={rightPanelOpen ? "fill" : "regular"}
-              style={{ transform: "scaleX(-1)" }} aria-hidden="true" />
-          </ActionIcon>
-        </HintTooltip>
+            <HintTooltip label={gitChangeCount > 0 ? `Боковая панель · ${gitChangeCount}` : "Боковая панель"} shortcut={formatShortcut("new-split")}>
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                className="quiet-icon-btn"
+                size={28}
+                aria-label="Боковая панель"
+                aria-pressed={false}
+                onClick={() => toggleRightPanel()}
+              >
+                <SidebarSimple size={16} weight="regular"
+                  style={{ transform: "scaleX(-1)" }} aria-hidden="true" />
+              </ActionIcon>
+            </HintTooltip>
+          </>
+        )}
       </Group>
     </Box>
   );

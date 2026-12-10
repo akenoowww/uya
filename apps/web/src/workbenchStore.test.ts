@@ -589,6 +589,20 @@ test("normal terminal actions share the side panel and restore the active inspec
   expect(workbench.store.getState()).toMatchObject({ terminalOpen: false, rightPanelView: "search" });
 });
 
+test("unified side pane supports multiple terminal tabs and closes cleanly", () => {
+  const workbench = createWorkbench();
+  const workspace = { name: "ide", path: "/ide" };
+  workbench.store.setState({ workspace, bridge: {} as Bridge, rightPanelOpen: true, rightPanelView: "overview" });
+  workbench.openWorkspaceTerminal();
+  workbench.addWorkspaceTerminalSession();
+  expect(workbench.store.getState().terminalSessions).toHaveLength(2);
+  expect(workbench.store.getState().terminalSessions[1]?.title).toBe("ide 2");
+  expect(workbench.store.getState().terminalOpen).toBe(true);
+  workbench.closeRightSidePane();
+  expect(workbench.store.getState()).toMatchObject({ terminalOpen: false, rightPanelOpen: false });
+  expect(workbench.store.getState().terminalSessions).toHaveLength(2);
+});
+
 test("terminal context stays in the project that produced it", () => {
   recordTerminalOutput("terminal-a", "CLI", "a", "/project-a");
   recordTerminalOutput("terminal-b", "Shell", "b", "/project-b");

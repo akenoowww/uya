@@ -73,12 +73,11 @@ export class Providers {
     return resolved;
   }
 
-  private builtins(refresh: boolean): Promise<Provider[]> {
-    if (!refresh && this.cached && this.cached.until > Date.now()) return Promise.resolve(this.cached.value);
+  private startDiscover(refresh: boolean): Promise<Provider[]> {
     if (this.discovering && (this.discovering.refresh || !refresh)) return this.discovering.promise;
     const promise = this.registry.discover(refresh).then((value) => {
       if (this.discovering?.promise === promise) {
-        this.cached = { value, until: Date.now() + 15_000 };
+        this.cached = { value, until: Date.now() + 60_000 };
       }
       return value;
     }).finally(() => {
@@ -86,5 +85,15 @@ export class Providers {
     });
     this.discovering = { refresh, promise };
     return promise;
+  }
+
+  private builtins(refresh: boolean): Promise<Provider[]> {
+    if (!refresh && this.cached) {
+      if (this.cached.until <= Date.now()) {
+        void this.startDiscover(false).catch(() => {});
+      }
+      return Promise.resolve(this.cached.value);
+    }
+    return this.startDiscover(refresh);
   }
 }

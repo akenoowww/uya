@@ -303,6 +303,8 @@ export class History {
           COUNT(*) OVER (PARTITION BY c.workspace, c.conversation_id) AS turn_count
         FROM conversation_runs AS c JOIN runs AS r ON r.id = c.run_id
         WHERE ${scoped ? "c.workspace = ?" : "1"}
+          AND c.conversation_id NOT LIKE 'sub\\_%' ESCAPE '\\'
+          AND COALESCE(json_extract(r.value, '$.originActor.kind'), '') NOT IN ('consult', 'red_team')
         ${search ? `AND (c.workspace, c.conversation_id) IN (
           SELECT matched.workspace, matched.conversation_id FROM run_search
           JOIN conversation_runs AS matched ON matched.run_id = run_search.run_id

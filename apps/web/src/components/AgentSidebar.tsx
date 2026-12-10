@@ -10,7 +10,7 @@ import { formatShortcut, isMac } from "../shortcuts";
 import { useColorScheme } from "../theme";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
-  formatRelativeAge, sortSidebarProjects, workspaceLabel,
+  conversationKey, formatRelativeAge, isSubagentConversation, sortSidebarProjects, workspaceLabel,
 } from "../workbenchStore";
 
 interface ProjectGroup {
@@ -47,13 +47,15 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
   }
 
   const {
-    workspace, recentWorkspaces, allConversations, activeConversationId, offline,
+    workspace, recentWorkspaces, allConversations, activeConversationId, offline, details, paneRuns,
   } = useWorkbenchState(useShallow((state) => ({
     workspace: state.workspace,
     recentWorkspaces: state.recentWorkspaces,
     allConversations: state.allConversations.length ? state.allConversations : state.conversations,
     activeConversationId: state.activeConversationId,
     offline: Boolean(state.connectionError),
+    details: state.details,
+    paneRuns: state.paneRuns,
   })));
 
   const groups = useMemo<ProjectGroup[]>(() => {
@@ -63,6 +65,7 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
     const general: ConversationSummary[] = [];
 
     for (const conv of allConversations) {
+      if (isSubagentConversation(conv)) continue;
       if (conv.workspacePath) {
         const prev = latestActivityByPath.get(conv.workspacePath) ?? 0;
         if (conv.lastRunAt > prev) latestActivityByPath.set(conv.workspacePath, conv.lastRunAt);
@@ -114,7 +117,9 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
           <Button
             className="agent-sidebar-new-chat"
             justify="flex-start"
-            variant="default"
+            variant="subtle"
+            color="gray"
+            size="sm"
             leftSection={<Plus size={15} aria-hidden="true" />}
             aria-keyshortcuts={isMac ? "Meta+N" : "Control+N"}
             title={`Новый чат (${formatShortcut("new-conversation")})`}
@@ -125,14 +130,14 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
           <ActionIcon
             ref={searchToggle}
             className="quiet-icon-btn agent-sidebar-search-toggle"
-            size={30}
+            size={28}
             aria-label="Поиск по чатам"
             aria-controls={searchId}
             aria-expanded={searchOpen}
             title={searchOpen ? "Закрыть поиск по чатам" : "Поиск по чатам"}
             onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}
           >
-            <MagnifyingGlass size={16} aria-hidden="true" />
+            <MagnifyingGlass size={15} aria-hidden="true" />
           </ActionIcon>
         </div>
 
@@ -247,6 +252,15 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
                       const rowKey = `${conv.workspacePath ?? ""}:${conv.id}`;
                       const isActive = conv.id === activeConversationId && conv.workspacePath === (workspace?.path ?? null);
                       const isEditing = editingKey === rowKey;
+                      const loadedIds = paneRuns[conversationKey(conv.workspacePath, conv.id)];
+                      const loadedRuns = loadedIds?.map((id) => details[id]?.run).filter((r): r is NonNullable<typeof r> => Boolean(r));
+                      const latestLoaded = loadedRuns?.reduce(
+                        (latest, item) => (item.startedAt >= latest.startedAt ? item : latest),
+                        loadedRuns[0],
+                      );
+                      const isRunning = latestLoaded && latestLoaded.startedAt >= conv.lastRunAt
+                        ? loadedRuns!.some((item) => item.status === "running")
+                        : conv.lastStatus === "running";
                       const commitRename = async () => {
                         const trimmed = editingTitle.trim();
                         if (!trimmed || trimmed === conv.title) {
@@ -295,7 +309,7 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
                                     {conv.title}
                                   </Text>
                                   <Group gap={5} wrap="nowrap" style={{ flexShrink: 0 }}>
-                                    {conv.lastStatus === "running" && <span className="mini-dot running" />}
+                                    {isRunning && <span className="mini-dot running" />}
                                     <Text size="xs" c="dimmed" className="sidebar-thread-age">
                                       {formatRelativeAge(conv.lastRunAt)}
                                     </Text>

@@ -19,7 +19,7 @@ export interface RunMediaPreview {
 export type WorkMode = "team" | "race" | "single";
 export const COMPACT_TERMINAL_QUERY = "(max-width: 1040px)";
 export type UiLayoutMode = "agent" | "classic";
-export type RightPanelView = "overview" | "subagents" | "subagent" | "diff" | "file" | "git" | "search";
+export type RightPanelView = "overview" | "files" | "subagents" | "subagent" | "diff" | "file" | "git" | "search";
 
 export interface OpenSubagentTab {
   id: string;
@@ -330,6 +330,10 @@ export function sortSidebarProjects(
     if (activityDiff !== 0) return activityDiff;
     return workspaceLabel(a).localeCompare(workspaceLabel(b), undefined, { sensitivity: "base" }) || a.localeCompare(b);
   });
+}
+
+export function isSubagentConversation(conv: { id: string }): boolean {
+  return conv.id.startsWith("sub_");
 }
 
 export function subagentConversationPrefix(conversationId: string | undefined): string | null {

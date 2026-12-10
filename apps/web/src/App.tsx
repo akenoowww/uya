@@ -123,10 +123,9 @@ function WorkbenchShell({
 }: {
   update: ReturnType<typeof useAppUpdate>;
 }) {
-  const { uiMode, leftSidebarOpen, rightPanelOpen, terminalOpen } = useWorkbenchState(useShallow((state) => ({
+  const { uiMode, leftSidebarOpen, terminalOpen } = useWorkbenchState(useShallow((state) => ({
     uiMode: state.uiMode,
     leftSidebarOpen: state.leftSidebarOpen,
-    rightPanelOpen: state.rightPanelOpen,
     terminalOpen: state.terminalOpen,
   })));
   const compact = useMediaQuery(COMPACT_TERMINAL_QUERY);
@@ -134,31 +133,34 @@ function WorkbenchShell({
   const classic = uiMode === "classic";
   const restart = update.pendingVersion ? () => void update.restart() : undefined;
 
-  return (
-    <div className={classic ? "workspace-shell" : "agent-shell"} data-terminal-open={terminalOpen}>
-      {classic
-        ? <WorkbenchTitlebar onOpenPalette={openCommandPalette} onRestartToUpdate={restart} />
-        : <AgentTitlebar sidebarVisible={leftSidebarOpen && !compactTerminal} onOpenPalette={openCommandPalette} onRestartToUpdate={restart} />}
-      <div className={classic ? "workspace-body" : "agent-body"}>
-        {classic ? (
-          <>
-            <ActivityRail />
-            <WorkbenchSidebar hidden={compactTerminal} />
-            <main className="workbench">
-              <WorkbenchDock />
-              <Composer />
-            </main>
-          </>
-        ) : (
-          <>
-            {leftSidebarOpen && <AgentSidebar hidden={compactTerminal} />}
-            <AgentWorkspace><UnifiedComposer /></AgentWorkspace>
-          </>
-        )}
-        {!classic && rightPanelOpen && <RightInspector hidden={terminalOpen} />}
-        <WorkspaceTerminalPanel />
+  if (classic) {
+    return (
+      <div className="workspace-shell" data-terminal-open={terminalOpen}>
+        <WorkbenchTitlebar onOpenPalette={openCommandPalette} onRestartToUpdate={restart} />
+        <div className="workspace-body">
+          <ActivityRail />
+          <WorkbenchSidebar hidden={compactTerminal} />
+          <main className="workbench">
+            <WorkbenchDock />
+            <Composer />
+          </main>
+          <WorkspaceTerminalPanel />
+        </div>
+        <WorkbenchStatus version={update.version} />
       </div>
-      {classic && <WorkbenchStatus version={update.version} />}
+    );
+  }
+
+  return (
+    <div className="agent-shell" data-terminal-open={terminalOpen}>
+      <div className="agent-main-column">
+        <AgentTitlebar sidebarVisible={leftSidebarOpen && !compactTerminal} onOpenPalette={openCommandPalette} onRestartToUpdate={restart} />
+        <div className="agent-body">
+          {leftSidebarOpen && <AgentSidebar hidden={compactTerminal} />}
+          <AgentWorkspace><UnifiedComposer /></AgentWorkspace>
+        </div>
+      </div>
+      <RightInspector />
     </div>
   );
 }

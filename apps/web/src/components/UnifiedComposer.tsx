@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import {
-  ActionIcon, Alert, Button, Code, Group, Menu, Select, Text,
+  ActionIcon, Alert, Button, Code, Group, Menu, Text, UnstyledButton,
 } from "@mantine/core";
 import {
-  ArrowUp, At, Brain, CaretDown, ChatCircle, Check, Eye, GitDiff, GitFork, Lock, Paperclip,
+  ArrowUp, At, CaretDown, ChatCircle, Check, Eye, GitDiff, GitFork, Lock, Paperclip,
   PencilSimple, PlugsConnected, Plus, Scroll, ShieldCheck, Stop, TerminalWindow, TreeStructure,
   UploadSimple, UsersThree,
 } from "@phosphor-icons/react";
@@ -263,6 +263,8 @@ export function UnifiedComposer() {
   ] as const;
   const PermissionIcon = mixedPermissions ? ShieldCheck : effectivePerm === "agent" ? PencilSimple : effectivePerm === "read-only" ? Eye : Lock;
 
+  const selectedEffortLabel = activeLeadEffort ? EFFORT_META[activeLeadEffort].label : "Авто";
+  const selectedPermissionLabel = accessChoices.find((choice) => choice.value === permissionChoice)?.label ?? permissionLabel;
   const activeListboxId = slashInput.slashMatches.length > 0
     ? SLASH_LISTBOX_ID
     : mentionInput.mentionItems.length > 0
@@ -481,7 +483,7 @@ export function UnifiedComposer() {
               <textarea
                 ref={inputRef}
                 id="prompt-input"
-                rows={2}
+                rows={1}
                 aria-label="Задача для моделей"
                 aria-controls={activeListboxId}
                 aria-activedescendant={activeDescendantId}
@@ -583,22 +585,33 @@ export function UnifiedComposer() {
                   </Menu.Dropdown>
                 </Menu>
 
-                <Select<WorkMode>
-                  className="composer-mode-select"
-                  classNames={{ input: "composer-select-trigger" }}
-                  variant="unstyled"
-                  size="xs"
-                  aria-label="Режим работы"
-                  title={selectedMode.description}
-                  leftSection={<selectedMode.Icon size={14} aria-hidden="true" />}
-                  rightSection={<CaretDown size={11} aria-hidden="true" />}
-                  leftSectionWidth={27}
-                  rightSectionWidth={22}
-                  data={WORK_MODES.map(({ id, label }) => ({ value: id, label }))}
-                  value={workMode}
-                  onChange={(mode) => { if (mode) setWorkMode(mode); }}
-                  comboboxProps={{ position: "top-start", width: 166 }}
-                />
+                <Menu position="top-start" width={236} withinPortal>
+                  <Menu.Target>
+                    <UnstyledButton
+                      type="button"
+                      className="composer-select-trigger"
+                      aria-label="Режим работы"
+                      title={selectedMode.description}
+                    >
+                      <selectedMode.Icon size={14} aria-hidden="true" />
+                      <span className="composer-trigger-label">{selectedMode.label}</span>
+                      <CaretDown size={11} aria-hidden="true" className="composer-trigger-caret" />
+                    </UnstyledButton>
+                  </Menu.Target>
+                  <Menu.Dropdown>
+                    {WORK_MODES.map(({ id, label, Icon, description }) => (
+                      <Menu.Item
+                        key={id}
+                        leftSection={<Icon size={14} aria-hidden="true" />}
+                        rightSection={workMode === id ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
+                        title={description}
+                        onClick={() => setWorkMode(id)}
+                      >
+                        {label}
+                      </Menu.Item>
+                    ))}
+                  </Menu.Dropdown>
+                </Menu>
 
                 {workMode !== "race" && availableStructured.length > 0 && (
                   <ComposerModelPicker
@@ -612,67 +625,86 @@ export function UnifiedComposer() {
                   />
                 )}
                 {workMode !== "race" && lead && leadSupportedEfforts.length > 0 && (
-                  <Select<EffortLevel | "auto">
-                    data-agent-effort-trigger="true"
-                    className="composer-effort-select"
-                    classNames={{ input: "composer-select-trigger" }}
-                    variant="unstyled"
-                    size="xs"
-                    aria-label="Глубина рассуждений"
-                    title={lead.defaultEffort
-                      ? `Глубина рассуждений. По умолчанию: ${EFFORT_META[lead.defaultEffort].label.toLowerCase()}`
-                      : "Глубина рассуждений"}
-                    leftSection={<Brain size={14} aria-hidden="true" />}
-                    rightSection={<CaretDown size={11} aria-hidden="true" />}
-                    leftSectionWidth={27}
-                    rightSectionWidth={22}
-                    value={activeLeadEffort ?? "auto"}
-                    data={[
-                      { value: "auto", label: "Авто" },
-                      ...leadSupportedEfforts.map((effort) => ({ value: effort, label: EFFORT_META[effort].label })),
-                    ]}
-                    comboboxProps={{ position: "top-start", width: 172 }}
-                    onChange={(effort) => {
-                      if (effort) setLeadProvider(lead.id, effectiveLeadModel, effort === "auto" ? undefined : effort);
-                    }}
-                  />
+                  <Menu position="top-start" width={176} withinPortal>
+                    <Menu.Target>
+                      <UnstyledButton
+                        type="button"
+                        data-agent-effort-trigger="true"
+                        className="composer-select-trigger"
+                        aria-label="Глубина рассуждений"
+                        title={lead.defaultEffort
+                          ? `Глубина рассуждений. По умолчанию: ${EFFORT_META[lead.defaultEffort].label.toLowerCase()}`
+                          : "Глубина рассуждений"}
+                      >
+                        <span className="composer-trigger-label">{selectedEffortLabel}</span>
+                        <CaretDown size={11} aria-hidden="true" className="composer-trigger-caret" />
+                      </UnstyledButton>
+                    </Menu.Target>
+                    <Menu.Dropdown>
+                      <Menu.Item
+                        rightSection={!activeLeadEffort ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
+                        onClick={() => setLeadProvider(lead.id, effectiveLeadModel, undefined)}
+                      >
+                        Авто
+                      </Menu.Item>
+                      {leadSupportedEfforts.map((effort) => (
+                        <Menu.Item
+                          key={effort}
+                          rightSection={activeLeadEffort === effort ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
+                          onClick={() => setLeadProvider(lead.id, effectiveLeadModel, effort as EffortLevel)}
+                        >
+                          {EFFORT_META[effort].label}
+                        </Menu.Item>
+                      ))}
+                    </Menu.Dropdown>
+                  </Menu>
                 )}
                 {workMode !== "single" && (
                   <ActionIcon
-                    size="sm"
+                    size={26}
                     variant="subtle"
                     color="gray"
+                    className="quiet-icon-btn"
                     aria-label="Настроить команду"
-                    title="Настроить команду моделей и участников сравнения"
+                    title="Настроить команду моделей"
                     onClick={openTeamModal}
                   >
-                    <UsersThree size={16} />
+                    <UsersThree size={15} />
                   </ActionIcon>
                 )}
               </div>
 
               <div className="composer-actions">
-                <Select<ExecutionMode | "auto">
-                  data-agent-perm-trigger="true"
-                  className="composer-permission-select"
-                  classNames={{ input: "composer-select-trigger" }}
-                  variant="unstyled"
-                  size="xs"
-                  aria-label="Разрешённый доступ"
-                  title={`Фактический доступ: ${permissionLabel}. ${permissionDescription}`}
-                  leftSection={<PermissionIcon size={14} aria-hidden="true" />}
-                  rightSection={<CaretDown size={11} aria-hidden="true" />}
-                  leftSectionWidth={27}
-                  rightSectionWidth={22}
-                  value={permissionChoice}
-                  data={accessChoices}
-                  comboboxProps={{ position: "top-end", width: 238 }}
-                  onChange={(mode) => { if (mode) setPermissionMode(mode === "auto" ? undefined : mode); }}
-                />
+                <Menu position="top-end" width={236} withinPortal>
+                  <Menu.Target>
+                    <UnstyledButton
+                      type="button"
+                      data-agent-perm-trigger="true"
+                      className="composer-select-trigger"
+                      aria-label="Разрешённый доступ"
+                      title={`Фактический доступ: ${permissionLabel}. ${permissionDescription}`}
+                    >
+                      <PermissionIcon size={13} aria-hidden="true" />
+                      <span className="composer-trigger-label">{selectedPermissionLabel}</span>
+                      <CaretDown size={11} aria-hidden="true" className="composer-trigger-caret" />
+                    </UnstyledButton>
+                  </Menu.Target>
+                  <Menu.Dropdown>
+                    {accessChoices.map((choice) => (
+                      <Menu.Item
+                        key={choice.value}
+                        rightSection={permissionChoice === choice.value ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
+                        onClick={() => setPermissionMode(choice.value === "auto" ? undefined : choice.value as ExecutionMode)}
+                      >
+                        {choice.label}
+                      </Menu.Item>
+                    ))}
+                  </Menu.Dropdown>
+                </Menu>
 
                 {isRunning ? (
                   <ActionIcon
-                    size={32}
+                    size={30}
                     radius="xl"
                     variant="light"
                     color="red"
@@ -680,12 +712,12 @@ export function UnifiedComposer() {
                     title="Остановить (⌘.)"
                     onClick={cancelActiveAgentRuns}
                   >
-                    <Stop size={13} weight="fill" />
+                    <Stop size={12} weight="fill" />
                   </ActionIcon>
                 ) : (
                   <ActionIcon
                     type="submit"
-                    size={32}
+                    size={30}
                     radius="xl"
                     variant="filled"
                     color="ink"
@@ -694,7 +726,7 @@ export function UnifiedComposer() {
                     title={sendTitle}
                     disabled={!canSend}
                   >
-                    <ArrowUp size={17} weight="bold" />
+                    <ArrowUp size={16} weight="bold" />
                   </ActionIcon>
                 )}
               </div>

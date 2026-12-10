@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActionIcon, Button, CloseButton, Group, Loader, NavLink, ScrollArea, Stack, Tabs, Text } from "@mantine/core";
+import type { KeyboardEvent, ReactNode } from "react";
+import { ActionIcon, Button, Group, Loader, NavLink, ScrollArea, Stack, Text } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
 import {
-  ArrowLeft, ArrowsOutSimple, CaretRight, Check, Copy, FileCode, FilePdf, Files,
-  FolderOpen, GitBranch, Image, MagnifyingGlass, PencilSimple, Robot, Scroll, Terminal,
-  Warning, Wrench, X,
+  ArrowsInSimple, ArrowsOutSimple, Check, Copy, FileCode, FilePdf, Files,
+  FolderOpen, GitBranch, GitDiff, Image, MagnifyingGlass, PencilSimple, Plus,
+  Robot, Scroll, SidebarSimple, Terminal, TerminalWindow, Warning, Wrench, X,
 } from "@phosphor-icons/react";
 import type { EditorSelection, RunDetail, RunEvent, SynapseCallInfo, ToolMeta } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
@@ -13,26 +14,29 @@ import { EditorPanel } from "../EditorPanel";
 import { GitPanel } from "../GitPanel";
 import { ProjectExplorer } from "../ProjectExplorer";
 import { SearchPanel } from "../SearchPanel";
+import { TerminalPanel } from "../TerminalPanel";
 import { EFFORT_META } from "./EffortPicker";
 import { MarkdownView } from "./MarkdownView";
 import { ProviderIcon } from "./ProviderIcon";
+import { HintTooltip } from "./Tooltip";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
   conversationKey, formatDurationCompact, formatRelativeAge, isSubagentRunForConversation,
-  shortModelName, unavailable,
-  workspaceLabel,
+  shortModelName, unavailable, workspaceLabel,
 } from "../workbenchStore";
+import type { RightPanelView, WorkspaceTerminalSession } from "../workbenchStore";
 
-const EXPANDED_WIDTH_KEY = "uya:right-panel-expanded-width:v1";
+const PANEL_WIDTH_KEY = "uya:right-panel-width:v2";
+const LEGACY_EXPANDED_WIDTH_KEY = "uya:right-panel-expanded-width:v1";
 
-function loadExpandedWidth(): number {
+function loadPanelWidth(): number {
   try {
-    const raw = Number(localStorage.getItem(EXPANDED_WIDTH_KEY));
-    if (Number.isFinite(raw) && raw >= 420 && raw <= 1100) return raw;
+    const raw = Number(localStorage.getItem(PANEL_WIDTH_KEY) ?? localStorage.getItem(LEGACY_EXPANDED_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= 320 && raw <= 1040) return raw;
   } catch {
     // Ignore storage failures.
   }
-  return 640;
+  return 460;
 }
 
 interface SubagentGroup {
@@ -46,7 +50,34 @@ interface SubagentGroup {
   status: "running" | "done" | "error";
   lastAt: number;
   calls: Array<{ call: SynapseCallInfo; callerName: string }>;
+  callIds: string[];
   childRunIds: string[];
+}
+
+interface SidePaneTabItem {
+  key: string;
+  label: string;
+  title: string;
+  icon: ReactNode;
+  active: boolean;
+  onSelect: () => void;
+  onClose: () => void;
+}
+
+function findSubagentGroup(groups: readonly SubagentGroup[], tabId: string | null): SubagentGroup | undefined {
+  if (!tabId) return undefined;
+  return groups.find((group) =>
+    group.id === tabId
+    || group.callIds.includes(tabId)
+    || group.childRunIds.includes(tabId),
+  );
+}
+
+function terminalTabLabel(session: WorkspaceTerminalSession): string {
+  if (!session.program && session.title === "Оболочка" && session.cwd) {
+    return workspaceLabel(session.cwd);
+  }
+  return session.title;
 }
 
 function extractHumanTask(raw: string | undefined): string {
@@ -181,7 +212,7 @@ function SubagentTaskDisclosure({ task, callerName, roundLabel }: { task: string
 function SubagentTranscriptView({
   group,
   details,
-  onBack,
+  onOpenAllSubagents,
   onOpenFile,
   onOpenUrl,
   onPreviewDiff,
@@ -190,7 +221,7 @@ function SubagentTranscriptView({
 }: {
   group: SubagentGroup | undefined;
   details: Record<string, RunDetail>;
-  onBack: () => void;
+  onOpenAllSubagents: () => void;
   onOpenFile: (path: string, line?: number) => void;
   onOpenUrl: (url: string) => void;
   onPreviewDiff: (req: Parameters<NonNullable<Parameters<typeof MarkdownView>[0]["onPreviewDiff"]>>[0]) => void;
@@ -201,64 +232,46 @@ function SubagentTranscriptView({
 
   if (!group) {
     return (
-      <Stack align="center" justify="center" flex={1} p="xl" ta="center">
+      <Stack align="center" justify="center" flex={1} p="xl" ta="center" gap={8}>
         <Text size="13px" c="dimmed">Переписка субагента недоступна.</Text>
+        <Button size="compact-xs" variant="subtle" color="gray" onClick={onOpenAllSubagents}>
+          Все субагенты
+        </Button>
       </Stack>
     );
   }
 
-  const rightSpec = [
+  const totalDurationMs = group.calls.reduce((sum, item) => sum + (item.call.durationMs ?? 0), 0);
+  const specItems = [
     group.model ? shortModelName(group.model) : group.providerName,
     group.effort ? EFFORT_META[group.effort].label : undefined,
-  ].filter(Boolean).join(" · ");
-
-  const totalDurationMs = group.calls.reduce((sum, item) => sum + (item.call.durationMs ?? 0), 0);
+    totalDurationMs > 0 ? formatDurationCompact(totalDurationMs) : undefined,
+    group.calls.length > 1 ? `Раундов: ${group.calls.length}` : undefined,
+  ].filter(Boolean);
 
   return (
     <div className="subagent-detail-root">
-      <div className="subagent-subheader">
-        <Group gap={10} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-          <ActionIcon
-            size="sm"
-            variant="subtle"
-            color="gray"
-            className="quiet-icon-btn"
-            aria-label="Назад к списку субагентов"
-            onClick={onBack}
-          >
-            <ArrowLeft size={15} />
-          </ActionIcon>
-          <ProviderIcon providerId={group.providerId} size={18} framed={false} />
-          <Text size="md" fw={500} c="var(--uya-text-primary)" truncate="end" className="safe-truncate">
-            {group.title}
-          </Text>
-          {group.status === "running" && <Loader size={12} />}
-        </Group>
-
-        <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
-          {rightSpec}
-        </Text>
-      </div>
-
       <ScrollArea className="right-overview-scroll" type="auto">
         <div className="subagent-reading-column">
-          {totalDurationMs > 0 && (
-            <Group gap={12} mb={16} wrap="nowrap">
-              <Text size="xs" c="dimmed">
-                Время работы: {formatDurationCompact(totalDurationMs)}
+          <div className="subagent-meta-strip">
+            <Group gap={8} wrap="nowrap" miw={0}>
+              <ProviderIcon providerId={group.providerId} size={16} framed={false} />
+              <Text size="sm" fw={550} c="var(--uya-text-primary)" truncate="end">
+                {group.title}
               </Text>
-              {group.calls.length > 1 && (
-                <Text size="xs" c="dimmed">
-                  · Раундов: {group.calls.length}
-                </Text>
+              {group.status === "running" && <Loader size={11} />}
+            </Group>
+            <Group gap={8} wrap="nowrap" style={{ flexShrink: 0 }}>
+              {specItems.length > 0 && (
+                <Text size="xs" c="dimmed">{specItems.join(" · ")}</Text>
               )}
               {group.accessMode === "agent" && (
-                <Text size="xs" c="var(--uya-positive)">· Правки кода</Text>
+                <Text size="xs" c="var(--uya-positive)">Правки</Text>
               )}
             </Group>
-          )}
+          </div>
 
-          <Stack gap={28}>
+          <Stack gap={24}>
             {group.calls.map(({ call, callerName }, idx) => {
               const childDetail = call.childRunId ? details[call.childRunId] : undefined;
               const childEvents = childDetail?.events ?? [];
@@ -321,7 +334,7 @@ function SubagentTranscriptView({
                   )}
 
                   {call.status !== "running" && (
-                    <Group gap={10} mt={12} className="subagent-round-foot">
+                    <Group gap={10} mt={10} className="subagent-round-foot">
                       {childReply && (
                         <Button
                           size="compact-xs" variant="subtle" color="gray"
@@ -346,26 +359,32 @@ function SubagentTranscriptView({
   );
 }
 
-export function RightInspector({ hidden = false }: { hidden?: boolean }) {
+export function RightInspector() {
   const {
     store, core, pickProject, attachFile, attachGitDiff, toggleContext, generateCommitMessage,
-    openFileInApp, openDiffInApp, openTeamModal, setRightPanelView, toggleRightPanel,
-    toggleRightPanelWide, focusDialogueCall, selectCode, openSubagentTab, closeSubagentTab,
-    openExternalUrl, previewDiffFromCode, runInTerminal,
+    openFileInApp, openDiffInApp, openSearch, openTeamModal, setRightPanelView,
+    closeRightSidePane, toggleRightPanelWide, focusDialogueCall, selectCode,
+    openSubagentTab, closeSubagentTab, openExternalUrl, previewDiffFromCode,
+    runInTerminal, openWorkspaceTerminal, addWorkspaceTerminalSession, closeTerminalSession,
   } = useWorkbench();
 
-  const [showFilesBrowse, setShowFilesBrowse] = useState(false);
   const [showAllCompleted, setShowAllCompleted] = useState(false);
-  const [expandedWidth, setExpandedWidth] = useState(loadExpandedWidth);
-  const widthRef = useRef(expandedWidth);
+  const [panelWidth, setPanelWidth] = useState(loadPanelWidth);
+  const [launcherQuery, setLauncherQuery] = useState("");
+  const [matchedFiles, setMatchedFiles] = useState<string[]>([]);
+  const widthRef = useRef(panelWidth);
   const dragging = useRef(false);
+  const launcherSearchRef = useRef<HTMLInputElement>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
 
   const {
     workspace, bridge, rpc, gitChanges, projectRules, contextPaths, attachments,
     mediaAttachments, fileAttachments, providers, activeConversationId,
-    paneRuns, details, history, rightPanelView, rightPanelWide, inspectorFilePath, inspectorFileLine,
-    inspectorFileNonce, inspectorDiffTarget, editorDrafts, choosingProject, refreshKey,
-    searchQuerySeed, openSubagentTabs, activeSubagentTabId,
+    paneRuns, details, history, rightPanelOpen, rightPanelView, rightPanelWide,
+    inspectorFilePath, inspectorFileLine, inspectorFileNonce, inspectorDiffTarget,
+    editorDrafts, choosingProject, refreshKey, searchQuerySeed,
+    openSubagentTabs, activeSubagentTabId,
+    terminalOpen, terminalSessions, activeTerminalSessionId, pendingTerminalCommand,
   } = useWorkbenchState(useShallow((state) => ({
     workspace: state.workspace,
     bridge: state.bridge,
@@ -381,6 +400,7 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
     paneRuns: state.paneRuns,
     details: state.details,
     history: state.history,
+    rightPanelOpen: state.rightPanelOpen,
     rightPanelView: state.rightPanelView,
     rightPanelWide: state.rightPanelWide,
     inspectorFilePath: state.inspectorFilePath,
@@ -393,21 +413,34 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
     searchQuerySeed: state.searchQuerySeed,
     openSubagentTabs: state.openSubagentTabs,
     activeSubagentTabId: state.activeSubagentTabId,
+    terminalOpen: state.terminalOpen,
+    terminalSessions: state.terminalSessions,
+    activeTerminalSessionId: state.activeTerminalSessionId,
+    pendingTerminalCommand: state.pendingTerminalCommand,
   })));
+
+  const paneVisible = rightPanelOpen || terminalOpen;
+  const root = workspace?.path ?? null;
+
+  const onConsumedCommand = useCallback((nonce: number) => {
+    if (store.getState().pendingTerminalCommand?.nonce === nonce) {
+      store.setState({ pendingTerminalCommand: null });
+    }
+  }, [store]);
 
   useEffect(() => {
     function onPointerMove(event: PointerEvent) {
       if (!dragging.current) return;
-      const next = Math.max(380, Math.min(window.innerWidth - 340, window.innerWidth - event.clientX));
+      const next = Math.max(320, Math.min(window.innerWidth - 340, window.innerWidth - event.clientX));
       widthRef.current = next;
-      setExpandedWidth(next);
+      setPanelWidth(next);
     }
     function onPointerUp() {
       if (!dragging.current) return;
       dragging.current = false;
       document.body.style.cursor = "";
       try {
-        localStorage.setItem(EXPANDED_WIDTH_KEY, String(widthRef.current));
+        localStorage.setItem(PANEL_WIDTH_KEY, String(widthRef.current));
       } catch {
         // Ignore storage errors.
       }
@@ -420,7 +453,28 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
     };
   }, []);
 
-  const root = workspace?.path ?? null;
+  // Live file lookup inside the launcher search bar.
+  useEffect(() => {
+    const trimmed = launcherQuery.trim();
+    if (!trimmed || !root || !bridge || terminalOpen || rightPanelView !== "overview") {
+      setMatchedFiles([]);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      void rpc("workspace.files", { query: trimmed, limit: 7, workspacePath: root })
+        .then((result) => {
+          if (active) setMatchedFiles(result);
+        })
+        .catch(() => {
+          if (active) setMatchedFiles([]);
+        });
+    }, 70);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [launcherQuery, root, bridge, rpc, terminalOpen, rightPanelView]);
 
   const subagentGroups = useMemo<SubagentGroup[]>(() => {
     const byGroup = new Map<string, SubagentGroup>();
@@ -452,9 +506,8 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
         const timestamp = call.startedAt ?? detail.run.startedAt;
         if (existing) {
           existing.calls.push({ call: { ...call, task: cleanTask || call.task }, callerName });
-          if (call.childRunId && !existing.childRunIds.includes(call.childRunId)) {
-            existing.childRunIds.push(call.childRunId);
-          }
+          if (!existing.callIds.includes(call.id)) existing.callIds.push(call.id);
+          if (call.childRunId && !existing.childRunIds.includes(call.childRunId)) existing.childRunIds.push(call.childRunId);
           existing.status = call.status === "running"
             ? "running"
             : existing.status === "running" ? "running" : call.status;
@@ -475,6 +528,7 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
             status: call.status,
             lastAt: timestamp,
             calls: [{ call: { ...call, task: cleanTask || call.task }, callerName }],
+            callIds: [call.id],
             childRunIds: call.childRunId ? [call.childRunId] : [],
           });
         }
@@ -520,6 +574,7 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
             durationMs: run.finishedAt ? run.finishedAt - run.startedAt : undefined,
           },
         }],
+        callIds: [run.id],
         childRunIds: [run.id],
       });
     }
@@ -540,380 +595,819 @@ export function RightInspector({ hidden = false }: { hidden?: boolean }) {
     [subagentGroups],
   );
   const activeTabGroup = useMemo(
-    () => subagentGroups.find((g) => g.id === activeSubagentTabId),
+    () => findSubagentGroup(subagentGroups, activeSubagentTabId),
     [subagentGroups, activeSubagentTabId],
   );
 
   useEffect(() => {
-    if (rightPanelView !== "subagent" || !activeTabGroup || !bridge) return;
+    if (!openSubagentTabs.length || !subagentGroups.length) return;
+    let changed = false;
+    const seen = new Set<string>();
+    const reconciled = openSubagentTabs.flatMap((tab) => {
+      const group = findSubagentGroup(subagentGroups, tab.id);
+      const nextId = group?.id ?? tab.id;
+      const nextTitle = group?.title ?? tab.title;
+      const nextProviderId = group?.providerId ?? tab.providerId;
+      if (seen.has(nextId)) {
+        changed = true;
+        return [];
+      }
+      seen.add(nextId);
+      if (nextId !== tab.id || nextTitle !== tab.title || nextProviderId !== tab.providerId) {
+        changed = true;
+        return [{ id: nextId, title: nextTitle, providerId: nextProviderId }];
+      }
+      return [tab];
+    });
+    const nextActiveId = activeTabGroup?.id ?? activeSubagentTabId;
+    if (nextActiveId !== activeSubagentTabId) changed = true;
+    if (changed) {
+      store.setState({ openSubagentTabs: reconciled, activeSubagentTabId: nextActiveId });
+    }
+  }, [subagentGroups, openSubagentTabs, activeSubagentTabId, activeTabGroup, store]);
+
+  useEffect(() => {
+    if (terminalOpen || rightPanelView !== "subagent" || !activeTabGroup || !bridge) return;
     for (const runId of activeTabGroup.childRunIds) {
       if (!details[runId]) void core.readRun(runId).catch(() => {});
     }
-  }, [rightPanelView, activeTabGroup, bridge, core, details]);
+  }, [terminalOpen, rightPanelView, activeTabGroup, bridge, core, details]);
 
   const onSelection = useCallback((selection: EditorSelection | null) => {
     selectCode("inspector-editor", selection);
   }, [selectCode]);
 
-  const isExpandedView = rightPanelView !== "overview";
-  const computedBasis = !isExpandedView
-    ? (rightPanelWide ? "min(440px, calc(100vw - 360px))" : "min(308px, calc(100vw - 360px))")
-    : rightPanelWide
-      ? "min(72vw, 960px, calc(100vw - 360px))"
-      : `min(54vw, ${expandedWidth}px, calc(100vw - 360px))`;
+  const openGroup = useCallback((group: SubagentGroup) => {
+    openSubagentTab({
+      id: group.id,
+      aliasIds: group.callIds,
+      title: group.title,
+      providerId: group.providerId,
+      childRunIds: group.childRunIds,
+    });
+  }, [openSubagentTab]);
+
+  const focusLauncher = useCallback(() => {
+    setRightPanelView("overview");
+    requestAnimationFrame(() => launcherSearchRef.current?.focus());
+  }, [setRightPanelView]);
+
+  const closeToolTab = useCallback(() => {
+    if (terminalOpen) {
+      store.setState({ rightPanelView: "overview" });
+      return;
+    }
+    const lastSubagent = openSubagentTabs.at(-1);
+    if (lastSubagent) {
+      store.setState({ rightPanelView: "subagent", activeSubagentTabId: lastSubagent.id });
+      return;
+    }
+    const fallbackTerminal = terminalSessions.find((s) => s.id === activeTerminalSessionId) ?? terminalSessions.at(-1);
+    if (fallbackTerminal) {
+      store.setState({ activeTerminalSessionId: fallbackTerminal.id, terminalOpen: true, rightPanelView: "overview" });
+      return;
+    }
+    store.setState({ rightPanelView: "overview" });
+  }, [terminalOpen, openSubagentTabs, terminalSessions, activeTerminalSessionId, store]);
+
+  const closeLauncherTab = useCallback(() => {
+    const lastSubagent = openSubagentTabs.at(-1);
+    if (lastSubagent) {
+      store.setState({ terminalOpen: false, rightPanelOpen: true, rightPanelView: "subagent", activeSubagentTabId: lastSubagent.id });
+      return;
+    }
+    const fallbackTerminal = terminalSessions.find((s) => s.id === activeTerminalSessionId) ?? terminalSessions.at(-1);
+    if (fallbackTerminal) {
+      store.setState({ activeTerminalSessionId: fallbackTerminal.id, terminalOpen: true });
+      return;
+    }
+    closeRightSidePane();
+  }, [openSubagentTabs, terminalSessions, activeTerminalSessionId, store, closeRightSidePane]);
+
+  // Build unified single-row tab items (Codex × Antigravity).
+  const unifiedTabs = useMemo<SidePaneTabItem[]>(() => {
+    const items: SidePaneTabItem[] = [];
+
+    // 1. Terminal sessions
+    for (const session of terminalSessions) {
+      const label = terminalTabLabel(session);
+      items.push({
+        key: `term:${session.id}`,
+        label,
+        title: session.cwd ? `${label} · ${session.cwd}` : label,
+        icon: <TerminalWindow size={13} aria-hidden="true" />,
+        active: terminalOpen && session.id === activeTerminalSessionId,
+        onSelect: () => store.setState({ activeTerminalSessionId: session.id, terminalOpen: true }),
+        onClose: () => closeTerminalSession(session.id),
+      });
+    }
+
+    // 2. Active non-overview / non-subagent inspector view tab (stays visible when switching to terminal)
+    if (rightPanelOpen && rightPanelView !== "overview" && rightPanelView !== "subagent") {
+      const meta: Record<Exclude<RightPanelView, "overview" | "subagent">, { label: string; title: string; icon: ReactNode }> = {
+        files: {
+          label: "Файлы",
+          title: workspace ? `Файлы · ${workspace.name}` : "Файлы проекта",
+          icon: <Files size={13} aria-hidden="true" />,
+        },
+        git: {
+          label: gitChanges.length > 0 ? `Изменения · ${gitChanges.length}` : "Изменения",
+          title: "Git и изменения",
+          icon: <GitBranch size={13} aria-hidden="true" />,
+        },
+        search: {
+          label: "Поиск",
+          title: "Поиск по коду",
+          icon: <MagnifyingGlass size={13} aria-hidden="true" />,
+        },
+        subagents: {
+          label: subagentGroups.length > 0 ? `Субагенты · ${subagentGroups.length}` : "Субагенты",
+          title: "Субагенты",
+          icon: activeSubagents.length > 0 ? <Loader size={11} /> : <Robot size={13} aria-hidden="true" />,
+        },
+        file: {
+          label: inspectorFilePath ? workspaceLabel(inspectorFilePath) : "Файл",
+          title: inspectorFilePath ?? "Файл",
+          icon: <FileCode size={13} aria-hidden="true" />,
+        },
+        diff: {
+          label: inspectorDiffTarget ? workspaceLabel(inspectorDiffTarget.path) : "Diff",
+          title: inspectorDiffTarget ? `Изменения · ${inspectorDiffTarget.path}` : "Изменения",
+          icon: <GitDiff size={13} aria-hidden="true" />,
+        },
+      };
+      const entry = meta[rightPanelView];
+      items.push({
+        key: `view:${rightPanelView}`,
+        label: entry.label,
+        title: entry.title,
+        icon: entry.icon,
+        active: !terminalOpen,
+        onSelect: () => setRightPanelView(rightPanelView),
+        onClose: closeToolTab,
+      });
+    }
+
+    // 3. Open subagent transcript tabs
+    for (const tab of openSubagentTabs) {
+      const group = findSubagentGroup(subagentGroups, tab.id);
+      items.push({
+        key: `sub:${tab.id}`,
+        label: tab.title,
+        title: tab.title,
+        icon: group?.status === "running"
+          ? <Loader size={11} />
+          : <ProviderIcon providerId={tab.providerId} size={13} framed={false} />,
+        active: !terminalOpen && rightPanelView === "subagent" && activeSubagentTabId === tab.id,
+        onSelect: () => {
+          if (group) openGroup(group);
+          else openSubagentTab(tab);
+        },
+        onClose: () => closeSubagentTab(tab.id),
+      });
+    }
+
+    // 4. Launcher ("Новая вкладка") pill when viewing overview
+    if (!terminalOpen && rightPanelView === "overview") {
+      items.push({
+        key: "launcher",
+        label: "Новая вкладка",
+        title: "Новая вкладка",
+        icon: <Plus size={12} aria-hidden="true" />,
+        active: true,
+        onSelect: focusLauncher,
+        onClose: closeLauncherTab,
+      });
+    }
+
+    return items;
+  }, [
+    terminalSessions, terminalOpen, activeTerminalSessionId, rightPanelOpen, rightPanelView,
+    workspace, gitChanges.length, subagentGroups, activeSubagents.length, inspectorFilePath,
+    inspectorDiffTarget, openSubagentTabs, activeSubagentTabId, store, closeTerminalSession,
+    setRightPanelView, closeToolTab, openGroup, openSubagentTab, closeSubagentTab,
+    focusLauncher, closeLauncherTab,
+  ]);
+
+  const activeTabKey = unifiedTabs.find((t) => t.active)?.key ?? null;
+
+  useEffect(() => {
+    if (!activeTabKey || !tabListRef.current) return;
+    const activeEl = tabListRef.current.querySelector<HTMLElement>('[aria-selected="true"]');
+    activeEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTabKey]);
+
+  const onTabKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (!unifiedTabs.length) return;
+    const currentIndex = unifiedTabs.findIndex((item) => item.active);
+    let nextIndex = -1;
+    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % unifiedTabs.length;
+    else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + unifiedTabs.length) % unifiedTabs.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = unifiedTabs.length - 1;
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    unifiedTabs[nextIndex].onSelect();
+    requestAnimationFrame(() => {
+      const buttons = tabListRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+      buttons?.[nextIndex]?.focus();
+    });
+  }, [unifiedTabs]);
+
+  const trimmedQuery = launcherQuery.trim();
+  const filteredSubagents = useMemo(() => {
+    if (!trimmedQuery) return [];
+    const needle = trimmedQuery.toLowerCase();
+    return subagentGroups
+      .filter((group) =>
+        group.title.toLowerCase().includes(needle)
+        || group.providerName.toLowerCase().includes(needle)
+        || (group.model?.toLowerCase().includes(needle) ?? false))
+      .slice(0, 5);
+  }, [trimmedQuery, subagentGroups]);
+
+  const hasWorkspaceTerminal = useMemo(
+    () => terminalSessions.some((session) => session.cwd === root && !session.program),
+    [terminalSessions, root],
+  );
+
+  if (!paneVisible && terminalSessions.length === 0) return null;
+
+  const computedBasis = rightPanelWide
+    ? "min(66vw, 920px, calc(100vw - 360px))"
+    : `min(48vw, ${panelWidth}px, calc(100vw - 360px))`;
 
   const visibleFinished = showAllCompleted ? finishedSubagents : finishedSubagents.slice(0, 10);
   const hiddenFinishedCount = Math.max(0, finishedSubagents.length - visibleFinished.length);
   const hasSources = projectRules.length + contextPaths.length + mediaAttachments.length + fileAttachments.length + attachments.length > 0;
-  const panelTitle = {
-    overview: "Детали", subagents: "Субагенты", subagent: "Субагенты", search: "Поиск по коду",
-    git: "Git и изменения", file: inspectorFilePath ? workspaceLabel(inspectorFilePath) : "Файл",
-    diff: inspectorDiffTarget ? workspaceLabel(inspectorDiffTarget.path) : "Изменения",
-  }[rightPanelView];
 
-  function openGroup(group: SubagentGroup) {
-    openSubagentTab({ id: group.id, title: group.title, providerId: group.providerId, childRunIds: group.childRunIds });
+  function handleLauncherSearchSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!trimmedQuery) {
+      if (workspace) setRightPanelView("search");
+      return;
+    }
+    if (matchedFiles.length > 0) {
+      openFileInApp(matchedFiles[0]);
+      setLauncherQuery("");
+      return;
+    }
+    openSearch(trimmedQuery);
+    setLauncherQuery("");
   }
 
   return (
     <aside
-      className={`right-panel-slot${isExpandedView ? " expanded-pane" : ""}`}
-      style={{ flexBasis: computedBasis, width: computedBasis }}
-      hidden={hidden}
-      aria-label="Панель субагентов и деталей"
+      className={`right-panel-slot${rightPanelWide ? " wide" : ""}`}
+      style={{ flexBasis: computedBasis }}
+      hidden={!paneVisible}
+      aria-label="Боковая панель рабочей области"
     >
-      {isExpandedView && (
-        <div
-          className="right-panel-resizer"
-          role="separator"
-          tabIndex={0}
-          aria-orientation="vertical"
-          aria-label="Изменить ширину панели"
-          onPointerDown={(event) => {
-            event.preventDefault();
-            dragging.current = true;
-            document.body.style.cursor = "col-resize";
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-            event.preventDefault();
-            const delta = event.key === "ArrowLeft" ? 28 : -28;
-            const next = Math.max(360, Math.min(window.innerWidth - 360, widthRef.current + delta));
-            widthRef.current = next;
-            setExpandedWidth(next);
-            try { localStorage.setItem(EXPANDED_WIDTH_KEY, String(next)); } catch { /* ignore */ }
-          }}
-        />
-      )}
-
-      <Tabs
-        className="inspector-surface"
-        keepMounted={false}
-        value={rightPanelView === "subagent" ? activeSubagentTabId : null}
-        onChange={(id) => {
-          const tab = openSubagentTabs.find((item) => item.id === id);
-          if (tab) openSubagentTab(tab);
+      <div
+        className="right-panel-resizer"
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label="Изменить ширину панели"
+        onPointerDown={(event) => {
+          event.preventDefault();
+          dragging.current = true;
+          document.body.style.cursor = "col-resize";
         }}
-      >
-        <header className="right-tabs-bar">
-          <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-            {rightPanelView !== "overview" && (
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          const delta = event.key === "ArrowLeft" ? 28 : -28;
+          const next = Math.max(320, Math.min(window.innerWidth - 360, widthRef.current + delta));
+          widthRef.current = next;
+          setPanelWidth(next);
+          try { localStorage.setItem(PANEL_WIDTH_KEY, String(next)); } catch { /* ignore */ }
+        }}
+      />
+
+      <div className="inspector-surface">
+        <header className="right-tabs-bar" data-tauri-drag-region="deep">
+          <div
+            ref={tabListRef}
+            className="side-pane-tablist"
+            role="tablist"
+            aria-label="Вкладки боковой панели"
+            onKeyDown={onTabKeyDown}
+          >
+            {unifiedTabs.map((tab) => (
+              <div
+                key={tab.key}
+                className="side-pane-tab"
+                data-active={tab.active || undefined}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  className="side-pane-tab-btn"
+                  aria-selected={tab.active}
+                  tabIndex={tab.active ? 0 : -1}
+                  title={tab.title}
+                  onClick={tab.onSelect}
+                >
+                  <span className="side-pane-tab-icon">{tab.icon}</span>
+                  <span className="side-pane-tab-label">{tab.label}</span>
+                </button>
+                <button
+                  type="button"
+                  className="side-pane-tab-close"
+                  aria-label={`Закрыть вкладку ${tab.label}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    tab.onClose();
+                  }}
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <HintTooltip label="Новая вкладка">
+            <ActionIcon
+              size={26}
+              variant="subtle"
+              color="gray"
+              className="quiet-icon-btn side-pane-add-btn"
+              aria-label="Новая вкладка"
+              onClick={focusLauncher}
+            >
+              <Plus size={14} aria-hidden="true" />
+            </ActionIcon>
+          </HintTooltip>
+
+          <div className="right-tabs-spacer" data-tauri-drag-region="deep" />
+
+          <Group gap={2} wrap="nowrap" className="right-tabs-controls">
+            <HintTooltip label={rightPanelWide ? "Обычная ширина" : "Развернуть шире"}>
               <ActionIcon
+                size={26}
+                variant="subtle"
+                color="gray"
+                className="quiet-icon-btn right-panel-width-toggle"
+                aria-pressed={rightPanelWide}
+                aria-label={rightPanelWide ? "Обычная ширина" : "Развернуть шире"}
+                onClick={toggleRightPanelWide}
+              >
+                {rightPanelWide ? <ArrowsInSimple size={14} aria-hidden="true" /> : <ArrowsOutSimple size={14} aria-hidden="true" />}
+              </ActionIcon>
+            </HintTooltip>
+            <HintTooltip label="Скрыть боковую панель">
+              <ActionIcon
+                size={26}
                 variant="subtle"
                 color="gray"
                 className="quiet-icon-btn"
-                aria-label="Назад к обзору"
-                title="Назад к обзору"
-                onClick={() => setRightPanelView("overview")}
+                aria-label="Скрыть боковую панель"
+                onClick={closeRightSidePane}
               >
-                <ArrowLeft size={15} />
+                <SidebarSimple size={15} style={{ transform: "scaleX(-1)" }} aria-hidden="true" />
               </ActionIcon>
-            )}
-            <Text component="h2" size="sm" fw={600} truncate="end" title={panelTitle}>{panelTitle}</Text>
-          </Group>
-
-          <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
-            <ActionIcon
-              size="sm"
-              variant="subtle"
-              color="gray"
-              className="quiet-icon-btn right-panel-width-toggle"
-              aria-pressed={rightPanelWide}
-              aria-label="Изменить ширину"
-              title={rightPanelWide ? "Обычная ширина" : "Развернуть шире"}
-              onClick={toggleRightPanelWide}
-            >
-              <ArrowsOutSimple size={14} />
-            </ActionIcon>
-            <ActionIcon
-              size="sm"
-              variant="subtle"
-              color="gray"
-              className="quiet-icon-btn"
-              aria-label="Скрыть панель"
-              onClick={() => toggleRightPanel()}
-            >
-              <X size={14} />
-            </ActionIcon>
+            </HintTooltip>
           </Group>
         </header>
 
-        {openSubagentTabs.length > 0 && (
-          <Tabs.List className="inspector-thread-tabs" aria-label="Переписки субагентов">
-            {openSubagentTabs.map((tab) => (
-              <Group key={tab.id} gap={0} wrap="nowrap" role="presentation">
-                <Tabs.Tab
-                  value={tab.id}
-                  title={tab.title}
-                  leftSection={subagentGroups.find((group) => group.id === tab.id)?.status === "running"
-                    ? <Loader size={11} />
-                    : <ProviderIcon providerId={tab.providerId} size={14} framed={false} />}
-                >
-                  <Text component="span" size="xs" truncate="end" maw={140} display="block">{tab.title}</Text>
-                </Tabs.Tab>
-                <CloseButton
-                  size="sm"
-                  aria-label={`Закрыть вкладку ${tab.title}`}
-                  onClick={() => closeSubagentTab(tab.id)}
+        <div className="right-pane-body">
+          {terminalSessions.map((session) => {
+            const isActiveTerminal = terminalOpen && session.id === activeTerminalSessionId;
+            return (
+              <div className="agent-terminal-body" hidden={!isActiveTerminal} key={session.id}>
+                <TerminalPanel
+                  bridge={bridge}
+                  cwd={session.cwd}
+                  title={session.title}
+                  program={session.program}
+                  args={session.args}
+                  embedded
+                  visible={paneVisible && isActiveTerminal}
+                  canRestart={session.cwd === root}
+                  pendingCommand={isActiveTerminal && session.cwd === root && !session.program ? pendingTerminalCommand : null}
+                  onConsumedCommand={onConsumedCommand}
                 />
-              </Group>
-            ))}
-          </Tabs.List>
-        )}
+              </div>
+            );
+          })}
 
-        {rightPanelView === "subagents" ? (
-          <ScrollArea className="right-overview-scroll" type="auto">
-            <div className="subagents-list-canvas">
-              {subagentGroups.length === 0 && (
-                <Stack gap={6} align="flex-start">
-                  <Text size="sm" c="dimmed">В этом чате пока нет субагентов.</Text>
-                  <Button size="compact-xs" variant="subtle" color="gray" onClick={openTeamModal}>Настроить команду</Button>
-                </Stack>
-              )}
-              {[
-                { title: "Активные", groups: activeSubagents },
-                { title: "Завершённые", groups: visibleFinished },
-              ].filter(({ groups }) => groups.length > 0).map(({ title, groups }) => (
-                <section key={title} className="subagents-section">
-                  <h3 className="right-section-heading">{title}</h3>
-                  <ul className="subagents-ul">
-                    {groups.map((group) => (
-                      <li key={group.id}>
-                        <NavLink
-                          component="button" type="button" noWrap
-                          label={group.title} title={group.title}
-                          leftSection={<ProviderIcon providerId={group.providerId} size={16} framed={false} />}
-                          description={[group.model ? shortModelName(group.model) : group.providerName, group.effort && EFFORT_META[group.effort].short].filter(Boolean).join(" · ")}
-                          rightSection={group.status === "running" ? <Loader size={12} aria-label="В работе" />
-                            : group.status === "error" ? <Warning size={13} color="var(--uya-danger)" aria-label="Ошибка" />
-                            : <Text size="xs" c="dimmed">{formatRelativeAge(group.lastAt)}</Text>}
-                          onClick={() => openGroup(group)}
-                        />
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ))}
-              {hiddenFinishedCount > 0 && (
-                <Button size="compact-sm" variant="subtle" color="gray" onClick={() => setShowAllCompleted(true)}>
-                  Показать ещё {hiddenFinishedCount}
-                </Button>
-              )}
-            </div>
-          </ScrollArea>
-        ) : rightPanelView === "subagent" ? (
-          openSubagentTabs.map((tab) => (
-            <Tabs.Panel key={tab.id} value={tab.id} className="inspector-thread-panel">
+          {!terminalOpen && (
+            rightPanelView === "subagents" ? (
+              <ScrollArea className="right-overview-scroll" type="auto">
+                <div className="subagents-list-canvas">
+                  {subagentGroups.length === 0 && (
+                    <Stack gap={6} align="flex-start">
+                      <Text size="sm" c="dimmed">В этом чате пока нет субагентов.</Text>
+                      <Button size="compact-xs" variant="subtle" color="gray" onClick={openTeamModal}>Настроить команду</Button>
+                    </Stack>
+                  )}
+                  {[
+                    { title: "Активные", groups: activeSubagents },
+                    { title: "Завершённые", groups: visibleFinished },
+                  ].filter(({ groups }) => groups.length > 0).map(({ title, groups }) => (
+                    <section key={title} className="subagents-section">
+                      <h3 className="right-section-heading">{title}</h3>
+                      <ul className="subagents-ul">
+                        {groups.map((group) => (
+                          <li key={group.id}>
+                            <NavLink
+                              component="button" type="button" noWrap
+                              label={group.title} title={group.title}
+                              leftSection={<ProviderIcon providerId={group.providerId} size={16} framed={false} />}
+                              description={[group.model ? shortModelName(group.model) : group.providerName, group.effort && EFFORT_META[group.effort].short].filter(Boolean).join(" · ")}
+                              rightSection={group.status === "running" ? <Loader size={12} aria-label="В работе" />
+                                : group.status === "error" ? <Warning size={13} color="var(--uya-danger)" aria-label="Ошибка" />
+                                : <Text size="xs" c="dimmed">{formatRelativeAge(group.lastAt)}</Text>}
+                              onClick={() => openGroup(group)}
+                            />
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ))}
+                  {hiddenFinishedCount > 0 && (
+                    <Button size="compact-sm" variant="subtle" color="gray" onClick={() => setShowAllCompleted(true)}>
+                      Показать ещё {hiddenFinishedCount}
+                    </Button>
+                  )}
+                </div>
+              </ScrollArea>
+            ) : rightPanelView === "subagent" ? (
               <SubagentTranscriptView
                 group={activeTabGroup}
                 details={details}
-                onBack={() => setRightPanelView("subagents")}
+                onOpenAllSubagents={() => setRightPanelView("subagents")}
                 onOpenFile={(path, line) => openFileInApp(path, line)}
                 onOpenUrl={(url) => void openExternalUrl(url)}
                 onPreviewDiff={previewDiffFromCode}
                 onRunCommand={runInTerminal}
                 onJumpToCall={focusDialogueCall}
               />
-            </Tabs.Panel>
-          ))
-        ) : rightPanelView !== "overview" ? (
-          <div className="right-subview-body">
-            {rightPanelView === "diff" && inspectorDiffTarget ? (
-              <DiffEditorPanel
-                root={root}
-                api={rpc}
-                target={inspectorDiffTarget}
-                refreshKey={refreshKey}
-                onApplied={() => {
-                  store.setState((state) => ({ refreshKey: state.refreshKey + 1 }));
-                  void core.refreshWorkspaceMetadata(root);
-                }}
-              />
+            ) : rightPanelView === "files" ? (
+              <div className="right-subview-body">
+                <ProjectExplorer
+                  root={root}
+                  api={rpc}
+                  onOpen={(path) => openFileInApp(path)}
+                  activePath={inspectorFilePath}
+                  selectedContext={contextPaths}
+                  onToggleContext={toggleContext}
+                  onChooseProject={() => void pickProject()}
+                  refreshKey={refreshKey}
+                />
+              </div>
+            ) : rightPanelView === "diff" && inspectorDiffTarget ? (
+              <div className="right-subview-body">
+                <DiffEditorPanel
+                  root={root}
+                  api={rpc}
+                  target={inspectorDiffTarget}
+                  refreshKey={refreshKey}
+                  onApplied={() => {
+                    store.setState((state) => ({ refreshKey: state.refreshKey + 1 }));
+                    void core.refreshWorkspaceMetadata(root);
+                  }}
+                />
+              </div>
             ) : rightPanelView === "file" ? (
-              <EditorPanel
-                root={root}
-                path={inspectorFilePath}
-                api={rpc}
-                drafts={editorDrafts}
-                active
-                readOnly={choosingProject}
-                refreshKey={refreshKey}
-                revealLine={inspectorFileLine}
-                revealNonce={inspectorFileNonce}
-                onSelectionChange={onSelection}
-              />
+              <div className="right-subview-body">
+                <EditorPanel
+                  root={root}
+                  path={inspectorFilePath}
+                  api={rpc}
+                  drafts={editorDrafts}
+                  active
+                  readOnly={choosingProject}
+                  refreshKey={refreshKey}
+                  revealLine={inspectorFileLine}
+                  revealNonce={inspectorFileNonce}
+                  onSelectionChange={onSelection}
+                />
+              </div>
             ) : rightPanelView === "git" ? (
-              <GitPanel
-                root={root}
-                api={rpc}
-                refreshKey={refreshKey}
-                onOpenDiff={(path, staged) => openDiffInApp({ mode: "git", path, staged })}
-                onAttachDiff={(staged) => void attachGitDiff(staged)}
-                onChooseProject={() => void pickProject()}
-                onGenerateCommitMessage={generateCommitMessage}
-                onGitChanged={() => {
-                  store.setState((state) => ({ refreshKey: state.refreshKey + 1 }));
-                  void core.refreshWorkspaceMetadata(root);
-                }}
-              />
+              <div className="right-subview-body">
+                <GitPanel
+                  root={root}
+                  api={rpc}
+                  refreshKey={refreshKey}
+                  onOpenDiff={(path, staged) => openDiffInApp({ mode: "git", path, staged })}
+                  onAttachDiff={(staged) => void attachGitDiff(staged)}
+                  onChooseProject={() => void pickProject()}
+                  onGenerateCommitMessage={generateCommitMessage}
+                  onGitChanged={() => {
+                    store.setState((state) => ({ refreshKey: state.refreshKey + 1 }));
+                    void core.refreshWorkspaceMetadata(root);
+                  }}
+                />
+              </div>
+            ) : rightPanelView === "search" ? (
+              <div className="right-subview-body">
+                <SearchPanel
+                  root={root}
+                  api={rpc}
+                  seedQuery={searchQuerySeed}
+                  onOpenMatch={(path, line) => openFileInApp(path, line)}
+                  onAttachFiles={(paths) => {
+                    for (const path of paths) attachFile(path);
+                  }}
+                  onChooseProject={() => void pickProject()}
+                />
+              </div>
             ) : (
-              <SearchPanel
-                root={root}
-                api={rpc}
-                seedQuery={searchQuerySeed}
-                onOpenMatch={(path, line) => openFileInApp(path, line)}
-                onAttachFiles={(paths) => {
-                  for (const path of paths) attachFile(path);
-                }}
-                onChooseProject={() => void pickProject()}
-              />
-            )}
-          </div>
-        ) : (
-          <ScrollArea className="right-overview-scroll" type="auto">
-            <Stack gap={0} className="inspector-overview">
-              {workspace ? (
-                <>
-                  <NavLink
-                    component="button" type="button"
-                    label="Файлы проекта" leftSection={<Files size={16} />}
-                    opened={showFilesBrowse} onChange={setShowFilesBrowse} keepMounted={false} childrenOffset={0}
-                  >
-                    <div className="right-inline-explorer">
-                      <ProjectExplorer
-                        root={root} api={rpc} onOpen={(path) => openFileInApp(path)}
-                        activePath={inspectorFilePath} selectedContext={contextPaths} onToggleContext={toggleContext}
-                        onChooseProject={() => void pickProject()} refreshKey={refreshKey}
-                      />
-                    </div>
-                  </NavLink>
-                  <NavLink
-                    component="button" type="button"
-                    label="Поиск по коду" leftSection={<MagnifyingGlass size={16} />} rightSection={<CaretRight size={12} />}
-                    onClick={() => setRightPanelView("search")}
-                  />
-                  <NavLink
-                    component="button" type="button" label="Git и изменения" leftSection={<GitBranch size={16} />}
-                    rightSection={<Group gap={6} wrap="nowrap">
-                      {gitChanges.length > 0 && <Text size="xs" c="dimmed">{gitChanges.length}</Text>}
-                      <CaretRight size={12} />
-                    </Group>}
-                    onClick={() => setRightPanelView("git")}
-                  />
-                  {gitChanges.length > 0 && (
-                    <ul className="inspector-preview-list" aria-label="Изменённые файлы">
-                      {gitChanges.slice(0, 4).map((change) => (
-                        <li key={`${change.staged ? "s" : "w"}:${change.path}`}>
-                          <NavLink
-                            component="button" type="button" noWrap
-                            label={<Text component="span" size="xs" ff="monospace">{change.path}</Text>}
-                            title={`${change.path}${change.staged ? " · В индексе" : ""}`}
-                            rightSection={<span className="inspector-file-status" data-status={change.status}>{change.status[0].toUpperCase()}</span>}
-                            onClick={() => openDiffInApp({ mode: "git", path: change.path, staged: change.staged })}
-                          />
-                        </li>
-                      ))}
-                    </ul>
+              <ScrollArea className="right-overview-scroll" type="auto">
+                <div className="side-launcher">
+                  <form className="side-launcher-search" onSubmit={handleLauncherSearchSubmit} role="search">
+                    <MagnifyingGlass size={15} className="side-launcher-search-icon" aria-hidden="true" />
+                    <input
+                      ref={launcherSearchRef}
+                      type="search"
+                      className="side-launcher-search-input"
+                      value={launcherQuery}
+                      onChange={(event) => setLauncherQuery(event.currentTarget.value)}
+                      placeholder={workspace ? "Поиск файлов или по коду…" : "Откройте папку проекта для поиска…"}
+                      aria-label="Поиск файлов или по коду"
+                      spellCheck={false}
+                    />
+                    {launcherQuery && (
+                      <button
+                        type="button"
+                        className="side-launcher-search-clear"
+                        aria-label="Очистить поиск"
+                        onClick={() => setLauncherQuery("")}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                  </form>
+
+                  {trimmedQuery ? (
+                    <section className="side-launcher-section" aria-label="Результаты поиска">
+                      <ul className="side-launcher-list">
+                        {workspace && (
+                          <li>
+                            <button
+                              type="button"
+                              className="side-launcher-row"
+                              onClick={() => {
+                                openSearch(trimmedQuery);
+                                setLauncherQuery("");
+                              }}
+                            >
+                              <MagnifyingGlass size={14} className="side-launcher-row-icon" aria-hidden="true" />
+                              <span className="side-launcher-row-label">Найти «{trimmedQuery}» по коду</span>
+                            </button>
+                          </li>
+                        )}
+                        {matchedFiles.map((path) => (
+                          <li key={path}>
+                            <button
+                              type="button"
+                              className="side-launcher-row"
+                              title={path}
+                              onClick={() => {
+                                openFileInApp(path);
+                                setLauncherQuery("");
+                              }}
+                            >
+                              <FileCode size={14} className="side-launcher-row-icon" aria-hidden="true" />
+                              <span className="side-launcher-row-label mono">{path}</span>
+                            </button>
+                          </li>
+                        ))}
+                        {filteredSubagents.map((group) => (
+                          <li key={group.id}>
+                            <button
+                              type="button"
+                              className="side-launcher-row"
+                              onClick={() => {
+                                openGroup(group);
+                                setLauncherQuery("");
+                              }}
+                            >
+                              <span className="side-launcher-row-icon">
+                                <ProviderIcon providerId={group.providerId} size={14} framed={false} />
+                              </span>
+                              <span className="side-launcher-row-label">{group.title}</span>
+                              <span className="side-launcher-row-meta">{group.providerName}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ) : (
+                    <>
+                      <section className="side-launcher-section" aria-labelledby="side-launcher-open-heading">
+                        <div className="side-launcher-section-head">
+                          <h3 id="side-launcher-open-heading" className="side-launcher-heading">Открыть</h3>
+                        </div>
+                        <div className="side-launcher-grid">
+                          <button
+                            type="button"
+                            className="side-launcher-card"
+                            disabled={!bridge || choosingProject}
+                            onClick={() => {
+                              if (hasWorkspaceTerminal) addWorkspaceTerminalSession();
+                              else openWorkspaceTerminal();
+                            }}
+                          >
+                            <div className="side-launcher-card-top">
+                              <TerminalWindow size={16} aria-hidden="true" />
+                              {hasWorkspaceTerminal && <Plus size={12} className="side-launcher-card-meta" aria-hidden="true" />}
+                            </div>
+                            <span className="side-launcher-card-label">Терминал</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className="side-launcher-card"
+                            disabled={!bridge || choosingProject}
+                            onClick={() => {
+                              if (workspace) setRightPanelView("files");
+                              else void pickProject();
+                            }}
+                          >
+                            <div className="side-launcher-card-top">
+                              {workspace ? <Files size={16} aria-hidden="true" /> : <FolderOpen size={16} aria-hidden="true" />}
+                            </div>
+                            <span className="side-launcher-card-label">{workspace ? "Файлы" : "Папка"}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className="side-launcher-card"
+                            onClick={() => setRightPanelView("git")}
+                          >
+                            <div className="side-launcher-card-top">
+                              <GitBranch size={16} aria-hidden="true" />
+                              {gitChanges.length > 0 && (
+                                <span className="side-launcher-card-meta">{gitChanges.length}</span>
+                              )}
+                            </div>
+                            <span className="side-launcher-card-label">Изменения</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className="side-launcher-card"
+                            onClick={() => setRightPanelView("subagents")}
+                          >
+                            <div className="side-launcher-card-top">
+                              <Robot size={16} aria-hidden="true" />
+                              {activeSubagents.length > 0 ? (
+                                <Loader size={11} aria-label="В работе" />
+                              ) : subagentGroups.length > 0 ? (
+                                <span className="side-launcher-card-meta">{subagentGroups.length}</span>
+                              ) : null}
+                            </div>
+                            <span className="side-launcher-card-label">Субагенты</span>
+                          </button>
+                        </div>
+                      </section>
+
+                      {subagentGroups.length > 0 && (
+                        <section className="side-launcher-section" aria-label="Субагенты чата">
+                          <div className="side-launcher-section-head">
+                            <h3 className="side-launcher-heading">
+                              Субагенты
+                              <span className="side-launcher-count">{subagentGroups.length}</span>
+                            </h3>
+                            {subagentGroups.length > 4 && (
+                              <button
+                                type="button"
+                                className="side-launcher-more"
+                                onClick={() => setRightPanelView("subagents")}
+                              >
+                                Все
+                              </button>
+                            )}
+                          </div>
+                          <ul className="side-launcher-list">
+                            {subagentGroups.slice(0, 4).map((group) => (
+                              <li key={group.id}>
+                                <button
+                                  type="button"
+                                  className="side-launcher-row"
+                                  title={group.title}
+                                  onClick={() => openGroup(group)}
+                                >
+                                  <span className="side-launcher-row-icon">
+                                    {group.status === "running" ? (
+                                      <Loader size={12} aria-label="В работе" />
+                                    ) : group.status === "error" ? (
+                                      <Warning size={13} color="var(--uya-danger)" aria-label="Ошибка" />
+                                    ) : (
+                                      <ProviderIcon providerId={group.providerId} size={14} framed={false} />
+                                    )}
+                                  </span>
+                                  <span className="side-launcher-row-label">{group.title}</span>
+                                  <span className="side-launcher-row-meta">
+                                    {group.status === "running"
+                                      ? (group.model ? shortModelName(group.model) : group.providerName)
+                                      : formatRelativeAge(group.lastAt)}
+                                  </span>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </section>
+                      )}
+
+                      {workspace && gitChanges.length > 0 && (
+                        <section className="side-launcher-section" aria-label="Изменённые файлы">
+                          <div className="side-launcher-section-head">
+                            <h3 className="side-launcher-heading">
+                              Изменения
+                              <span className="side-launcher-count">{gitChanges.length}</span>
+                            </h3>
+                            <button
+                              type="button"
+                              className="side-launcher-more"
+                              onClick={() => setRightPanelView("git")}
+                            >
+                              Обзор
+                            </button>
+                          </div>
+                          <ul className="side-launcher-list">
+                            {gitChanges.slice(0, 5).map((change) => (
+                              <li key={`${change.staged ? "s" : "w"}:${change.path}`}>
+                                <button
+                                  type="button"
+                                  className="side-launcher-row"
+                                  title={`${change.path}${change.staged ? " · В индексе" : ""}`}
+                                  onClick={() => openDiffInApp({ mode: "git", path: change.path, staged: change.staged })}
+                                >
+                                  <FileCode size={13} className="side-launcher-row-icon" aria-hidden="true" />
+                                  <span className="side-launcher-row-label mono">{change.path}</span>
+                                  <span className="inspector-file-status" data-status={change.status}>
+                                    {change.status[0].toUpperCase()}
+                                  </span>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </section>
+                      )}
+
+                      {hasSources && (
+                        <section className="side-launcher-section" aria-label="Контекст запроса">
+                          <div className="side-launcher-section-head">
+                            <h3 className="side-launcher-heading">Контекст</h3>
+                          </div>
+                          <ul className="side-launcher-list">
+                            {projectRules.map((rule) => (
+                              <li key={rule.path}>
+                                <button type="button" className="side-launcher-row" title={rule.path} onClick={() => openFileInApp(rule.path)}>
+                                  <Scroll size={13} className="side-launcher-row-icon" aria-hidden="true" />
+                                  <span className="side-launcher-row-label mono">{rule.path}</span>
+                                </button>
+                              </li>
+                            ))}
+                            {contextPaths.map((path) => (
+                              <li key={path}>
+                                <button type="button" className="side-launcher-row" title={path} onClick={() => openFileInApp(path)}>
+                                  <FileCode size={13} className="side-launcher-row-icon" aria-hidden="true" />
+                                  <span className="side-launcher-row-label mono">{path}</span>
+                                </button>
+                              </li>
+                            ))}
+                            {mediaAttachments.map((item) => (
+                              <li key={item.id}>
+                                <div className="side-launcher-row static">
+                                  {item.kind === "document"
+                                    ? <FilePdf size={13} color="var(--uya-danger)" className="side-launcher-row-icon" />
+                                    : <Image size={13} color="var(--uya-info)" className="side-launcher-row-icon" />}
+                                  <span className="side-launcher-row-label mono">{item.name}</span>
+                                </div>
+                              </li>
+                            ))}
+                            {fileAttachments.map((item) => (
+                              <li key={item.id}>
+                                <div className="side-launcher-row static" title={item.path}>
+                                  <Files size={13} className="side-launcher-row-icon" />
+                                  <span className="side-launcher-row-label mono">{item.name}</span>
+                                </div>
+                              </li>
+                            ))}
+                            {attachments.map((item) => (
+                              <li key={item.path}>
+                                <div className="side-launcher-row static">
+                                  <Files size={13} className="side-launcher-row-icon" />
+                                  <span className="side-launcher-row-label mono">{item.path}</span>
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        </section>
+                      )}
+                    </>
                   )}
-                </>
-              ) : (
-                <Button
-                  variant="subtle" color="gray" justify="start" fullWidth leftSection={<FolderOpen size={16} />}
-                  disabled={!bridge || choosingProject} onClick={() => void pickProject()}
-                >
-                  Открыть папку проекта
-                </Button>
-              )}
-
-              <NavLink
-                component="button" type="button" label="Субагенты" leftSection={<Robot size={16} />}
-                rightSection={<Group gap={6} wrap="nowrap">
-                  {activeSubagents.length > 0 && <Loader size={12} aria-label="Субагенты работают" />}
-                  {subagentGroups.length > 0 && <Text size="xs" c="dimmed">{subagentGroups.length}</Text>}
-                  <CaretRight size={12} />
-                </Group>}
-                onClick={() => setRightPanelView("subagents")}
-              />
-              {subagentGroups.length > 0 && (
-                <ul className="inspector-preview-list" aria-label="Субагенты текущего чата">
-                  {subagentGroups.slice(0, 4).map((group) => (
-                    <li key={group.id}>
-                      <NavLink
-                        component="button" type="button" noWrap label={group.title} title={group.title}
-                        leftSection={group.status === "running" ? <Loader size={12} aria-label="В работе" />
-                          : group.status === "error" ? <Warning size={14} aria-label="Ошибка" color="var(--uya-danger)" />
-                          : <ProviderIcon providerId={group.providerId} size={14} framed={false} />}
-                        onClick={() => openGroup(group)}
-                      />
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              {hasSources && (
-                <section className="inspector-sources">
-                  <h3 className="right-section-heading">Контекст запроса</h3>
-                  {projectRules.map((rule) => (
-                    <NavLink
-                      key={rule.path} component="button" type="button" noWrap
-                      leftSection={<Scroll size={13} />} label={rule.path} title={rule.path} onClick={() => openFileInApp(rule.path)}
-                    />
-                  ))}
-                  {contextPaths.map((path) => (
-                    <NavLink
-                      key={path} component="button" type="button" noWrap
-                      leftSection={<FileCode size={13} />} label={path} title={path} onClick={() => openFileInApp(path)}
-                    />
-                  ))}
-
-                  {mediaAttachments.map((item) => (
-                    <Group key={item.id} gap={7} px={6} py={3} wrap="nowrap">
-                      {item.kind === "document"
-                        ? <FilePdf size={13} color="var(--uya-danger)" />
-                        : <Image size={13} color="var(--uya-info)" />}
-                      <Text size="xs" ff="monospace" c="var(--uya-text-secondary)" truncate="end">{item.name}</Text>
-                    </Group>
-                  ))}
-
-                  {fileAttachments.map((item) => (
-                    <Group key={item.id} gap={7} px={6} py={3} wrap="nowrap" title={item.path}>
-                      <Files size={13} color="var(--uya-text-muted)" />
-                      <Text size="xs" ff="monospace" c="var(--uya-text-secondary)" truncate="end">{item.name}</Text>
-                    </Group>
-                  ))}
-
-                  {attachments.map((item) => (
-                    <Group key={item.path} gap={7} px={6} py={3} wrap="nowrap">
-                      <Files size={13} color="var(--uya-text-muted)" />
-                      <Text size="xs" ff="monospace" c="dimmed" truncate="end">{item.path}</Text>
-                    </Group>
-                  ))}
-                </section>
-              )}
-            </Stack>
-          </ScrollArea>
-        )}
-      </Tabs>
+                </div>
+              </ScrollArea>
+            )
+          )}
+        </div>
+      </div>
     </aside>
   );
 }

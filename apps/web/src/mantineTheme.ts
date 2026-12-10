@@ -8,16 +8,16 @@ import type { CSSVariablesResolver, MantineColorsTuple, VariantColorsResolver } 
  * 7: main canvas body, 8: sidebar recessed, 9: deepest code/terminal.
  */
 const graphite: MantineColorsTuple = [
-  "#ededf0",
+  "#f0f1f4",
   "#cacbd2",
-  "#a2a5af",
-  "#898c96",
-  "#353740",
-  "#2e3037",
-  "#232429",
-  "#17181b",
-  "#1b1c20",
-  "#121316",
+  "#999ca8",
+  "#7f8390",
+  "#2c2e36",
+  "#252730",
+  "#1c1d22",
+  "#131417",
+  "#17181c",
+  "#0e0f12",
 ];
 
 /** Pure achromatic neutral ramp (zero purple/blue cast). */
@@ -94,6 +94,13 @@ export const uyaCssVariablesResolver: CSSVariablesResolver = () => ({
 
 const uyaVariantColorResolver: VariantColorsResolver = (input) => {
   const defaultResolved = defaultVariantColorsResolver(input);
+  if (input.variant === "subtle" && (!input.color || input.color === "gray")) {
+    return {
+      ...defaultResolved,
+      hover: "transparent",
+      hoverColor: "var(--uya-text-primary)",
+    };
+  }
   if (input.color === "ink") {
     if (input.variant === "filled") {
       return {
@@ -127,7 +134,7 @@ export const uyaTheme = createTheme({
   black: "#121214",
   defaultRadius: "md",
   cursorType: "pointer",
-  focusRing: "auto",
+  focusRing: "never",
   fontSmoothing: true,
   fontFamily: "var(--uya-font-sans)",
   fontFamilyMonospace: "var(--uya-font-mono)",

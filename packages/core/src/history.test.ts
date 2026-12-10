@@ -414,3 +414,26 @@ test("aggregates cached tokens and rounded cost while respecting explicitly repo
     expect(tiny).not.toHaveProperty("estimatedCostUsd");
   });
 });
+
+test("excludes subagent and red-team conversations from chat lists while preserving direct lookup", () => {
+  withHistory((history) => {
+    addRun(history, { id: "user-run", conversationId: "chat-1", prompt: "привет", startedAt: 1 });
+    addRun(history, {
+      id: "sub-run",
+      conversationId: "sub_abc123",
+      prompt: 'Subagent task "Sol #1"',
+      startedAt: 2,
+      originActor: { alias: "Sol #1", providerId: "antigravity", kind: "consult" },
+    });
+    addRun(history, {
+      id: "rt-run",
+      conversationId: "audit-1",
+      prompt: "Adversarial Red Team Review",
+      startedAt: 3,
+      originActor: { alias: "Lead", providerId: "antigravity", kind: "red_team" },
+    });
+
+    expect(history.conversations(10).map(({ id }) => id)).toEqual(["chat-1"]);
+    expect(history.conversation("sub_abc123", undefined, 5).map(({ run }) => run.id)).toEqual(["sub-run"]);
+  });
+});

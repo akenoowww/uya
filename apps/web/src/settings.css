@@ -38,8 +38,9 @@
     min-block-size: 0;
   }
 
+  .preferences-scroll [role="region"]:focus,
   .preferences-scroll [role="region"]:focus-visible {
-    outline-offset: -2px;
+    outline: none;
   }
 
   @media (max-width: 700px) {

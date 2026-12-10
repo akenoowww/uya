@@ -196,38 +196,63 @@ function UserAttachmentsView({
   );
 }
 
-type ActivityStep = Extract<GroupedEvent, { type: "thinking" | "tool" }>;
+type ActivityStep = Extract<GroupedEvent, { type: "thinking" | "tool" | "synapse_call" }>;
 type ActivityGroup = { type: "activity"; seq: number; steps: ActivityStep[] };
 
-function groupCompletedSteps(events: GroupedEvent[], running: boolean) {
+function groupWorkflowSteps(events: GroupedEvent[]) {
   const result: (GroupedEvent | ActivityGroup)[] = [];
-  let previousSteps: ActivityGroup | undefined;
+  let currentGroup: ActivityGroup | undefined;
 
   for (const event of events) {
-    const completedThought = event.type === "thinking" && (!running || event !== events.at(-1));
-    const completedTool = event.type === "tool" && (event.meta ? event.meta.status === "done" : !running);
-    if (completedThought || completedTool) {
-      if (!previousSteps) {
-        previousSteps = { type: "activity", seq: event.seq, steps: [] };
-        result.push(previousSteps);
+    if (event.type === "thinking" || event.type === "tool" || event.type === "synapse_call") {
+      if (!currentGroup) {
+        currentGroup = { type: "activity", seq: event.seq, steps: [] };
+        result.push(currentGroup);
       }
-      previousSteps.steps.push(event);
+      currentGroup.steps.push(event);
     } else {
-      previousSteps = undefined;
+      currentGroup = undefined;
       result.push(event);
     }
   }
   return result;
 }
 
-function summarizeActivitySteps(steps: ActivityStep[]): { label: string; kind: ToolKind } {
+function summarizeActivitySteps(steps: ActivityStep[], running: boolean): { label: string; kind: ToolKind } {
+  if (running) {
+    const last = steps.at(-1);
+    if (last?.type === "thinking") {
+      return { label: extractThinkingSummary(last.text, true), kind: "other" };
+    }
+    const activeSubagents = steps.filter(
+      (step): step is Extract<ActivityStep, { type: "synapse_call" }> =>
+        step.type === "synapse_call" && step.call.status === "running",
+    );
+    if (activeSubagents.length === 1) {
+      const call = activeSubagents[0].call;
+      return { label: call.title?.trim() || call.providerName || call.target || "Субагент работает", kind: "other" };
+    }
+    if (activeSubagents.length > 1) {
+      return { label: `Работают субагенты (${activeSubagents.length})`, kind: "other" };
+    }
+    if (last?.type === "tool") {
+      const toolLabel = last.meta?.summary?.trim() || last.meta?.command?.trim() || last.meta?.name;
+      if (toolLabel) return { label: toolLabel, kind: last.meta?.kind ?? "other" };
+    }
+  }
+
   let reads = 0;
   let searches = 0;
   let edits = 0;
   let shells = 0;
   let fetches = 0;
+  let subagents = 0;
 
   for (const step of steps) {
+    if (step.type === "synapse_call") {
+      subagents += 1;
+      continue;
+    }
     if (step.type !== "tool") continue;
     switch (step.meta?.kind) {
       case "read": reads += 1; break;
@@ -242,6 +267,7 @@ function summarizeActivitySteps(steps: ActivityStep[]): { label: string; kind: T
 
   if (edits > 0 && shells > 0) return { label: "Изменил файлы и выполнил команды", kind: "edit" };
   if (edits > 0) return { label: "Внёс правки в файлы", kind: "edit" };
+  if (subagents > 0) return { label: "Ход работы", kind: "other" };
   if (shells > 0 && (reads > 0 || searches > 0)) return { label: "Проверил проект и команды", kind: "shell" };
   if (shells > 0) return { label: "Выполнил команды", kind: "shell" };
   if (searches > 0 && reads > 0) return { label: "Изучил файлы и поиск", kind: "search" };
@@ -290,26 +316,93 @@ function QuietToolRow({ text, meta, onOpenFile }: {
   );
 }
 
+function cleanThinkingLine(raw: string): string {
+  return raw
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^>\s*/, "")
+    .replace(/^[-*+]\s+/, "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^\*+|\*+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/:+$/, "");
+}
+
+function extractThinkingSummary(text: string, active?: boolean): string {
+  const trimmed = text.trim();
+  if (!trimmed) return active ? "Рассуждение…" : "Рассуждение";
+
+  const lines = trimmed.split(/\r?\n/);
+  let latestHeading: string | undefined;
+  for (const line of lines) {
+    const standaloneBold = line.match(/^\s*\*\*([^*\n]{2,120})\*\*\s*[:.]?\s*$/);
+    if (standaloneBold) {
+      const cleaned = cleanThinkingLine(standaloneBold[1]);
+      if (cleaned) latestHeading = cleaned;
+      continue;
+    }
+    const leadBold = line.match(/^\s*\*\*([^*\n]{2,100})\*\*\s*[:—–-]\s+/);
+    if (leadBold) {
+      const cleaned = cleanThinkingLine(leadBold[1]);
+      if (cleaned) latestHeading = cleaned;
+      continue;
+    }
+    const mdHeading = line.match(/^\s*#{1,6}\s+([^\n]{2,120})$/);
+    if (mdHeading) {
+      const cleaned = cleanThinkingLine(mdHeading[1]);
+      if (cleaned) latestHeading = cleaned;
+    }
+  }
+  if (latestHeading) return latestHeading;
+
+  for (const line of lines) {
+    const stripped = line.trim();
+    if (!stripped || stripped.startsWith("```") || /^[-*_]{3,}$/.test(stripped)) continue;
+    const cleaned = cleanThinkingLine(stripped);
+    if (cleaned) return cleaned;
+  }
+
+  return active ? "Рассуждение…" : "Рассуждение";
+}
+
+function formatThinkingElapsed(ms: number, running: boolean): string | null {
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  const totalSec = running ? Math.floor(ms / 1000) : Math.max(1, Math.round(ms / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}m ${secs}s`;
+}
+
 function ActivityStepRow({
   step,
   onOpenFile,
   active,
   nested,
+  elapsedMs,
+  runRunning,
 }: {
-  step: ActivityStep;
+  step: Extract<ActivityStep, { type: "thinking" | "tool" }>;
   onOpenFile: (path: string) => void;
   active?: boolean;
   nested?: boolean;
+  elapsedMs?: number;
+  runRunning?: boolean;
 }) {
   if (step.type === "tool") return <QuietToolRow text={step.text} meta={step.meta} onOpenFile={onOpenFile} />;
   const bodyText = step.text.trim();
+  const summaryLabel = extractThinkingSummary(bodyText, active);
+  const elapsedText = elapsedMs !== undefined ? formatThinkingElapsed(elapsedMs, Boolean(runRunning)) : null;
   return (
     <details className="agent-activity agent-thinking">
       <summary>
         {nested && <ChatText size={14} className="activity-icon" aria-hidden="true" />}
-        <span className={active ? "activity-summary-label pulsing" : "activity-summary-label"}>
-          {active ? "Рассуждение…" : "Рассуждение"}
+        <span className={active ? "activity-summary-label pulsing" : "activity-summary-label"} title={summaryLabel}>
+          {summaryLabel}
         </span>
+        {elapsedText && <span className="activity-elapsed">{elapsedText}</span>}
         <CaretRight size={11} aria-hidden="true" className="activity-chevron" />
       </summary>
       {bodyText && <div className="activity-thinking-body">{bodyText}</div>}
@@ -317,19 +410,111 @@ function ActivityStepRow({
   );
 }
 
-function ActivitySequence({ steps, onOpenFile }: { steps: ActivityStep[]; onOpenFile: (path: string) => void }) {
-  if (steps.length === 1) return <ActivityStepRow step={steps[0]} onOpenFile={onOpenFile} />;
-  const summary = summarizeActivitySteps(steps);
+function ActivitySequence({
+  steps,
+  active,
+  defaultExpanded,
+  elapsedMs,
+  runRunning,
+  callerProviderId,
+  callerName,
+  highlightedCallId,
+  onOpenSubagent,
+  onOpenFile,
+  onOpenUrl,
+  onPreviewDiff,
+  onRunCommand,
+}: {
+  steps: ActivityStep[];
+  active: boolean;
+  defaultExpanded: boolean;
+  elapsedMs?: number;
+  runRunning?: boolean;
+  callerProviderId: string;
+  callerName: string;
+  highlightedCallId: string | null;
+  onOpenSubagent: (call: SynapseCallInfo) => void;
+  onOpenFile: (path: string, line?: number) => void;
+  onOpenUrl: (url: string) => void;
+  onPreviewDiff: (req: Parameters<NonNullable<Parameters<typeof MarkdownView>[0]["onPreviewDiff"]>>[0]) => void;
+  onRunCommand: (cmd: string) => void;
+}) {
+  const hasHighlightedCall = Boolean(
+    highlightedCallId && steps.some((step) => step.type === "synapse_call" && step.call.id === highlightedCallId),
+  );
+  const userToggledRef = useRef(false);
+  const [open, setOpen] = useState(() => defaultExpanded || hasHighlightedCall);
+
+  useEffect(() => {
+    if (hasHighlightedCall) {
+      setOpen(true);
+      return;
+    }
+    if (!userToggledRef.current) {
+      setOpen(defaultExpanded);
+    }
+  }, [defaultExpanded, hasHighlightedCall]);
+
+  if (steps.length === 1 && steps[0].type === "thinking") {
+    return (
+      <ActivityStepRow
+        step={steps[0]}
+        onOpenFile={onOpenFile}
+        active={active}
+        elapsedMs={elapsedMs}
+        runRunning={runRunning}
+      />
+    );
+  }
+
+  const summary = summarizeActivitySteps(steps, active);
+  const elapsedText = elapsedMs !== undefined ? formatThinkingElapsed(elapsedMs, Boolean(runRunning)) : null;
+
   return (
-    <details className="agent-activity">
-      <summary>
-        <QuietToolIcon kind={summary.kind} />
-        <span className="activity-summary-label">{summary.label}</span>
+    <details className="agent-activity agent-workflow-accordion" open={open}>
+      <summary
+        onClick={(event) => {
+          event.preventDefault();
+          userToggledRef.current = true;
+          setOpen((prev) => !prev);
+        }}
+      >
+        <span className={active ? "activity-summary-label pulsing" : "activity-summary-label"} title={summary.label}>
+          {summary.label}
+        </span>
         <span className="activity-count">{steps.length}</span>
+        {elapsedText && <span className="activity-elapsed">{elapsedText}</span>}
         <CaretRight size={11} aria-hidden="true" className="activity-chevron" />
       </summary>
       <div className="activity-steps">
-        {steps.map((step) => <ActivityStepRow key={step.seq} step={step} onOpenFile={onOpenFile} nested />)}
+        {steps.map((step, index) => {
+          if (step.type === "synapse_call") {
+            return (
+              <SynapseCallCard
+                key={step.seq}
+                call={step.call}
+                callerProviderId={callerProviderId}
+                callerName={callerName}
+                highlighted={highlightedCallId === step.call.id}
+                onOpenSubagent={onOpenSubagent}
+                onOpenFile={onOpenFile}
+                onOpenUrl={onOpenUrl}
+                onPreviewDiff={onPreviewDiff}
+                onRunCommand={onRunCommand}
+              />
+            );
+          }
+          const isStepActive = active && step.type === "thinking" && index === steps.length - 1;
+          return (
+            <ActivityStepRow
+              key={step.seq}
+              step={step}
+              onOpenFile={onOpenFile}
+              active={isStepActive}
+              nested
+            />
+          );
+        })}
       </div>
     </details>
   );
@@ -430,7 +615,7 @@ function AgentTurn({
   const { run, events } = detail;
 
   const groups = useMemo(() => groupRunEvents(events), [events]);
-  const visibleGroups = useMemo(() => groupCompletedSteps(groups, run.status === "running"), [groups, run.status]);
+  const visibleGroups = useMemo(() => groupWorkflowSteps(groups), [groups]);
   const hasText = groups.some((g) => g.type === "text");
   const hasArtifactOrMission = groups.some((g) => g.type === "artifact" || g.type === "mission_proposed");
   const hasToolError = groups.some((g) => g.type === "tool" && g.meta?.status === "error");
@@ -454,7 +639,23 @@ function AgentTurn({
   }, [events, run.status]);
 
   const providerName = run.providerName ?? providers.find((p) => p.id === run.providerId)?.name ?? run.providerId;
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (run.status !== "running") return;
+    setNowTick(Date.now());
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [run.id, run.status]);
   const elapsedMs = run.finishedAt ? Math.max(1, run.finishedAt - run.startedAt) : 0;
+  const totalElapsedMs = run.status === "running"
+    ? Math.max(0, nowTick - run.startedAt)
+    : typeof run.finishedAt === "number"
+      ? Math.max(0, run.finishedAt - run.startedAt)
+      : undefined;
+  const lastActivityGroupIndex = visibleGroups.reduce((acc, group, idx) => (
+    group.type === "activity" ? idx : acc
+  ), -1);
+  const hasActiveWorkflow = run.status === "running" && visibleGroups.at(-1)?.type === "activity";
   const showChangedCard = run.status !== "running" && (Boolean(run.checkpointId) || (isLastTurn && gitChanges.length > 0));
 
   const hasBubbleAttachments = Boolean((run.attachments && run.attachments.length > 0) || (mediaPreviews && mediaPreviews.length > 0));
@@ -476,17 +677,8 @@ function AgentTurn({
       </div>
 
       <div className="agent-assistant-block">
-        <Group gap={7} mb={6} wrap="nowrap">
-          <ProviderIcon providerId={run.providerId} size={15} framed={false} />
-          <Text size="xs" fw={500} c="var(--uya-text-primary)">{providerName}</Text>
-          {run.model && (
-            <Text size="xs" c="dimmed">{shortModelName(run.model)}</Text>
-          )}
-          {run.status === "running" && <Loader size={10} />}
-        </Group>
-
         <div className="agent-stream-events">
-          {visibleGroups.map((group) => {
+          {visibleGroups.map((group, groupIndex) => {
             if (group.type === "text") {
               return (
                 <MarkdownView
@@ -509,6 +701,7 @@ function AgentTurn({
                   highlighted={highlightedCallId === group.call.id}
                   onOpenSubagent={(call) => openSubagentTab({
                     id: call.subagentId ?? call.id,
+                    aliasIds: [call.id],
                     title: call.title ?? call.providerName ?? call.target,
                     providerId: call.providerId,
                     childRunIds: call.childRunId ? [call.childRunId] : [],
@@ -544,10 +737,34 @@ function AgentTurn({
               );
             }
             if (group.type === "activity") {
-              return <ActivitySequence key={group.seq} steps={group.steps} onOpenFile={openFileInApp} />;
+              const isLastActivity = groupIndex === lastActivityGroupIndex;
+              const isActiveGroup = run.status === "running" && groupIndex === visibleGroups.length - 1;
+              return (
+                <ActivitySequence
+                  key={group.seq}
+                  steps={group.steps}
+                  active={isActiveGroup}
+                  defaultExpanded={isActiveGroup || !hasText}
+                  elapsedMs={isLastActivity ? totalElapsedMs : undefined}
+                  runRunning={run.status === "running"}
+                  callerProviderId={run.providerId}
+                  callerName={providerName}
+                  highlightedCallId={highlightedCallId}
+                  onOpenSubagent={(call) => openSubagentTab({
+                    id: call.subagentId ?? call.id,
+                    aliasIds: [call.id],
+                    title: call.title ?? call.providerName ?? call.target,
+                    providerId: call.providerId,
+                    childRunIds: call.childRunId ? [call.childRunId] : [],
+                  })}
+                  onOpenFile={(path, line) => openFileInApp(path, line)}
+                  onOpenUrl={(url) => void openExternalUrl(url)}
+                  onPreviewDiff={previewDiffFromCode}
+                  onRunCommand={runInTerminal}
+                />
+              );
             }
-            const isActiveThinking = group.type === "thinking" && run.status === "running" && group === visibleGroups.at(-1);
-            return <ActivityStepRow key={group.seq} step={group} onOpenFile={openFileInApp} active={isActiveThinking} />;
+            return null;
           })}
 
           {pendingApprovals.map((req) => (
@@ -558,12 +775,15 @@ function AgentTurn({
             />
           ))}
 
-          {!hasText && pendingApprovals.length === 0 && run.status === "running" && (
+          {!hasText && !hasActiveWorkflow && pendingApprovals.length === 0 && run.status === "running" && (
             <Group gap={8} py={6}>
               <Loader size={12} type="dots" />
               <Text size="xs" c="dimmed">
                 {groups.length ? "Модели работают…" : "Думает над задачей…"}
               </Text>
+              {totalElapsedMs !== undefined && (
+                <span className="activity-elapsed">{formatThinkingElapsed(totalElapsedMs, true)}</span>
+              )}
             </Group>
           )}
 
@@ -599,17 +819,17 @@ function AgentTurn({
             {fullReplyText && (
               <UnstyledButton className="turn-icon-action" onClick={() => clipboard.copy(fullReplyText)}
                 aria-label={clipboard.copied ? "Ответ скопирован" : "Копировать ответ"} title="Копировать ответ">
-                {clipboard.copied ? <Check size={15} color="var(--uya-positive)" /> : <Copy size={15} />}
+                {clipboard.copied ? <Check size={14} color="var(--uya-positive)" /> : <Copy size={14} />}
               </UnstyledButton>
             )}
             <UnstyledButton className="turn-icon-action" onClick={() => void retryAgentRun(run)}
               aria-label="Повторить запрос" title="Повторить запрос">
-              <ArrowClockwise size={15} />
+              <ArrowClockwise size={14} />
             </UnstyledButton>
             <Menu position="bottom-start" withinPortal>
               <Menu.Target>
                 <UnstyledButton className="turn-icon-action" aria-label="Другие действия с ответом" title="Другие действия с ответом">
-                  <DotsThree size={17} weight="bold" />
+                  <DotsThree size={16} weight="bold" />
                 </UnstyledButton>
               </Menu.Target>
               <Menu.Dropdown>
@@ -634,6 +854,10 @@ function AgentTurn({
                 )}
               </Menu.Dropdown>
             </Menu>
+            <span className="turn-model-meta" title={run.model ? `${providerName} · ${run.model}` : providerName}>
+              <ProviderIcon providerId={run.providerId} size={12} framed={false} />
+              <span>{run.model ? shortModelName(run.model) : providerName}</span>
+            </span>
           </Group>
         )}
       </div>

@@ -233,7 +233,9 @@ describe("CapabilityMatrixEngine with SQLite history", () => {
 
   afterEach(() => {
     history.close();
-    rmSync(directory, { recursive: true, force: true });
+    // Bun may retain SQLite statement handles until collection on Windows.
+    if (process.platform === "win32") Bun.gc(true);
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   });
 
   test("seeds once and immediately recommends installed specialists offline", () => {

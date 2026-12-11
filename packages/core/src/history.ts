@@ -277,6 +277,36 @@ export class History {
     return run && { run, events: this.events(id) };
   }
 
+  recentActivity(workspace: string): RunSummary[] {
+    return this.db.query<StoredValue, [string]>(`
+      SELECT r.value FROM runs AS r JOIN conversation_runs AS c ON c.run_id = r.id
+      WHERE c.workspace = ?
+      ORDER BY (r.status = 'running') DESC, COALESCE(json_extract(r.value, '$.finishedAt'), r.started_at) DESC, r.rowid DESC
+      LIMIT 50
+    `).all(workspace).map(({ value }) => JSON.parse(value));
+  }
+
+  liveDetails(id: string) {
+    // Keep transcripts, tool output and thinking out of the activity feed.
+    const pending = new Map<string, ApprovalRequest>();
+    const events = this.db.query<StoredValue, [string]>(`
+      SELECT value FROM run_events WHERE run_id = ?
+      AND json_extract(value, '$.type') IN ('approval_request', 'approval_resolved') ORDER BY seq
+    `).all(id);
+    for (const row of events) {
+      const event: RunEvent = JSON.parse(row.value);
+      if (event.type === "approval_request") pending.set(event.request.requestId, event.request);
+      if (event.type === "approval_resolved") pending.delete(event.requestId);
+    }
+    const last = this.db.query<StoredValue, [string]>(`
+      SELECT substr(json_extract(value, '$.meta.name'), 1, 200) AS value
+      FROM run_events WHERE run_id = ? AND json_extract(value, '$.type') = 'tool'
+        AND json_extract(value, '$.meta.name') IS NOT NULL
+      ORDER BY seq DESC LIMIT 1
+    `).get(id);
+    return { approvals: [...pending.values()], tool: last?.value };
+  }
+
   list(limit: number, options?: HistoryFilters): RunSummary[] {
     const workspace = options?.workspacePath;
     const scoped = workspace !== undefined;
@@ -602,12 +632,12 @@ export class History {
           entry.updatedAt,
         );
       }
-      this.saveObjectSetting("arenaRatingsMeta", { syncedAt, source });
+      this.writeSetting("arenaRatingsMeta", { syncedAt, source });
     }).immediate();
   }
 
   listArenaRatings(): { syncedAt: number | null; source: string; entries: ArenaBenchmarkEntry[] } {
-    const meta = this.objectSetting<{ syncedAt: number | null; source: string }>("arenaRatingsMeta") ?? {
+    const meta = this.readSetting<{ syncedAt: number | null; source: string }>("arenaRatingsMeta") ?? {
       syncedAt: null,
       source: "builtin-seed",
     };
@@ -690,14 +720,14 @@ export class History {
   }
 
   synapseOverrides(): Partial<Record<CapabilityDomain, DomainPreferenceOverride>> {
-    return this.objectSetting<Partial<Record<CapabilityDomain, DomainPreferenceOverride>>>("synapseOverrides") ?? {};
+    return this.readSetting<Partial<Record<CapabilityDomain, DomainPreferenceOverride>>>("synapseOverrides") ?? {};
   }
 
   setSynapseOverride(domain: CapabilityDomain, override: DomainPreferenceOverride | null): Partial<Record<CapabilityDomain, DomainPreferenceOverride>> {
     const current = { ...this.synapseOverrides() };
     if (override === null) delete current[domain];
     else current[domain] = override;
-    this.saveObjectSetting("synapseOverrides", current);
+    this.writeSetting("synapseOverrides", current);
     return current;
   }
 
@@ -808,12 +838,20 @@ export class History {
     );
   }
 
-  private objectSetting<T extends object>(key: string): T | undefined {
+  readSetting<T>(key: string): T | undefined {
     const row = this.db.query<StoredValue, [string]>("SELECT value FROM settings WHERE key = ?").get(key);
     return row ? JSON.parse(row.value) as T : undefined;
   }
 
-  private saveObjectSetting<T extends object>(key: string, value: T) {
+  replaceRevision(key: string, expected: number, value: { revision: number }): boolean {
+    return this.db.transaction(() => {
+      if ((this.readSetting<{ revision: number }>(key)?.revision ?? 0) !== expected) return false;
+      this.writeSetting(key, value);
+      return true;
+    }).immediate();
+  }
+
+  writeSetting(key: string, value: unknown) {
     this.db.run(
       "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
       [key, JSON.stringify(value)],

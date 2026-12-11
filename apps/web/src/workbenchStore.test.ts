@@ -5,15 +5,23 @@ import { parseEffortArg, resolveSupportedEfforts } from "./components/EffortPick
 import { buildJudgePrompt, extractRunReplyText } from "./components/JudgeModal";
 import { extractMentionQuery } from "./components/MentionMenu";
 import { isEnterSubmit } from "./shortcuts";
+import { activityAlerts } from "./studio/runtime";
 import type { Bridge } from "./bridge";
 import { createWorkbench } from "./workbench";
 import { matchSlashSuggestions, parseSlashInvocation } from "./slashCommands";
 import { clearTerminalSession, readLatestTerminalOutput, recordTerminalOutput, stripAnsi } from "./terminalBuffer";
 import {
   estimateContextBudget, formatDurationCompact, isSubagentRunForConversation, paneDisplayTitle,
-  resolveAccessMode, resolveLeadProvider, resolveModel, routingTargets, sortSidebarProjects,
+  resolveAccessMode, resolveLeadProvider, resolveModel, routingTargets, sortSidebarProjects, workspaceLabel,
 } from "./workbenchStore";
 import type { DockSnapshot } from "./workbenchStore";
+
+test("project labels use only the folder name on Windows and Unix", () => {
+  expect(workspaceLabel("C:\\Users\\example\\uya")).toBe("uya");
+  expect(workspaceLabel("\\\\server\\share\\uya\\")).toBe("uya");
+  expect(workspaceLabel("/work/uya/")).toBe("uya");
+  expect(workspaceLabel("/")).toBe("/");
+});
 
 const codex: Provider = {
   id: "codex", name: "Codex", kind: "cli", structured: true, terminal: true, available: true,
@@ -27,6 +35,30 @@ const ollama: Provider = {
   id: "ollama", name: "Ollama", kind: "runtime", structured: true, terminal: true, available: true,
   models: ["llama3.2:latest", "qwen2.5-coder:7b"],
 };
+
+test("studio opens globally before project selection, then targets tasks without changing drafts", () => {
+  const workbench = createWorkbench();
+  workbench.openStudio();
+  expect(workbench.store.getState().studioPage).toBe("diagnostics");
+  workbench.store.setState({ workspace: { path: "/app", name: "app" }, composer: "unfinished" });
+  workbench.openStudio();
+  expect(workbench.store.getState().studioPage).toBe("tasks");
+  workbench.openStudio("memory");
+  expect(workbench.store.getState().studioPage).toBe("memory");
+  workbench.closeStudio();
+  expect(workbench.store.getState()).toMatchObject({ studioPage: null, composer: "unfinished" });
+});
+
+test("studio alerts have stable keys without prompt, command or path content", () => {
+  const run = { id: "a", provider: "Fixture", prompt: "hidden", startedAt: 1, status: "running" as const, approvals: [] };
+  const request = {
+    requestId: "r", runId: run.id, toolName: "shell", toolKind: "shell" as const,
+    title: "hidden", command: "hidden", path: "hidden", options: [], createdAt: 2,
+  };
+  expect(activityAlerts([run])).toEqual([]);
+  expect(activityAlerts([{ ...run, approvals: [request] }])).toEqual([{ key: "a/r", message: "Fixture ждёт подтверждения" }]);
+  expect(activityAlerts([{ ...run, status: "succeeded" }])).toEqual([{ key: "a", message: "Fixture завершил работу" }]);
+});
 
 function workbenchWithRunRecorder() {
   const workbench = createWorkbench();
@@ -54,6 +86,22 @@ function workbenchWithRunRecorder() {
   workbench.store.setState({ bridge, workspace: null });
   return { workbench, requests, runs };
 }
+
+test("patch previews keep a single creation and never fall back to the open file for a broken diff", () => {
+  const workbench = createWorkbench();
+  workbench.store.setState({
+    workspace: { name: "ide", path: "/ide" }, uiMode: "agent", inspectorFilePath: "open.txt",
+  });
+  const create = "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hello\n";
+  const remove = "--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n";
+  workbench.previewDiffFromCode({ code: create + remove, language: "diff", suggestedPath: "new.txt" });
+  expect(workbench.store.getState().inspectorDiffTarget).toBeNull();
+  expect(workbench.store.getState().error).toContain("патч");
+  workbench.previewDiffFromCode({ code: create, language: "diff", suggestedPath: "new.txt" });
+  expect(workbench.store.getState().inspectorDiffTarget).toMatchObject({
+    mode: "apply", path: "new.txt", multiFiles: [{ path: "new.txt", isNewFile: true }],
+  });
+});
 
 test("an explicit lead requires an available structured provider while auto follows the priority", () => {
   const providers = [codex, claude, { ...ollama, structured: false }];
@@ -163,6 +211,7 @@ test("resolveModel allows CLI default, presets, and custom model IDs while confi
   expect(resolveModel(codex, undefined)).toBeUndefined();
   expect(resolveModel(codex, "gpt-6.2-astra")).toBe("gpt-6.2-astra");
   expect(resolveModel(codex, "custom-model-v9")).toBe("custom-model-v9");
+  expect(resolveModel({ ...codex, unlistedConfiguredModel: "stale" }, "stale")).toBeUndefined();
   expect(resolveModel(ollama, undefined)).toBe("llama3.2:latest");
   expect(resolveModel(ollama, "qwen2.5-coder:7b")).toBe("qwen2.5-coder:7b");
   expect(resolveModel(ollama, "deleted-model")).toBe("llama3.2:latest");

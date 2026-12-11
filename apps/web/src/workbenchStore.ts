@@ -120,6 +120,7 @@ export interface WorkspaceTerminalSession {
 }
 
 export interface WorkbenchState {
+  studioPage: import("./studio/navigation").StudioPage | null;
   bridge: Bridge | null;
   connectionError: string;
   connectionAttempt: number;
@@ -219,6 +220,7 @@ export function createWorkbenchStore() {
     }
   }
   return createStore<WorkbenchState>(() => ({
+    studioPage: null,
     bridge: null,
     connectionError: "",
     connectionAttempt: 0,
@@ -309,7 +311,7 @@ export type WorkbenchStore = ReturnType<typeof createWorkbenchStore>;
 export const unavailable: RpcCall = async () => { throw new Error("The local runtime is disconnected."); };
 
 export function workspaceLabel(path: string) {
-  return path.split("/").pop() || path;
+  return path.split(/[\\/]/).filter(Boolean).at(-1) || path;
 }
 
 /**
@@ -369,6 +371,7 @@ export function providerForPane(providers: Provider[], config: PaneConfig, index
 export function resolveModel(provider: Provider | undefined, configuredModel: string | undefined): string | undefined {
   if (!provider) return undefined;
   const trimmed = configuredModel?.trim() || undefined;
+  if (trimmed && trimmed === provider.unlistedConfiguredModel) return undefined;
   if (provider.kind === "runtime") {
     return trimmed && provider.models?.includes(trimmed) ? trimmed : provider.models?.[0];
   }

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MemoryIndicator } from "../studio/MemoryIndicator";
+import { VoiceInput } from "../studio/VoiceInput";
 import type { ClipboardEvent, DragEvent } from "react";
 import {
   ActionIcon, Alert, Button, Code, Group, Menu, Text, UnstyledButton,
@@ -462,6 +464,7 @@ export function UnifiedComposer() {
               </div>
             )}
 
+            <MemoryIndicator isolated={permissions.length > 0 && permissions.every((mode) => mode === "isolated")} />
             <AttachmentStrip
               contextPaths={contextPaths}
               attachments={attachments}
@@ -675,6 +678,7 @@ export function UnifiedComposer() {
               </div>
 
               <div className="composer-actions">
+                <VoiceInput />
                 <Menu position="top-end" width={236} withinPortal>
                   <Menu.Target>
                     <UnstyledButton

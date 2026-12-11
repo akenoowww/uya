@@ -48,13 +48,15 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
   if (!provider || !supported.length) return null;
 
   const activeEffort = effort && supported.includes(effort) ? effort : undefined;
-  const triggerText = activeEffort ? EFFORT_META[activeEffort].short : "Auto";
+  const triggerText = activeEffort ? EFFORT_META[activeEffort].short : "Авто";
+  const autoLabel = provider.defaultEffort ? `Авто (${EFFORT_META[provider.defaultEffort].label.toLowerCase()})` : "Авто";
+  const description = activeEffort ? EFFORT_META[activeEffort].label : autoLabel;
 
   return (
     <Combobox
       store={combobox}
       withinPortal
-      width={220}
+      width={248}
       position="bottom-start"
       onOptionSubmit={(value) => {
         onChange(value === AUTO_VALUE ? undefined : (value as EffortLevel));
@@ -69,12 +71,8 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
           pointer
           className="mantine-effort-trigger"
           data-effort-trigger={paneId}
-          aria-label={`Reasoning effort for split: ${triggerText}`}
-          title={
-            activeEffort
-              ? `Reasoning effort: ${EFFORT_META[activeEffort].label}`
-              : `Reasoning effort: Auto${provider.defaultEffort ? ` (${EFFORT_META[provider.defaultEffort].label})` : ""}`
-          }
+          aria-label={`Усилие модели · ${description}`}
+          title={`Усилие модели · ${description}`}
           leftSection={<Brain size={12} weight={activeEffort ? "duotone" : "regular"} />}
           leftSectionWidth={22}
           rightSection={<Combobox.Chevron size="xs" />}
@@ -86,14 +84,14 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
       </Combobox.Target>
 
       <Combobox.Dropdown>
-        <Combobox.Options aria-label="Reasoning efforts">
+        <Combobox.Options aria-label="Усилие модели">
           <Combobox.Option value={AUTO_VALUE} active={!activeEffort} aria-selected={!activeEffort}>
             <Group gap={6} justify="space-between" wrap="nowrap">
               <div>
                 <Text size="xs" fw={550}>
-                  Auto{provider.defaultEffort ? ` (${EFFORT_META[provider.defaultEffort].label})` : ""}
+                  {autoLabel}
                 </Text>
-                <Text size="10px" c="dimmed">Use provider default</Text>
+                <Text size="11px" c="dimmed">По умолчанию у провайдера</Text>
               </div>
               {!activeEffort && <Check size={12} weight="bold" color="var(--uya-accent-text)" />}
             </Group>
@@ -106,7 +104,7 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
                 <Group gap={6} justify="space-between" wrap="nowrap">
                   <div>
                     <Text size="xs" fw={550}>{meta.label}</Text>
-                    <Text size="10px" c="dimmed">{meta.hint}</Text>
+                    <Text size="11px" c="dimmed">{meta.hint}</Text>
                   </div>
                   {selected && <Check size={12} weight="bold" color="var(--uya-accent-text)" />}
                 </Group>

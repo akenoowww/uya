@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { fixtureLink } from "./fixture-links";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Workspace } from "./workspace";
@@ -35,13 +36,14 @@ describe("workspace files", () => {
     const sourcePath = join(project, "src/main.ts");
     await writeFile(sourcePath, "\uFEFFconsole.log('sample');\r\n");
     await chmod(sourcePath, 0o750);
+    const originalMode = (await stat(sourcePath)).mode & 0o777;
     expect(await workspace.list()).toEqual([{ path: "src", name: "src", kind: "directory" }]);
     const before = await workspace.read({ path: "src/main.ts" });
     expect(before.text).toBe("\uFEFFconsole.log('sample');\r\n");
     const saved = await workspace.write({ ...before, text: "// edited\r\n" });
     expect(saved.revision).not.toBe(before.revision);
     expect(await readFile(sourcePath, "utf8")).toBe("// edited\r\n");
-    expect((await stat(sourcePath)).mode & 0o777).toBe(0o750);
+    expect((await stat(sourcePath)).mode & 0o777).toBe(originalMode);
   });
 
   test("rejects stale and concurrent saves using the opened revision", async () => {
@@ -62,8 +64,8 @@ describe("workspace files", () => {
   test("rejects path escapes, protected paths, aliases, and non-UTF-8 files", async () => {
     const outside = join(fixture, "outside.txt");
     await writeFile(outside, "synthetic fixture");
-    await symlink(outside, join(project, "alias.txt"));
-    await symlink(fixture, join(project, "external"));
+    await fixtureLink(outside, join(project, "alias.txt"), "file");
+    await fixtureLink(fixture, join(project, "external"), "dir");
     await link(outside, join(project, "hardlink.txt"));
     await writeFile(join(project, "binary"), Buffer.from([0xff, 0x00]));
     await writeFile(join(project, ".env.example"), "PUBLIC_SAMPLE=true");
@@ -74,7 +76,9 @@ describe("workspace files", () => {
     for (const path of [".env.local", "var/ai/design.md", "providers.json", "alias.txt", "external/outside.txt", "hardlink.txt"]) {
       await expect(workspace.read({ path })).rejects.toMatchObject({ code: "FORBIDDEN" });
     }
-    expect((await workspace.list()).map(({ name }) => name)).not.toContain("alias.txt");
+    const names = (await workspace.list()).map(({ name }) => name);
+    expect(names).not.toContain("alias.txt");
+    expect(names).not.toContain("hardlink.txt");
     expect((await workspace.read({ path: ".env.example" })).text).toBe("PUBLIC_SAMPLE=true");
     await expect(workspace.read({ path: "binary" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
@@ -192,8 +196,8 @@ describe("workspace files", () => {
     const outside = join(fixture, "outside.txt");
     await writeFile(outside, "external fixture");
     await writeFile(join(project, "inside.txt"), "internal fixture");
-    await symlink(fixture, join(project, "external"), "dir");
-    await symlink(outside, join(project, "alias.txt"), "file");
+    await fixtureLink(fixture, join(project, "external"), "dir");
+    await fixtureLink(outside, join(project, "alias.txt"), "file");
     await link(outside, join(project, "linked.txt"));
     for (const path of ["../outside.txt", outside, "wrong\\path", ""]) {
       await expect(workspace.create({ path, kind: "file" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
@@ -204,7 +208,7 @@ describe("workspace files", () => {
       await expect(workspace.rename({ from: path, to: "renamed.txt" })).rejects.toMatchObject({ code: "FORBIDDEN" });
       await expect(workspace.remove({ path })).rejects.toMatchObject({ code: "FORBIDDEN" });
     }
-    for (const path of [".env.local", "external/new.txt", "alias.txt"]) {
+    for (const path of [".env.local", "external/new.txt", "alias.txt", "linked.txt"]) {
       await expect(workspace.create({ path, kind: "file" })).rejects.toMatchObject({ code: "FORBIDDEN" });
       await expect(workspace.rename({ from: "inside.txt", to: path })).rejects.toMatchObject({ code: "FORBIDDEN" });
     }
@@ -225,7 +229,7 @@ describe("workspace files", () => {
     const linkPath = join(project, "moving/nested/link.txt");
     const blockers = [
       { path: protectedPath, create: () => writeFile(protectedPath, "SYNTHETIC_FIXTURE=true") },
-      { path: linkPath, create: () => symlink(outside, linkPath, "file") },
+      { path: linkPath, create: () => fixtureLink(outside, linkPath, "file") },
       { path: linkPath, create: () => link(outside, linkPath) },
     ];
     for (const { path, create } of blockers) {
@@ -263,8 +267,8 @@ describe("workspace files", () => {
     const external = join(fixture, "external.md");
     await writeFile(external, "fixture");
     await link(external, join(project, "hardlink.md"));
-    await symlink(external, join(project, "alias.md"), "file");
-    await symlink(fixture, join(project, "external"), "dir");
+    await fixtureLink(external, join(project, "alias.md"), "file");
+    await fixtureLink(fixture, join(project, "external"), "dir");
     const depthTwelve = Array.from({ length: 12 }, (_, index) => `d${index}`).join("/");
     await mkdir(join(project, depthTwelve, "deeper"), { recursive: true });
     await writeFile(join(project, depthTwelve, "visible.md"), "");
@@ -323,9 +327,9 @@ describe("project rules", () => {
   test("skips linked and invalid UTF-8 rules", async () => {
     const external = join(fixture, "external.md");
     await writeFile(external, "fixture");
-    await symlink(external, join(project, "AGENTS.md"), "file");
+    await fixtureLink(external, join(project, "AGENTS.md"), "file");
     await link(external, join(project, "CLAUDE.md"));
-    await symlink(fixture, join(project, ".uya"), "dir");
+    await fixtureLink(fixture, join(project, ".uya"), "dir");
     await writeFile(join(project, "rules.md"), "workspace file");
     await writeFile(join(fixture, "rules.md"), "external fixture");
     await writeFile(join(project, ".cursorrules"), Buffer.from([0xff, 0x00]));

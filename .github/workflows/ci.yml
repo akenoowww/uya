@@ -104,7 +104,23 @@ jobs:
           packages/core/src/ollama.test.ts
           packages/core/src/local-runtimes.test.ts
           packages/core/src/cli-models.test.ts
+          packages/core/src/verify.test.ts
+          packages/core/src/acp-runner.test.ts
+          packages/core/src/cli-adapters.test.ts
+          packages/core/src/cli-diagnostics.test.ts
+          packages/core/src/history.test.ts
+          packages/core/src/missions.test.ts
+          packages/core/src/session-pool.test.ts
+          packages/core/src/runs.test.ts
+          packages/core/src/inspector.test.ts
+          packages/core/src/integrations.test.ts
+          packages/core/src/studio.test.ts
+          packages/core/src/tasks.test.ts
+          apps/web/src/studio/previewDocument.test.ts
+          apps/web/src/studio/TaskLive.test.ts
           apps/web/src/fileAttachments.test.ts
+          apps/web/src/modelRecovery.test.ts
+          apps/web/src/patchApply.test.ts
           apps/web/src/runStreams.test.ts
           apps/web/src/workbenchStore.test.ts
 

@@ -12,6 +12,7 @@ import { useShallow } from "zustand/react/shallow";
 import { HintTooltip } from "./Tooltip";
 import { formatShortcut, isMac } from "../shortcuts";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
+import { StudioTrigger } from "../studio/StudioTrigger";
 import { conversationKey, formatDurationCompact, workspaceLabel } from "../workbenchStore";
 
 function QuietVerifyTrigger() {
@@ -265,6 +266,7 @@ export function AgentTitlebar({
             Обновить Uya
           </Button>
         )}
+        <StudioTrigger />
         <QuietVerifyTrigger />
 
         {!sidePaneOpen && (

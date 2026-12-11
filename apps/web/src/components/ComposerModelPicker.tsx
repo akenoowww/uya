@@ -70,6 +70,11 @@ function ProviderModels({ provider, selected, selectedModel, onChoose, onRefresh
         </Group>
       </Group>
       {refreshFailed && <Text size="xs" c="var(--uya-danger)" role="status">Не удалось обновить список моделей.</Text>}
+      {provider.unlistedConfiguredModel && (
+        <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+          В списке CLI нет {provider.unlistedConfiguredModel}. В режиме «Авто» будет использована {provider.defaultModel}.
+        </Text>
+      )}
       {choices.length > 6 && (
         <TextInput
           size="xs" placeholder="Найти модель" aria-label="Найти модель" spellCheck={false}

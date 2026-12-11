@@ -22,6 +22,7 @@ import { HistoryPanel } from "./HistoryPanel";
 import { ProjectExplorer } from "./ProjectExplorer";
 import { SearchPanel } from "./SearchPanel";
 import { SettingsDialog } from "./SettingsDialog";
+import { StudioTrigger } from "./studio/StudioTrigger";
 import { formatShortcut, isMac } from "./shortcuts";
 import type { ProjectConfirmRequest, SynapseModalTab } from "./workbench";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
@@ -263,6 +264,7 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
         {onRestartToUpdate && (
           <Button color="brand" size="compact-xs" onClick={onRestartToUpdate}>Restart to Update</Button>
         )}
+        <StudioTrigger />
         <VerifyPopoverButton />
         <HintTooltip label="New model split" shortcut={formatShortcut("new-split")}>
           <ActionIcon

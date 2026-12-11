@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { fixtureLink } from "./fixture-links";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { SearchResponse } from "@ide/protocol";
@@ -141,8 +142,8 @@ for (const engine of ["native", "rg"] as const) {
       await write("oversized.txt", "needle\n" + "a".repeat(1024 * 1024));
       const outside = join(fixture, "outside.txt");
       await writeFile(outside, "needle outside");
-      await symlink(outside, join(project, "file-link.txt"), "file");
-      await symlink(fixture, join(project, "dir-link"), "dir");
+      await fixtureLink(outside, join(project, "file-link.txt"), "file");
+      await fixtureLink(fixture, join(project, "dir-link"), "dir");
       await link(outside, join(project, "hard-link.txt"));
 
       const result = await search({ query: "needle", glob: "**" });

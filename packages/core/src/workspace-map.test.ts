@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { fixtureLink } from "./fixture-links";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Workspace } from "./workspace";
@@ -47,8 +48,8 @@ test("hides protected paths, links, metadata files and excluded directories", as
   await writeTree([...paths, "src/notes.md", "providers.example.json", ".env.example"]);
   const outside = join(fixture, "outside.txt");
   await writeFile(outside, "synthetic fixture");
-  await symlink(outside, join(project, "file-link.txt"), "file");
-  await symlink(fixture, join(project, "dir-link"), "dir");
+  await fixtureLink(outside, join(project, "file-link.txt"), "file");
+  await fixtureLink(fixture, join(project, "dir-link"), "dir");
 
   const { text } = await buildWorkspaceMap(project);
   expect(text.split("\n").filter((line) => line.trimStart().startsWith("- "))).toEqual([
@@ -58,7 +59,7 @@ test("hides protected paths, links, metadata files and excluded directories", as
 
 test("omits unsafe active paths and supports new editor buffers", async () => {
   await writeTree(["src/main.ts", ".env"]);
-  await symlink(join(project, "src"), join(project, "alias"), "dir");
+  await fixtureLink(join(project, "src"), join(project, "alias"), "dir");
   for (const path of [".env", "var/ai/new.md", "../outside.txt", "/outside.txt", "src\\main.ts", "alias/main.ts", "src"]) {
     expect((await buildWorkspaceMap(project, path)).text).not.toContain("Active file");
   }

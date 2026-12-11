@@ -99,7 +99,7 @@ function ArtifactPreview({ artifact, workspacePath, rpc, deferred }: {
 
   function handleMediaError() {
     setImageState("idle");
-    setResult({ rpc, attempt, error: `Could not display the ${kind} preview.` });
+    setResult({ rpc, attempt, error: "Не удалось открыть предпросмотр файла." });
   }
 
   if (kind === "audio") {
@@ -132,7 +132,7 @@ function ArtifactPreview({ artifact, workspacePath, rpc, deferred }: {
     <>
       <UnstyledButton
         type="button"
-        aria-label={`Open full-size image ${label}`}
+        aria-label={`Открыть в полном размере · ${label}`}
         aria-haspopup="dialog"
         data-autofocus={imageState === "restore" || undefined}
         onBlur={() => {
@@ -156,7 +156,7 @@ function ArtifactPreview({ artifact, workspacePath, rpc, deferred }: {
         size="auto"
         centered
         returnFocus={false}
-        closeButtonProps={{ "aria-label": "Close image preview" }}
+        closeButtonProps={{ "aria-label": "Закрыть предпросмотр изображения" }}
       >
         <img
           src={preview.url}
@@ -201,7 +201,7 @@ export function ArtifactCard({ artifact, workspacePath, rpc, onOpenFile, onAttac
         )}
         <Group justify="space-between" gap={6}>
           {isMedia && onOpenFile ? (
-            <UnstyledButton type="button" aria-label={`Open ${path} in editor`} onClick={() => onOpenFile(path)}>
+            <UnstyledButton type="button" aria-label={`Открыть ${path} в редакторе`} onClick={() => onOpenFile(path)}>
               {pathText}
             </UnstyledButton>
           ) : pathText}

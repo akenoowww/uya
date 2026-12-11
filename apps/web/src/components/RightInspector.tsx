@@ -447,9 +447,14 @@ export function RightInspector() {
     }
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("blur", onPointerUp);
     return () => {
+      onPointerUp();
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("blur", onPointerUp);
     };
   }, []);
 
@@ -878,7 +883,9 @@ export function RightInspector() {
           if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
           event.preventDefault();
           const delta = event.key === "ArrowLeft" ? 28 : -28;
-          const next = Math.max(320, Math.min(window.innerWidth - 360, widthRef.current + delta));
+          // The inspector can be narrower than the saved preference when both sidebars are open.
+          const renderedWidth = event.currentTarget.parentElement?.offsetWidth ?? widthRef.current;
+          const next = Math.max(320, Math.min(window.innerWidth - 360, renderedWidth + delta));
           widthRef.current = next;
           setPanelWidth(next);
           try { localStorage.setItem(PANEL_WIDTH_KEY, String(next)); } catch { /* ignore */ }

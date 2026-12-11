@@ -178,6 +178,7 @@ Uya starts its own conversation history. Your project files and supported instru
 | Action | macOS | Windows |
 | --- | --- | --- |
 | Command Palette | `⌘K` | `Ctrl+K` |
+| Project Studio | `⌘⇧U` | `Ctrl+Shift+U` |
 | Quick Open File | `⌘P` | `Ctrl+P` |
 | Search Workspace (`rg`) | `⌘⇧F` | `Ctrl+Shift+F` |
 | Select Compare (classic layout toggles Broadcast) | `⌘⇧B` | `Ctrl+Shift+B` |
@@ -241,6 +242,7 @@ bun run desktop:test
 
 ## Documentation
 
+- **[Project Studio](docs/studio.md)** — Task board, bounded autopilot, opt-in project memory, activity, previews, project map, GitHub, extensions and diagnostics.
 - **[Uya Synapse](docs/synapse.md)** — Ephemeral `uya` MCP broker, Living Capability Matrix (`arena.ai` + local telemetry), Gatekeeper Missions, and Open Capability Hub.
 - **[Architecture](docs/architecture.md)** — Tauri shell, loopback Bun sidecar, ACP session pool, SQLite schema v6, and async verification flow.
 - **[Worktree Agent Arena](docs/arena.md)** — Isolated parallel coding, WIP seeding, per-slot verification, patch cross-review, and atomic winner apply.

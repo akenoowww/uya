@@ -19,6 +19,7 @@ import { useWorkbenchShortcuts } from "./shortcuts";
 import { TerminalPanel } from "./TerminalPanel";
 import { useColorScheme } from "./theme";
 import { ActivityRail, WorkbenchDialogs, WorkbenchSidebar, WorkbenchStatus, WorkbenchTitlebar } from "./WorkbenchChrome";
+import { StudioHost } from "./studio/StudioHost";
 import { WorkbenchConnection } from "./WorkbenchConnection";
 import { WorkbenchDock } from "./WorkbenchDock";
 import { createWorkbench } from "./workbench";
@@ -183,6 +184,7 @@ export function App() {
     <MantineProvider theme={uyaTheme} cssVariablesResolver={uyaCssVariablesResolver} forceColorScheme={colorScheme}>
       <WorkbenchContext.Provider value={workbench}>
         <WorkbenchConnection />
+        <StudioHost />
         <WorkbenchShell update={update} />
         <WorkbenchDialogs />
         <QuickOpenHost opened={quickOpen} onClose={() => setQuickOpen(false)} />

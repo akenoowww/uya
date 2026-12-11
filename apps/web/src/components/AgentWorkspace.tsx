@@ -16,6 +16,8 @@ import type {
 import { useShallow } from "zustand/react/shallow";
 import { ArtifactCard } from "./ArtifactCard";
 import { ChangedFilesCard } from "./ChangedFilesCard";
+import { ModelRecovery } from "./ModelRecovery";
+import { isModelFailure } from "../modelRecovery";
 import { MarkdownView } from "./MarkdownView";
 import { MissionCard } from "./MissionCard";
 import { ProviderIcon, UyaBrandMark } from "./ProviderIcon";
@@ -589,13 +591,11 @@ function InlineApprovalCard({
 
 function AgentTurn({
   detail,
-  isLastTurn,
   providers,
   missionsById,
   highlightedCallId,
 }: {
   detail: RunDetail;
-  isLastTurn: boolean;
   providers: Provider[];
   missionsById: Record<string, MissionPlan>;
   highlightedCallId: string | null;
@@ -605,10 +605,11 @@ function AgentTurn({
     previewDiffFromCode, runInTerminal, setRightPanelView, openSubagentTab,
     forkAgentThread, editPromptInComposer, retryAgentRun,
   } = useWorkbench();
-  const { cwd, rpc, gitChanges, mediaPreviews } = useWorkbenchState(useShallow((state) => ({
+  const { cwd, rpc, gitChanges, checkpoint, mediaPreviews } = useWorkbenchState(useShallow((state) => ({
     cwd: state.workspace?.path ?? null,
     rpc: state.bridge?.rpc,
-    gitChanges: state.gitChanges,
+    gitChanges: detail.run.changedFiles?.length ? state.gitChanges : undefined,
+    checkpoint: state.checkpoints.find(({ id }) => id === detail.run.checkpointId),
     mediaPreviews: state.runMediaPreviews[detail.run.id],
   })));
   const clipboard = useClipboard({ timeout: 1500 });
@@ -656,7 +657,7 @@ function AgentTurn({
     group.type === "activity" ? idx : acc
   ), -1);
   const hasActiveWorkflow = run.status === "running" && visibleGroups.at(-1)?.type === "activity";
-  const showChangedCard = run.status !== "running" && (Boolean(run.checkpointId) || (isLastTurn && gitChanges.length > 0));
+  const changedFiles = run.status !== "running" && !checkpoint?.restoredAt ? run.changedFiles : undefined;
 
   const hasBubbleAttachments = Boolean((run.attachments && run.attachments.length > 0) || (mediaPreviews && mediaPreviews.length > 0));
 
@@ -787,7 +788,7 @@ function AgentTurn({
             </Group>
           )}
 
-          {run.error && (
+          {isModelFailure(run) ? <ModelRecovery run={run} /> : run.error && (
             <Text size="xs" c="var(--uya-danger)" mt={6} role="status">{run.error}</Text>
           )}
 
@@ -804,12 +805,17 @@ function AgentTurn({
           )}
         </div>
 
-        {showChangedCard && (
+        {changedFiles && changedFiles.length > 0 && (
           <ChangedFilesCard
-            files={isLastTurn ? gitChanges : []}
-            checkpointId={run.checkpointId}
-            onReviewDiff={(path, staged) => openDiffInApp({ mode: "git", path, staged })}
-            onOpenAllChanges={() => setRightPanelView("git")}
+            files={changedFiles}
+            checkpointId={checkpoint?.id}
+            onReviewFile={({ path, status }) => {
+              const current = gitChanges?.find((file) => file.path === path && !file.staged)
+                ?? gitChanges?.find((file) => file.path === path);
+              if (current) openDiffInApp({ mode: "git", path, staged: current.staged });
+              else if (status !== "deleted") openFileInApp(path);
+              else setRightPanelView("git");
+            }}
             onRestoreCheckpoint={core.restoreCheckpoint}
           />
         )}
@@ -822,10 +828,12 @@ function AgentTurn({
                 {clipboard.copied ? <Check size={14} color="var(--uya-positive)" /> : <Copy size={14} />}
               </UnstyledButton>
             )}
-            <UnstyledButton className="turn-icon-action" onClick={() => void retryAgentRun(run)}
-              aria-label="Повторить запрос" title="Повторить запрос">
-              <ArrowClockwise size={14} />
-            </UnstyledButton>
+            {!isModelFailure(run) && (
+              <UnstyledButton className="turn-icon-action" onClick={() => void retryAgentRun(run)}
+                aria-label="Повторить запрос" title="Повторить запрос">
+                <ArrowClockwise size={14} />
+              </UnstyledButton>
+            )}
             <Menu position="bottom-start" withinPortal>
               <Menu.Target>
                 <UnstyledButton className="turn-icon-action" aria-label="Другие действия с ответом" title="Другие действия с ответом">
@@ -1177,11 +1185,10 @@ export function AgentWorkspace({ children }: { children: ReactNode }) {
           >
             {showRace ? <RaceView /> : (
               <div className="agent-thread-column">
-                {threadRuns.map((detail, idx) => (
+                {threadRuns.map((detail) => (
                   <AgentTurn
                     key={detail.run.id}
                     detail={detail}
-                    isLastTurn={idx === threadRuns.length - 1}
                     providers={providers}
                     missionsById={missionsById}
                     highlightedCallId={highlightedCallId}

@@ -413,7 +413,8 @@ test("aborting a pending approval sends cancelled and invalidates the session", 
   }, pool);
   await Promise.race([asked.promise, run]);
   controller.abort();
-  await expect(run).rejects.toMatchObject({ name: "AbortError" });
+  const failure = await run.catch((error: unknown) => error);
+  expect(failure).toMatchObject({ name: "AbortError" });
   expect(pool.stdout).toContain('\\"outcome\\":\\"cancelled\\"');
   const cancelled = pool.session;
   expect(cancelled?.child.exitCode != null || cancelled?.child.signalCode != null).toBe(true);

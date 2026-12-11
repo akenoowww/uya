@@ -93,6 +93,7 @@ function cliAdapter(
         available: Boolean(command), terminal: Boolean(command), structured: canStructure,
         models: discovered?.models.length ? discovered.models : undefined,
         defaultModel: discovered?.defaultModel,
+        ...(discovered?.unlistedConfiguredModel ? { unlistedConfiguredModel: discovered.unlistedConfiguredModel } : {}),
         supportedEfforts: discovered && (discovered.supportedEfforts ?? fallbackCliEfforts(id)),
         defaultEffort: discovered?.defaultEffort,
         modelEfforts: discovered?.modelEfforts,

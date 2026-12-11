@@ -1,6 +1,6 @@
 import type {
   ApprovalDecision, ApprovalOption, ConversationMessage, EffortLevel, ExecutionMode, FileAttachment, MediaAttachment, Provider,
-  ToolKind, ToolMeta,
+  RunSummary, ToolKind, ToolMeta,
 } from "@ide/protocol";
 
 export const effortLevels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly EffortLevel[];
@@ -72,7 +72,7 @@ export interface ProviderAdapter {
 }
 
 export class AdapterError extends Error {
-  constructor(message: string, readonly exitCode?: number) {
+  constructor(message: string, readonly exitCode?: number, readonly errorCode?: RunSummary["errorCode"]) {
     super(message);
     this.name = "AdapterError";
   }

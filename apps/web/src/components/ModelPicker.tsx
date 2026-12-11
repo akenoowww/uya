@@ -39,7 +39,8 @@ function AntigravitySplitModelPicker({ paneId, provider, configuredModel, onChan
           pointer
           className="mantine-model-trigger"
           data-model-trigger={paneId}
-          aria-label={`Model version for split: ${model ?? label}`}
+          aria-label={`Модель · ${model ?? label}`}
+          title={model ?? label}
           rightSection={<Combobox.Chevron size="xs" />}
           rightSectionWidth={20}
           onClick={() => setOpened(!opened)}
@@ -99,8 +100,8 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
   const label = activeModel
     ? shortModelName(activeModel)
     : provider.defaultModel
-      ? `Auto (${shortModelName(provider.defaultModel)})`
-      : "Default";
+      ? `Авто (${shortModelName(provider.defaultModel)})`
+      : "По умолчанию";
 
   function handleSelect(val: string) {
     onChange(val === DEFAULT_VALUE ? undefined : val.slice("model:".length));
@@ -124,8 +125,8 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
           pointer
           className="mantine-model-trigger"
           data-model-trigger={paneId}
-          aria-label={`Model version for split: ${activeModel ?? label}`}
-          title={activeModel ? `Model: ${activeModel}` : `Default CLI model${provider.defaultModel ? ` (${provider.defaultModel})` : ""}`}
+          aria-label={`Модель · ${activeModel ?? label}`}
+          title={activeModel ?? `Модель по умолчанию${provider.defaultModel ? ` (${provider.defaultModel})` : ""}`}
           rightSection={<Combobox.Chevron size="xs" />}
           rightSectionWidth={20}
           onClick={() => combobox.toggleDropdown()}
@@ -137,17 +138,17 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
       <Combobox.Dropdown>
         <Combobox.Search
           value={query}
-          aria-label="Filter models"
+          aria-label="Поиск моделей"
           onChange={(event) => setQuery(event.currentTarget.value)}
-          placeholder={isCli ? "Filter or type model ID…" : "Filter local models…"}
+          placeholder={isCli ? "Поиск или ID модели…" : "Поиск локальных моделей…"}
           leftSection={<MagnifyingGlass size={13} />}
           rightSection={onRefresh ? (
             <ActionIcon
               size="xs"
               variant="subtle"
               color="gray"
-              aria-label="Refresh models"
-              title={isCli ? "Refresh models from CLI" : "Refresh local models"}
+              aria-label="Обновить список моделей"
+              title={isCli ? "Обновить модели из CLI" : "Обновить локальные модели"}
               loading={refreshing}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
@@ -164,17 +165,19 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
           rightSectionPointerEvents={onRefresh ? "all" : "none"}
           spellCheck={false}
         />
-        <Combobox.Options aria-label="Models">
+        <Combobox.Options aria-label="Модели">
           <ScrollArea.Autosize mah={250} type="auto">
             {isCli && !trimmedQuery && (
               <Combobox.Option value={DEFAULT_VALUE} active={!activeModel} aria-selected={!activeModel}>
                 <Group gap={7} wrap="nowrap" justify="space-between">
-                  <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+                  <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
                     <Sparkle size={12} weight="duotone" color="var(--accent)" />
-                    <Text size="xs" ff="monospace" truncate="end">CLI default</Text>
-                    {provider.defaultModel && (
-                      <Text size="10px" c="dimmed" ff="monospace" truncate="end">{provider.defaultModel}</Text>
-                    )}
+                    <div style={{ minWidth: 0 }}>
+                      <Text size="xs">По умолчанию в CLI</Text>
+                      {provider.defaultModel && (
+                        <Text size="11px" c="dimmed" ff="monospace" truncate="end" title={provider.defaultModel}>{provider.defaultModel}</Text>
+                      )}
+                    </div>
                   </Group>
                   {!activeModel && <Check size={12} weight="bold" color="var(--accent)" />}
                 </Group>
@@ -197,7 +200,7 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
               <Combobox.Option value={`model:${trimmedQuery}`}>
                 <Group gap={6} wrap="nowrap">
                   <Plus size={12} weight="bold" color="var(--accent)" />
-                  <Text size="xs" c="var(--uya-accent-text)" truncate="end">Use “{trimmedQuery}”</Text>
+                  <Text size="xs" c="var(--uya-accent-text)" truncate="end" title={trimmedQuery}>Использовать «{trimmedQuery}»</Text>
                 </Group>
               </Combobox.Option>
             )}
@@ -205,8 +208,8 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
             {!filtered.length && !validCustom && (
               <Combobox.Empty>
                 {isCli && !models.length && !trimmedQuery
-                  ? "No models reported by CLI — type a model ID or refresh"
-                  : "No matching models"}
+                  ? "CLI не вернул модели. Введите ID или обновите список."
+                  : "Модели не найдены"}
               </Combobox.Empty>
             )}
           </ScrollArea.Autosize>

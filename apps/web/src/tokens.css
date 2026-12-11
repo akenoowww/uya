@@ -21,7 +21,7 @@
     --uya-gray-50: #f6f7f9;
     --uya-ink: #111215;
 
-    /* Restrained cool blue (links, focus ring, checkboxes — never purple) */
+    /* Restrained cool blue (links and checkboxes) */
     --uya-blue-300: #93c5fd;
     --uya-blue-400: #60a5fa;
     --uya-blue-500: #4c8bf5;
@@ -75,8 +75,8 @@
     --uya-accent-dark: var(--uya-blue-500);
     --uya-accent-text-light: var(--uya-blue-700);
     --uya-accent-text-dark: var(--uya-blue-400);
-    --uya-focus-ring-light: var(--uya-blue-600);
-    --uya-focus-ring-dark: var(--uya-blue-400);
+    --uya-focus-ring-light: var(--uya-gray-500);
+    --uya-focus-ring-dark: var(--uya-gray-400);
 
     --uya-positive-light: #15803d;
     --uya-positive-dark: #52c987;

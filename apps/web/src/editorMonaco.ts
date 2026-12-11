@@ -33,6 +33,7 @@ function defineWorkbenchTheme(scheme: ResolvedColorScheme) {
     inherit: true,
     rules: [],
     colors: {
+      focusBorder: p.codeLineNumber,
       "editor.background": p.background,
       "editor.foreground": p.text,
       "editor.lineHighlightBackground": p.surface,

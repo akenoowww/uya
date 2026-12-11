@@ -1,6 +1,10 @@
 import { isAbsolute } from "node:path";
 import type { RpcMethod, RpcParams } from "@ide/protocol";
 import * as z from "zod";
+import { inspectorSchemas } from "./inspector";
+import { integrationSchemas } from "./integrations-schema";
+import { taskSchemas } from "./tasks-schema";
+import { studioSchemas } from "./studio-schema";
 
 export class RpcError extends Error {
   constructor(readonly code: number, message: string) {
@@ -314,6 +318,7 @@ const missionStepOverride = z.object({
 }, { error: "Each step override must be an object." });
 
 const rpcParams: { [Method in RpcMethod]: z.ZodType<RpcParams<Method>> } = {
+  ...inspectorSchemas, ...integrationSchemas, ...taskSchemas, ...studioSchemas,
   "providers.list": z.object({ refresh: z.boolean({ error: "Refresh must be a boolean." }).optional() }),
   "providers.add": customProvider,
   "providers.update": customProvider.extend({ id: providerId }),

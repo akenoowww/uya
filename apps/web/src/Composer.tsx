@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MemoryIndicator } from "./studio/MemoryIndicator";
+import { VoiceInput } from "./studio/VoiceInput";
 import type { ClipboardEvent, DragEvent } from "react";
 import {
   ActionIcon, Alert, Badge, Button, Checkbox, Code, Group, Kbd, Menu, Paper, Select, Text, TextInput,
@@ -546,6 +548,7 @@ export function Composer() {
 
               <Group gap={6} wrap="wrap" mb={4}>
                 {contextMenu}
+                <MemoryIndicator />
                 {contextPills}
               </Group>
 
@@ -638,6 +641,7 @@ export function Composer() {
                         ? `${destinations.length} активных сплитов`
                         : selected?.provider.name ?? "Нет структурированного провайдера"}
                 </Text>
+                <VoiceInput />
                 <Button
                   type="submit"
                   size="compact-xs"

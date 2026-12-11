@@ -10,10 +10,30 @@
     outline: none;
   }
 
+  /* Text fields keep their existing border. Only keyboard actions get an inset cue. */
+  .mantine-Input-wrapper:not([data-variant="unstyled"]) {
+    --input-bd-focus: var(--uya-border-strong);
+  }
+
+  :where(button, [role="button"], a:any-link, summary, input[type="checkbox"], input[type="radio"]):focus-visible,
+  .mantine-Switch-input:focus-visible + .mantine-Switch-track {
+    outline: 1px solid var(--uya-focus-ring);
+    outline-offset: -2px;
+  }
+
   .uya-choice-option[data-combobox-selected] {
     --mantine-color-dimmed: currentColor;
     --uya-accent-text: currentColor;
     --accent: currentColor;
+  }
+
+  .model-recovery {
+    width: fit-content;
+    max-width: 100%;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--uya-border-subtle);
+    background: var(--uya-bg-shelf);
   }
 
   /* Brand mark */
@@ -284,12 +304,21 @@
   }
 
   /* Combobox triggers for compact split headers */
+  .run-pane > .panel-toolbar {
+    flex-wrap: wrap;
+    max-block-size: 45%;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
   .mantine-provider-trigger {
+    flex: 1 1 8rem;
     max-inline-size: 40%;
     min-inline-size: 0;
   }
 
   .mantine-model-trigger {
+    flex: 1 1 9rem;
     max-inline-size: 36%;
     min-inline-size: 0;
   }
@@ -298,12 +327,19 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-inline-size: 138px;
+    max-inline-size: 100%;
     display: block;
   }
 
   .mantine-effort-trigger {
-    flex-shrink: 0;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+  }
+
+  .mantine-effort-trigger button {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* ==========================================================================
@@ -469,6 +505,9 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
+    max-inline-size: 100%;
+    text-align: start;
+    overflow-wrap: anywhere;
     padding: 0;
     border: 0;
     background: transparent;
@@ -480,11 +519,15 @@
   }
 
   .markdown-link-btn:hover {
-    color: var(--uya-blue-300);
+    color: var(--uya-text-primary);
+    text-decoration-thickness: 2px;
   }
 
   .markdown-file-ref {
     display: inline;
+    max-inline-size: 100%;
+    text-align: start;
+    overflow-wrap: anywhere;
     padding: 0;
     border: 0;
     background: transparent;
@@ -498,7 +541,7 @@
   }
 
   .markdown-file-ref:hover code {
-    color: var(--uya-blue-300);
+    color: var(--uya-text-primary);
     border-color: var(--uya-accent-text);
   }
 
@@ -512,9 +555,10 @@
 
   .code-block-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 4px 8px;
     padding-block: 5px;
     padding-inline: 12px 8px;
     border-block-end: 1px solid var(--uya-border-subtle);
@@ -524,6 +568,8 @@
   }
 
   .code-block-lang {
+    min-inline-size: 0;
+    flex: 1 1 5rem;
     font-family: var(--uya-font-mono);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -993,6 +1039,7 @@
      ========================================================================== */
   .agent-shell {
     --agent-rail-width: 14.5rem;
+    --agent-chat-min: 320px;
     position: relative;
     display: flex;
     flex-direction: row;
@@ -1351,7 +1398,8 @@
     flex: 1;
     display: flex;
     flex-direction: column;
-    min-inline-size: 320px;
+    min-inline-size: var(--agent-chat-min);
+    container: chat / inline-size;
     min-block-size: 0;
     background: var(--uya-bg-canvas);
   }
@@ -2789,6 +2837,10 @@
     z-index: 20;
   }
 
+  .right-panel-slot.wide .right-panel-resizer {
+    display: none;
+  }
+
   .right-panel-resizer:hover,
   .right-panel-resizer:focus-visible {
     background: var(--uya-accent-border);
@@ -3658,6 +3710,19 @@
   }
 
   /* Responsive & Accessibility Media Queries */
+  @container chat (max-width: 530px) {
+    .agent-canvas-scroll { padding: 16px 14px 10px; }
+    .unified-composer-wrap { padding: 6px 14px 12px; }
+    .agent-user-bubble { max-inline-size: 94%; }
+  }
+
+  /* A wide inspector must still leave room for both the rail and the chat. */
+  @media (min-width: 961px) {
+    .agent-shell:has(.agent-sidebar:not([hidden])) .right-panel-slot {
+      max-inline-size: calc(100% - var(--agent-rail-width) - var(--agent-chat-min));
+    }
+  }
+
   @media (max-width: 1040px) {
     .workspace-terminal-side { flex-basis: 49%; }
     .workspace-terminal-side.wide { flex-basis: 58%; }

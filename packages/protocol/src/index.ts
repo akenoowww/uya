@@ -1,3 +1,12 @@
+import type { StudioRpc } from "./studio";
+import type { TaskRpc } from "./tasks";
+import type { InspectorRpc } from "./inspector";
+import type { IntegrationsRpc } from "./integrations";
+export type * from "./studio";
+export type * from "./tasks";
+export * from "./inspector";
+export type * from "./integrations";
+
 export { isProtectedWorkspacePath } from "./workspace-file-policy";
 
 export type EffortLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -125,6 +134,8 @@ export interface Provider {
   structuredArgs?: string[];
   models?: string[];
   defaultModel?: string;
+  /** Installed CLI reported a different catalog than its shared configuration. */
+  unlistedConfiguredModel?: string;
   supportedEfforts?: EffortLevel[];
   defaultEffort?: EffortLevel;
   modelEfforts?: Record<string, EffortLevel[]>;
@@ -217,6 +228,12 @@ export interface RunInput {
 
 export type RunStatus = "running" | "succeeded" | "failed" | "cancelled";
 
+/** Working files changed between the pre-run checkpoint and the final status. */
+export interface RunFileChange {
+  path: string;
+  status: "added" | "modified" | "deleted";
+}
+
 export interface RunSummary {
   id: string;
   conversationId?: string;
@@ -234,11 +251,13 @@ export interface RunSummary {
   ttftMs?: number;
   exitCode?: number;
   error?: string;
+  errorCode?: "model-account" | "model-unavailable";
   inputTokens?: number;
   cachedInputTokens?: number;
   outputTokens?: number;
   estimatedCostUsd?: number;
   checkpointId?: string;
+  changedFiles?: RunFileChange[];
   arenaId?: string;
   arenaSlotId?: string;
   providerSessionId?: string;
@@ -690,7 +709,7 @@ export interface MissionPlan {
 
 type Empty = Record<string, never>;
 
-export interface RpcMethods {
+export interface RpcMethods extends StudioRpc, TaskRpc, InspectorRpc, IntegrationsRpc {
   "providers.list": [{ refresh?: boolean }, Provider[]];
   "providers.add": [CustomProviderInput, Provider];
   "providers.update": [CustomProviderInput & { id: string }, Provider];

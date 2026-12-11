@@ -1,9 +1,9 @@
 import { ActionIcon, Alert, Badge, Button, Group } from "@mantine/core";
 import { ArrowClockwise, Check, Columns, FloppyDisk, GitDiff, Rows } from "@phosphor-icons/react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
 import type { RpcCall } from "@ide/protocol";
-import { applyUnifiedDiff, isUnifiedDiff } from "./patchApply";
+import { applyUnifiedDiff, isUnifiedDiff, parseUnifiedDiff, readPatchSource } from "./patchApply";
 import type { MultiFilePatchEntry } from "./patchApply";
 import { monacoThemeName, resolveColorScheme, themeTokens } from "./theme";
 import "./editor.css";
@@ -43,21 +43,32 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
   const [isNewFile, setIsNewFile] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
   const [activeFileIndex, setActiveFileIndex] = useState(0);
+  const appliedPaths = useRef(new Set<string>());
+  const selectedByPath = useRef(new Map<string, Set<number>>());
+  const edits = useRef(new Map<string, { text: string; rev: string | null }>());
+  const [manual, setManual] = useState(false);
 
-  const multiFiles = target.mode === "apply" && target.multiFiles && target.multiFiles.length > 1
-    ? target.multiFiles
-    : null;
-  const activeEntry = multiFiles ? multiFiles[Math.min(activeFileIndex, multiFiles.length - 1)] : null;
+  const entries = target.mode === "apply" ? target.multiFiles : undefined;
+  const multiFiles = entries && entries.length > 1 ? entries : null;
+  const activeEntry = entries?.[activeFileIndex];
   const activePath = activeEntry?.path ?? target.path;
   const activeCode = activeEntry?.diff ?? target.proposedCode;
   const activeLanguage = activeEntry ? "diff" : target.language;
 
   const isApply = target.mode === "apply";
+  const hunks = useMemo(() => isApply && activeCode && isUnifiedDiff(activeLanguage, activeCode)
+    ? parseUnifiedDiff(activeCode)?.hunks : undefined, [activeCode, activeLanguage, isApply]);
+  const selected = selectedByPath.current.get(activePath);
+  const skipped = selected?.size === 0;
+  const hasSelection = multiFiles?.some(({ path }) => !appliedPaths.current.has(path) && selectedByPath.current.get(path)?.size !== 0);
   const filename = activePath.split("/").at(-1) ?? activePath;
 
   useEffect(() => {
+    appliedPaths.current = new Set();
+    selectedByPath.current.clear();
+    edits.current.clear();
     setActiveFileIndex(0);
-  }, [target.path, target.proposedCode]);
+  }, [root, target.path, target.proposedCode]);
 
   useEffect(() => {
     inlineModeRef.current = inlineMode;
@@ -75,7 +86,8 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
     setLoaded(false);
     setError("");
     setWarning("");
-    setSavedBanner(false);
+    const alreadyApplied = appliedPaths.current.has(activePath);
+    setSavedBanner(alreadyApplied);
     setIsNewFile(false);
 
     const loadData = async (): Promise<{
@@ -106,24 +118,20 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
         };
       }
 
-      let fileText = "";
-      let fileRevision: string | null = null;
-      let createNew = false;
-      try {
-        const file = await api("workspace.read", { path: activePath, workspacePath: root });
-        fileText = file.text;
-        fileRevision = file.revision;
-      } catch {
-        if (activeEntry?.isNewFile) {
-          createNew = true;
-        } else {
-          throw new Error(`Could not read "${activePath}" in this workspace.`);
-        }
-      }
+      const file = await readPatchSource(api, root, activePath, !alreadyApplied && activeEntry?.isNewFile);
+      const fileText = file?.text ?? "";
+      const fileRevision = file?.revision ?? null;
+      const createNew = file === null;
+      if (alreadyApplied) return { original: fileText, modified: fileText, rev: fileRevision };
 
+      const draft = edits.current.get(activePath);
+      if (draft) {
+        if (draft.rev !== fileRevision) throw new Error("Файл изменился. Перезагрузите патч, чтобы сбросить ручные правки.");
+        return { original: fileText, modified: draft.text, rev: draft.rev, createNew };
+      }
       const proposed = activeCode ?? fileText;
       if (isUnifiedDiff(activeLanguage, proposed)) {
-        const applied = applyUnifiedDiff(fileText, proposed);
+        const applied = applyUnifiedDiff(fileText, proposed, selectedByPath.current.get(activePath));
         if (applied.ok) {
           return { original: fileText, modified: applied.text, rev: fileRevision, createNew };
         }
@@ -153,7 +161,7 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
         automaticLayout: true,
         renderSideBySide: !inlineModeRef.current,
         originalEditable: false,
-        readOnly: !isApply,
+        readOnly: !isApply || selectedByPath.current.get(activePath)?.size === 0,
         minimap: { enabled: false },
         fontFamily: themeTokens()("mono"),
         fontSize: 12.5,
@@ -163,7 +171,13 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
       });
       diffEditor.setModel({ original: originalModel, modified: modifiedModel });
       if (isApply) {
-        modifiedModel.onDidChangeContent(() => setSavedBanner(false));
+        setManual(edits.current.has(activePath));
+        modifiedModel.onDidChangeContent(() => {
+          if (!modifiedModel || !active) return;
+          edits.current.set(activePath, { text: modifiedModel.getValue(), rev: data.rev });
+          setManual(true);
+          setSavedBanner(false);
+        });
       }
       diffEditorRef.current = diffEditor;
       setLoaded(true);
@@ -184,10 +198,11 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
   ]);
 
   async function applyChanges() {
-    if (!root || !isApply || saving) return;
+    if (!root || !isApply || saving || skipped) return;
     if (!isNewFile && !revision) return;
     const modifiedText = diffEditorRef.current?.getModifiedEditor().getValue();
     if (modifiedText === undefined) return;
+    const applied = appliedPaths.current;
     setSaving(true);
     setError("");
     try {
@@ -207,6 +222,8 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
         setRevision(saved.revision);
         diffEditorRef.current?.getOriginalEditor().setValue(saved.text);
       }
+      applied.add(activePath);
+      edits.current.delete(activePath);
       setSavedBanner(true);
       onApplied?.(activePath);
     } catch (reason: unknown) {
@@ -218,25 +235,24 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
 
   async function applyAllFiles() {
     if (!root || !multiFiles || saving) return;
+    const completed = appliedPaths.current;
     setSaving(true);
     setError("");
     try {
       const planned: Array<{ path: string; createNew: boolean; text: string; revision?: string }> = [];
       for (const entry of multiFiles) {
-        let original = "";
-        let rev: string | undefined;
-        let createNew = false;
-        try {
-          const file = await api("workspace.read", { path: entry.path, workspacePath: root });
-          original = file.text;
-          rev = file.revision;
-        } catch {
-          if (entry.isNewFile) createNew = true;
-          else throw new Error(`Cannot read ${entry.path} to apply multi-file patch.`);
+        const selection = selectedByPath.current.get(entry.path);
+        if (completed.has(entry.path) || selection?.size === 0) continue;
+        const file = await readPatchSource(api, root, entry.path, entry.isNewFile);
+        if (entry.path === activePath && (file?.revision ?? null) !== revision) {
+          throw new Error(`${entry.path} changed. Reload the diff before applying.`);
         }
-        const applied = applyUnifiedDiff(original, entry.diff);
+        const draft = edits.current.get(entry.path);
+        if (draft && draft.rev !== (file?.revision ?? null)) throw new Error(entry.path + " изменился. Перезагрузите патч.");
+        const applied = applyUnifiedDiff(file?.text ?? "", entry.diff, selection);
         if (!applied.ok) throw new Error(`${entry.path}: ${applied.error}`);
-        planned.push({ path: entry.path, createNew, text: applied.text, revision: rev });
+        const edited = draft?.text;
+        planned.push({ path: entry.path, createNew: !file, text: edited ?? applied.text, revision: file?.revision });
       }
       for (const item of planned) {
         if (item.createNew) {
@@ -244,6 +260,8 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
         } else {
           await api("workspace.write", { path: item.path, text: item.text, revision: item.revision!, workspacePath: root });
         }
+        completed.add(item.path);
+        edits.current.delete(item.path);
       }
       setSavedBanner(true);
       setReloadTick((value) => value + 1);
@@ -291,7 +309,10 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
             aria-label="Reload diff"
             title="Reload diff"
             disabled={saving}
-            onClick={() => setReloadTick((value) => value + 1)}
+            onClick={() => {
+              edits.current.delete(activePath);
+              setReloadTick((value) => value + 1);
+            }}
           >
             <ArrowClockwise size={13} />
           </ActionIcon>
@@ -301,11 +322,11 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
               color="teal"
               variant="light"
               loading={saving}
-              disabled={!loaded}
+              disabled={!loaded || !!warning || !hasSelection}
               leftSection={<FloppyDisk size={13} weight="duotone" />}
               onClick={() => void applyAllFiles()}
             >
-              Apply all ({multiFiles.length})
+              Применить выбранное
             </Button>
           )}
           {isApply && (
@@ -314,7 +335,7 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
               color={savedBanner ? "teal" : "ink"}
               variant="filled"
               loading={saving}
-              disabled={!loaded || (!revision && !isNewFile)}
+              disabled={!loaded || savedBanner || skipped || (!!warning && !manual) || (!revision && !isNewFile)}
               leftSection={savedBanner ? <Check size={12} weight="bold" /> : <FloppyDisk size={13} weight="duotone" />}
               onClick={() => void applyChanges()}
             >
@@ -328,15 +349,35 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
           {multiFiles.map((entry, idx) => (
             <Button
               key={entry.path}
+              disabled={saving}
               size="compact-xs"
               variant={idx === activeFileIndex ? "light" : "subtle"}
               color={idx === activeFileIndex ? "brand" : "gray"}
               onClick={() => setActiveFileIndex(idx)}
             >
-              {entry.path}
+              {appliedPaths.current.has(entry.path) ? "✓ " : selectedByPath.current.get(entry.path)?.size === 0 ? "– " : ""}{entry.path}
             </Button>
           ))}
         </Group>
+      )}
+      {hunks && (hunks.length > 1 || multiFiles) && !appliedPaths.current.has(activePath) && (
+        <div className="patch-fragments" aria-label="Выбор изменений">
+          <span>{manual ? "Ручные правки · перезагрузите для выбора" : "Фрагменты"}</span>
+          {hunks.map((hunk, index) => <label key={index} title={hunk.lines.join("\n").slice(0, 700)}>
+            <input type="checkbox" disabled={!loaded || saving || manual} checked={selected?.has(index) ?? true}
+              onChange={(event) => {
+                const next = new Set(selected ?? hunks.keys());
+                if (event.currentTarget.checked) next.add(index);
+                else next.delete(index);
+                selectedByPath.current.set(activePath, next);
+                setLoaded(false);
+                setReloadTick((value) => value + 1);
+              }} />
+            <span>стр. {hunk.oldStart || 1}</span>
+            <b>+{hunk.lines.filter((line) => line.startsWith("+")).length}</b>
+            <i>−{hunk.lines.filter((line) => line.startsWith("-")).length}</i>
+          </label>)}
+        </div>
       )}
       {warning && <Alert color="yellow" variant="light" py={5} px={10} radius={0}>{warning}</Alert>}
       {error && <p className="editor-inline-error" role="alert">{error}</p>}

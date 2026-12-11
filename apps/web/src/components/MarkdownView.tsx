@@ -70,14 +70,14 @@ function CodeBlock({
   return (
     <div className="code-block">
       <div className="code-block-header">
-        <span className="code-block-lang">
+        <span className="code-block-lang" title={suggestedPath}>
           {multiFiles.length > 1
-            ? `${language ?? "diff"} · ${multiFiles.length} files`
+            ? `${language ?? "diff"} · файлов ${multiFiles.length}`
             : suggestedPath
-              ? `${language ?? "code"} · ${suggestedPath}`
-              : language ?? "code"}
+              ? `${language ?? "код"} · ${suggestedPath}`
+              : language ?? "код"}
         </span>
-        <Group gap={4} wrap="nowrap">
+        <Group gap={4} justify="flex-end" style={{ minWidth: 0, marginInlineStart: "auto" }}>
           {shellBlock && onRunCommand && rawCode.trim().length > 0 && (
             <Button
               size="compact-xs"
@@ -102,9 +102,9 @@ function CodeBlock({
                 suggestedPath,
                 ...(multiFiles.length > 1 ? { multiFiles } : {}),
               })}
-              aria-label={multiFiles.length > 1 ? `Предпросмотр и применение для ${multiFiles.length} файлов` : "Предпросмотр diff и применение"}
+              aria-label="Просмотреть изменения перед применением"
             >
-              {multiFiles.length > 1 ? `Diff / Применить (${multiFiles.length})` : "Diff / Применить"}
+              Просмотреть diff
             </Button>
           )}
           <Button

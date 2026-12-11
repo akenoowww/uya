@@ -34,7 +34,7 @@ const neutral: MantineColorsTuple = [
   "#18191d",
 ];
 
-/** Calm macOS / Codex / Antigravity cool blue (links, focus, active checkboxes). */
+/** Cool blue for links and active controls. */
 const brand: MantineColorsTuple = [
   "#eef5ff",
   "#d8e8ff",

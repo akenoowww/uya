@@ -2,12 +2,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { drainCliDiagnostics } from "./cli-diagnostics";
+import { drainCliDiagnostics, type CliDiagnostic } from "./cli-diagnostics";
 import { promptForCli } from "./conversation";
 import { AdapterError, type AdapterRequest, type Usage } from "./provider-adapter";
 
 export class CliResponseError extends Error {
-  constructor(message: string, readonly diagnostic?: string) {
+  constructor(message: string, readonly diagnostic?: CliDiagnostic) {
     super(message);
   }
 }
@@ -155,10 +155,12 @@ async function executeCli(request: AdapterRequest, invocation: CliInvocation, co
     const code = await close;
     signal.throwIfAborted();
     if (failure || code !== 0 || !finished) {
-      const reason = failure?.diagnostic ?? (await diagnostic)?.message ?? failure?.message;
+      const issue = failure?.diagnostic ?? await diagnostic;
+      const reason = issue?.message ?? failure?.message;
       const fallback = code === 0 ? `${provider.name} did not return a complete structured response.`
         : `${provider.name} stopped before completing the run. Check login and CLI compatibility in Terminal.`;
-      throw new AdapterError(reason ?? fallback, code ?? undefined);
+      const modelIssue = issue?.kind === "model-account" || issue?.kind === "model-unavailable" ? issue.kind : undefined;
+      throw new AdapterError(reason ?? fallback, code ?? undefined, modelIssue);
     }
   } finally {
     signal.removeEventListener("abort", terminate);

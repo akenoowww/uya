@@ -11,6 +11,10 @@ import {
   gitLog, gitStage, gitStatus, gitUnstage,
 } from "./git";
 import { History } from "./history";
+import { createTaskHandlers } from "./tasks";
+import { createInspectorHandlers } from "./inspector";
+import { createIntegrationHandlers } from "./integrations";
+import { createStudioHandlers } from "./studio";
 import type { LocalRuntimeId } from "./local-runtimes";
 import { MissionCoordinator } from "./missions";
 import { Providers } from "./providers";
@@ -46,6 +50,7 @@ function rpcHandlers(
   matrix: CapabilityMatrixEngine,
   capabilities: CapabilityHub,
   missions: MissionCoordinator,
+  lifecycle: { shutdownTasks?: () => Promise<void>; workspaceChanged?: () => void },
 ): Handlers {
   function checkWorkspace(requested: string | null) {
     if (requested !== (workspace.path ?? null)) {
@@ -59,6 +64,14 @@ function rpcHandlers(
     return root;
   }
   return {
+    ...createTaskHandlers({
+      history, runs, verify, providers, requireRoot, arenas,
+      onShutdown: (callback) => { lifecycle.shutdownTasks = callback; },
+      onWorkspaceChange: (callback) => { lifecycle.workspaceChanged = callback; },
+    }),
+    ...createInspectorHandlers(requireRoot),
+    ...createIntegrationHandlers({ requireRoot, providers, capabilities }),
+    ...createStudioHandlers(history, requireRoot),
     "providers.list": ({ refresh }) => providers.list(refresh),
     "providers.add": (params) => providers.add(params),
     "providers.update": ({ id, ...params }) => providers.update(id, params),
@@ -115,11 +128,17 @@ function rpcHandlers(
     },
     "runs.getRules": () => history.rules(),
     "runs.setRules": ({ rules }) => history.setRules(rules),
-    "workspace.open": (params) => workspace.open(params),
+    "workspace.open": async (params) => {
+      const previous = workspace.path;
+      const opened = await workspace.open(params);
+      if (previous !== opened.path) lifecycle.workspaceChanged?.();
+      return opened;
+    },
     "workspace.close": ({ path }) => {
       if (workspace.path === undefined) return null;
       checkWorkspace(path);
       workspace.close();
+      lifecycle.workspaceChanged?.();
       return null;
     },
     "workspace.list": ({ workspacePath: requestedPath, ...params }) => {
@@ -262,8 +281,9 @@ function rpcHandlers(
       return verify.start({ workspacePath: root, cwd, command, onFinish });
     },
     "verify.get": ({ id }) => verify.get(id),
-    "verify.cancel": ({ id }) => {
+    "verify.cancel": async ({ id }) => {
       verify.cancel(id);
+      await verify.wait(id);
       return null;
     },
     "prompts.list": () => workspace.listPrompts(),
@@ -472,8 +492,9 @@ export function startServer(options: ServerOptions) {
     verify,
   });
 
+  const lifecycle: { shutdownTasks?: () => Promise<void>; workspaceChanged?: () => void } = {};
   const handlers = rpcHandlers(
-    history, providers, runs, workspace, checkpoints, arenas, verify, matrix, capabilities, missions,
+    history, providers, runs, workspace, checkpoints, arenas, verify, matrix, capabilities, missions, lifecycle,
   );
   let stopping = false;
   try {
@@ -563,6 +584,7 @@ export function startServer(options: ServerOptions) {
       async close() {
         if (stopping) return;
         stopping = true;
+        await lifecycle.shutdownTasks?.();
         await missions.shutdown();
         await runs.shutdown();
         await verify.shutdown();

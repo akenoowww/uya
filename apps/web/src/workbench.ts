@@ -19,6 +19,7 @@ import {
   MAX_TEXT_ATTACHMENT_BYTES, MAX_TEXT_ATTACHMENTS, MAX_TOTAL_MEDIA_BYTES, workspaceAttachmentPath,
 } from "./fileAttachments";
 import type { ComposerFileAttachment, ComposerMediaAttachment, ImportedAttachments } from "./fileAttachments";
+import { isUnifiedDiff, parseMultiFileUnifiedDiff, parseUnifiedDiff } from "./patchApply";
 import { parseSlashInvocation } from "./slashCommands";
 import { readLatestTerminalOutput } from "./terminalBuffer";
 import {
@@ -515,17 +516,13 @@ export function createWorkbench() {
       core.reportError("Open a project folder before previewing or applying code diffs.");
       return;
     }
-    if (request.multiFiles && request.multiFiles.length > 1) {
-      openDiffInApp({
-        mode: "apply",
-        path: request.multiFiles[0].path,
-        proposedCode: request.code,
-        language: request.language,
-        multiFiles: request.multiFiles,
-      });
+    const diff = isUnifiedDiff(request.language, request.code);
+    const files = request.multiFiles ?? (diff ? parseMultiFileUnifiedDiff(request.code) : undefined);
+    if (diff && !files?.length && !parseUnifiedDiff(request.code)) {
+      core.reportError("Не удалось разобрать патч целиком. Поддерживаются создание и изменение текстовых файлов без удаления и переименования.");
       return;
     }
-    const targetPath = request.suggestedPath ?? state.inspectorFilePath ?? state.dock.filePath;
+    const targetPath = files?.[0]?.path ?? request.suggestedPath ?? state.inspectorFilePath ?? state.dock.filePath;
     if (!targetPath) {
       core.reportError("Open a target file in the editor (or include its path) to preview this diff.");
       return;
@@ -535,6 +532,7 @@ export function createWorkbench() {
       path: targetPath,
       proposedCode: request.code,
       language: request.language,
+      multiFiles: files,
     });
   }
 
@@ -1400,7 +1398,7 @@ export function createWorkbench() {
         includeWorkspaceMap: root && state.includeWorkspaceMap ? true : undefined,
         activeFilePath: root ? state.dock.filePath : undefined,
         createCheckpoint: root && accessMode === "agent" ? true : undefined,
-        includeProjectRules: includeProjectRules && projectRules.length > 0 ? true : undefined,
+        includeProjectRules: projectRules.length > 0 ? includeProjectRules : undefined,
         prompt,
         contextPaths: sentSnapshot.contextPaths,
         attachments: sentSnapshot.attachments.length ? sentSnapshot.attachments : undefined,
@@ -1531,7 +1529,7 @@ export function createWorkbench() {
           arenaId: activeArenaId,
           arenaSlotId,
           broadcastGroupId,
-          includeProjectRules: includeProjectRules && projectRules.length > 0 ? true : undefined,
+          includeProjectRules: projectRules.length > 0 ? includeProjectRules : undefined,
           prompt,
           contextPaths: sentSnapshot.contextPaths,
           attachments: sentSnapshot.attachments.length ? sentSnapshot.attachments : undefined,
@@ -1826,13 +1824,18 @@ export function createWorkbench() {
     });
   }
 
-  async function retryAgentRun(run: RunSummary) {
+  async function retryAgentRun(run: RunSummary, replacementModel?: string) {
     const promptText = run.prompt?.trim() ?? "";
     const attachments = run.attachments ?? [];
     if (!promptText && !attachments.length) return;
     const { providers } = store.getState();
-    if (!resolveLeadProvider(providers, run.providerId)) {
+    const provider = resolveLeadProvider(providers, run.providerId);
+    if (!provider) {
       core.reportError(unavailableProviderMessage(providers, run.providerId));
+      return;
+    }
+    if (replacementModel && !provider.models?.includes(replacementModel)) {
+      core.reportError("Список моделей изменился. Выберите доступную модель.");
       return;
     }
     const workspaceFiles = attachments.map(workspaceAttachmentPath)
@@ -1852,7 +1855,7 @@ export function createWorkbench() {
       skipDraftContext: true,
       contextPathsOverride: workspaceFiles,
       providerIdOverride: run.providerId,
-      modelOverride: run.model,
+      modelOverride: replacementModel ?? run.model,
       effortOverride: run.effort,
       accessModeOverride: run.accessMode,
     });
@@ -1978,7 +1981,7 @@ export function createWorkbench() {
             arenaId: activeArenaId,
             arenaSlotId,
             broadcastGroupId,
-            includeProjectRules: includeProjectRules && projectRules.length > 0 ? true : undefined,
+            includeProjectRules: projectRules.length > 0 ? includeProjectRules : undefined,
             prompt,
             contextPaths: activeContextPaths,
             attachments: activeAttachments.length ? activeAttachments : undefined,
@@ -2102,7 +2105,7 @@ export function createWorkbench() {
         includeWorkspaceMap: root && includeWorkspaceMap ? true : undefined,
         activeFilePath: root ? (state.inspectorFilePath ?? state.dock.filePath) : undefined,
         createCheckpoint: root && accessMode === "agent" ? true : undefined,
-        includeProjectRules: includeProjectRules && projectRules.length > 0 ? true : undefined,
+        includeProjectRules: projectRules.length > 0 ? includeProjectRules : undefined,
         prompt,
         contextPaths: activeContextPaths,
         attachments: activeAttachments.length ? activeAttachments : undefined,
@@ -2347,6 +2350,10 @@ export function createWorkbench() {
 
   return {
     store, core, dock, settings, projectConfirm, judgeDialog, synapseDialog, teamDialog, filePickerFallback,
+    openStudio: (page?: import("./studio/navigation").StudioPage) => store.setState((state) => ({
+      studioPage: page ?? (state.workspace ? "tasks" : "diagnostics"),
+    })),
+    closeStudio: () => store.setState({ studioPage: null }),
     pickProject, closeProject, openHistory, openPromptLibrary, resumeConversation, forkConversationToSplit,
     renameConversation, forkAgentThread, editPromptInComposer, retryAgentRun,
     applyPrompt, sendPrompt, sendToPane, sendAgentMessage, startNewThread, startNewThreadInProject, openThread, cancelActiveAgentRuns,

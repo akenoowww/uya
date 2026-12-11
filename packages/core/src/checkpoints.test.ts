@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { CheckpointManager } from "./checkpoints";
@@ -34,7 +34,7 @@ function git(args: string[], input?: string) {
   }
   return execFileSync("git", args, {
     cwd: root, encoding: "utf8", input, timeout: 8000,
-    env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+    env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(fixture, ".gitconfig"), GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
   });
 }
 
@@ -87,6 +87,7 @@ test("restores a plain workspace byte-for-byte and leaves protected and excluded
   await write(".env", "SYNTHETIC_FIXTURE=after\n");
   await write(".env.local", "SYNTHETIC_FIXTURE=new\n");
   await write("node_modules/excluded.txt", "After");
+  await manager.finalizeRun(checkpoint.id, root);
   const result = await manager.restore(checkpoint.id, root);
   expect(result.id).toBe(checkpoint.id);
   expect(result.restoredFiles.sort()).toEqual(["deep/folder/deleted.txt", "edited.bin"]);
@@ -100,6 +101,58 @@ test("restores a plain workspace byte-for-byte and leaves protected and excluded
   expect(await read("node_modules/excluded.txt")).toEqual(Buffer.from("After"));
   expect((await manager.list(root))[0]?.restoredAt).toBeGreaterThanOrEqual(checkpoint.createdAt);
   expect(await manager.restore(checkpoint.id, root)).toEqual({ id: checkpoint.id, restoredFiles: [], removedFiles: [] });
+});
+
+test("run changes exclude existing Git edits and undo only touches the recorded working files", async () => {
+  initGit();
+  await write("untouched.txt", "original");
+  await write("modified.txt", "original");
+  await write("deleted.txt", "original");
+  advanceHead();
+  await write("untouched.txt", "pre-existing");
+  await write("untracked.txt", "pre-existing");
+  await write("modified.txt", "staged");
+  git(["add", "--", "modified.txt"]);
+  await write("modified.txt", "pre-existing");
+
+  const noOp = await manager.create(root, { label: "Failed", runId: "failed" });
+  expect(await manager.finalizeRun(noOp.id, root)).toEqual([]);
+  const checkpoint = await manager.create(root, { label: "Edited", runId: "edited" });
+  await write("added.txt", "created");
+  await write("modified.txt", "changed");
+  await rm(join(root, "deleted.txt"));
+  expect(await manager.finalizeRun(checkpoint.id, root)).toEqual([
+    { path: "added.txt", status: "added" },
+    { path: "deleted.txt", status: "deleted" },
+    { path: "modified.txt", status: "modified" },
+  ]);
+  await write("later.txt", "later");
+  await write("untouched.txt", "later");
+  const index = git(["ls-files", "--stage"]);
+  expect(await manager.restore(noOp.id, root)).toEqual({ id: noOp.id, restoredFiles: [], removedFiles: [] });
+  expect(await read("modified.txt")).toEqual(Buffer.from("changed"));
+  const result = await manager.restore(checkpoint.id, root);
+  expect(result.restoredFiles.sort()).toEqual(["deleted.txt", "modified.txt"]);
+  expect(result.removedFiles).toEqual(["added.txt"]);
+  expect(await read("modified.txt")).toEqual(Buffer.from("pre-existing"));
+  expect(await read("untouched.txt")).toEqual(Buffer.from("later"));
+  expect(await read("later.txt")).toEqual(Buffer.from("later"));
+  expect(await read("untracked.txt")).toEqual(Buffer.from("pre-existing"));
+  expect(git(["ls-files", "--stage"])).toBe(index);
+});
+
+test("undo refuses unverified runs and checks all post-run versions before writing anything", async () => {
+  await write("a.txt", "before");
+  const checkpoint = await manager.create(root, { label: "Before run", runId: "run" });
+  await write("a.txt", "agent");
+  await write("b.txt", "agent");
+  await expect(manager.restore(checkpoint.id, root)).rejects.toMatchObject({ code: "CONFLICT" });
+  await manager.finalizeRun(checkpoint.id, root);
+  await write("b.txt", "later");
+  await expect(manager.restore(checkpoint.id, root)).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(await read("a.txt")).toEqual(Buffer.from("agent"));
+  expect(await read("b.txt")).toEqual(Buffer.from("later"));
+  expect(history.getCheckpoint(checkpoint.id)?.summary.restoredAt).toBeUndefined();
 });
 
 test("restores clean, staged, and untracked Git working files while preserving protected and ignored files", async () => {

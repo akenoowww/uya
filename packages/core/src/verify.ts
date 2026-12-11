@@ -1,5 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { VerifyPreset, VerifyRun } from "@ide/protocol";
 import { cliEnv } from "./agents";
@@ -137,11 +138,26 @@ function killProcessGroup(pid: number | undefined): boolean {
   }
 }
 
-function terminate(child: ChildProcess) {
+async function terminate(child: ChildProcess): Promise<void> {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (killProcessGroup(child.pid)) return;
-  if (process.platform === "win32") child.kill();
-  else child.kill("SIGKILL");
+  if (process.platform !== "win32") {
+    child.kill("SIGKILL");
+    return;
+  }
+
+  // Keep cmd.exe alive until taskkill has located its descendants.
+  const pid = String(child.pid);
+  const taskkill = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+  const stopped = await new Promise<boolean>((resolve) => {
+    execFile(taskkill, ["/T", "/F", "/PID", pid], {
+      windowsHide: true, timeout: 3000, env: cliEnv({}),
+    }, (error) => resolve(!error));
+  }).catch(() => false);
+  if (!stopped && child.exitCode === null && child.signalCode === null) {
+    child.kill();
+    throw new Error("Windows could not stop the entire command tree.");
+  }
 }
 
 function utf8Prefix(text: string, byteLimit: number): string {
@@ -189,13 +205,17 @@ function snapshot(run: VerifyRun): VerifyRun {
 function runCommand(run: VerifyRun, onClose: () => void): ActiveVerify {
   const child = spawnVerify(run.cwd, run.command);
   const capture = captureOutput(run);
+  let stopping: Promise<void> | undefined;
   const stop = (status: "failed" | "cancelled", note?: string) => {
     if (run.status !== "running") return;
     clearTimeout(timer);
     finishRun(run, status, null, note);
-    terminate(child);
-    child.stdout?.destroy();
-    child.stderr?.destroy();
+    stopping = terminate(child).catch(() => {
+      finishRun(run, "failed", null, "Could not confirm that all verification processes stopped.");
+    }).finally(() => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    });
   };
   const timer = setTimeout(
     () => stop("failed", `Verification timed out after ${VERIFY_TIMEOUT_MS / 1_000} seconds.`),
@@ -207,8 +227,9 @@ function runCommand(run: VerifyRun, onClose: () => void): ActiveVerify {
       // Descendants can retain the output pipes after the shell has exited.
       if (run.status === "running") killProcessGroup(child.pid);
     });
-    child.once("close", (code) => {
+    child.once("close", async (code) => {
       clearTimeout(timer);
+      if (stopping) await stopping;
       if (run.status === "running") finishRun(run, code === 0 ? "passed" : "failed", code ?? null);
       onClose();
       resolve();

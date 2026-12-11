@@ -64,7 +64,7 @@ export async function connect(): Promise<Bridge> {
       });
       if (!response.ok) throw new Error("The local runtime could not complete the request.");
       const envelope = await response.json();
-      if (envelope.error) throw new Error(envelope.error.message);
+      if (envelope.error) throw Object.assign(new Error(envelope.error.message), { code: envelope.error.code });
       return envelope.result;
     },
     subscribe(id, after, onEvent, onClose) {

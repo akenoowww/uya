@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button, Group, Text, UnstyledButton } from "@mantine/core";
 import { ArrowCounterClockwise, CaretDown, CaretUp, GitDiff } from "@phosphor-icons/react";
-import type { GitFileChange } from "@ide/protocol";
+import type { RunFileChange } from "@ide/protocol";
 
 function filePluralRu(count: number): string {
   const mod10 = count % 10;
@@ -11,15 +11,12 @@ function filePluralRu(count: number): string {
   return `${count} файлов`;
 }
 
-function statusTag(status: GitFileChange["status"]): { label: string; color: string } {
+function statusTag(status: RunFileChange["status"]): { label: string; color: string } {
   switch (status) {
     case "added":
-    case "untracked":
       return { label: "A", color: "var(--uya-positive)" };
     case "deleted":
       return { label: "D", color: "var(--uya-danger)" };
-    case "renamed":
-      return { label: "R", color: "var(--uya-accent-text)" };
     default:
       return { label: "M", color: "var(--uya-warning)" };
   }
@@ -28,21 +25,19 @@ function statusTag(status: GitFileChange["status"]): { label: string; color: str
 export function ChangedFilesCard({
   files,
   checkpointId,
-  onReviewDiff,
-  onOpenAllChanges,
+  onReviewFile,
   onRestoreCheckpoint,
 }: {
-  files: readonly GitFileChange[];
+  files: readonly RunFileChange[];
   checkpointId?: string;
-  onReviewDiff: (path: string, staged: boolean) => void;
-  onOpenAllChanges: () => void;
+  onReviewFile: (file: RunFileChange) => void;
   onRestoreCheckpoint?: (checkpointId: string) => Promise<void> | void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [confirmUndo, setConfirmUndo] = useState(false);
   const [restoring, setRestoring] = useState(false);
 
-  if (files.length === 0 && !checkpointId) return null;
+  if (files.length === 0) return null;
 
   const visible = expanded ? files : files.slice(0, 3);
   const hiddenCount = Math.max(0, files.length - visible.length);
@@ -56,10 +51,10 @@ export function ChangedFilesCard({
           </span>
           <div style={{ minWidth: 0 }}>
             <Text size="12px" fw={560} c="var(--uya-text-primary)">
-              {files.length > 0 ? `Изменено ${filePluralRu(files.length)}` : "Чекпоинт перед правками сохранён"}
+              Изменено {filePluralRu(files.length)}
             </Text>
             <Text size="11px" c="dimmed">
-              {checkpointId ? "Можно безопасно откатить" : "Рабочее дерево Git"}
+              За время этого запуска
             </Text>
           </div>
         </Group>
@@ -102,19 +97,15 @@ export function ChangedFilesCard({
             )
           )}
 
-          {files.length > 0 && (
-            <Button
-              size="compact-xs"
-              variant="default"
-              className="changed-files-review-btn"
-              onClick={() => {
-                if (files[0]) onReviewDiff(files[0].path, files[0].staged);
-                else onOpenAllChanges();
-              }}
-            >
-              Просмотреть изменения
-            </Button>
-          )}
+          <Button
+            size="compact-xs"
+            variant="default"
+            className="changed-files-review-btn"
+            title="Открыть текущие изменения Git или файл"
+            onClick={() => onReviewFile(files[0])}
+          >
+            Просмотреть изменения
+          </Button>
         </Group>
       </div>
 
@@ -124,9 +115,9 @@ export function ChangedFilesCard({
             const tag = statusTag(file.status);
             return (
               <UnstyledButton
-                key={`${file.staged ? "s" : "w"}:${file.path}`}
+                key={file.path}
                 className="changed-file-row"
-                onClick={() => onReviewDiff(file.path, file.staged)}
+                onClick={() => onReviewFile(file)}
               >
                 <Text size="12px" ff="monospace" c="dimmed" truncate="end" style={{ flex: 1, minWidth: 0 }}>
                   {file.path}

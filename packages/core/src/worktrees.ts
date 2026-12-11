@@ -268,7 +268,7 @@ async function temporaryCopy(source: RegularFile, directory: string): Promise<st
 
 type Change = { path: string; status: GitFileStatus; previous?: string; regular: boolean };
 type Changes = { tracked: Change[]; untracked: Change[]; blocked: Set<string> };
-type Inspection = { repo: GitRepository; prefix: string; changes: Changes };
+type Inspection = { repo: GitRepository; prefix: string; changes: Changes; counts: Map<string, Counts> };
 
 const statusByLetter: Partial<Record<string, GitFileStatus>> = {
   M: "modified", T: "modified", U: "modified", A: "added", D: "deleted", R: "renamed", C: "added",
@@ -402,12 +402,22 @@ function untrackedDiff(repo: GitRepository, path: string, flags: string[], allow
   return git(repo, [...diffFlags, "--no-index", ...flags, "--", "/dev/null", path], { allowDiff: true, allowTruncation });
 }
 
-async function fileStats({ repo, prefix, changes }: Inspection, base: string): Promise<ArenaSlotFileStat[]> {
+async function inspectChanges(repo: GitRepository, prefix: string, base: string): Promise<Inspection> {
+  const changes = await scanChanges(repo, prefix, base);
   const counts = new Map<string, Counts>();
   for (const specs of pathspecBatches(changes.tracked.filter((change) => change.regular).map(changePaths))) {
     const { stdout } = await git(repo, [...diffFlags, "--numstat", "-z", ...renameFlags, base, "--", ...specs]);
     for (const [path, count] of numstats(stdout)) counts.set(path, count);
   }
+  // With index refresh disabled, --raw also reports stat-only changes. --numstat
+  // omits files whose contents normalize to the same blob, including LF/CRLF.
+  // Keep zero-count entries (mode or binary changes) and all unsafe candidates.
+  changes.tracked = changes.tracked.filter(({ regular, status, path }) =>
+    !regular || status !== "modified" || counts.has(path));
+  return { repo, prefix, changes, counts };
+}
+
+async function fileStats({ repo, prefix, changes, counts }: Inspection): Promise<ArenaSlotFileStat[]> {
   const files = new Map<string, ArenaSlotFileStat>();
   for (const { path, status } of changes.tracked) {
     files.set(path, { path: path.slice(prefix.length), status, ...(counts.get(path) ?? zeroCounts) });
@@ -937,7 +947,7 @@ export class WorktreeArenaManager {
         if (project.prefix) await ensureParents(checkout, safePath(project.prefix.slice(0, -1)));
         if (wip && index === 0) {
           const inspection = await this.inspect(arena, slot);
-          const stats = await fileStats(inspection, arena.baseCommit);
+          const stats = await fileStats(inspection);
           for (const item of arena.slots) Object.assign(item, slotStats(stats.map((file) => ({ ...file }))));
         }
       }
@@ -967,13 +977,13 @@ export class WorktreeArenaManager {
     if (resolve(topLevel) !== checkout || resolve(common) !== resolve(expected)) {
       throw new WorkspaceError("FORBIDDEN", "The arena worktree has moved.");
     }
-    return { repo, prefix: project.prefix, changes: await scanChanges(repo, project.prefix, arena.baseCommit) };
+    return inspectChanges(repo, project.prefix, arena.baseCommit);
   }
 
   private async refresh(arenaId: string, slotId: string, nextStatus?: ArenaSlot["status"]) {
     const arena = this.requireArena(arenaId);
     const inspection = await this.inspect(arena, arenaSlot(arena, slotId));
-    const files = await fileStats(inspection, arena.baseCommit);
+    const files = await fileStats(inspection);
     const latest = this.requireArena(arenaId);
     const slot = arenaSlot(latest, slotId);
     return { arena: this.saveSlot(latest, { ...slot, ...slotStats(files), status: nextStatus ?? slot.status }), inspection };

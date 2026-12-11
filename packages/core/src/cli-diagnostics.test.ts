@@ -28,6 +28,13 @@ test("returns fixed diagnostics without reflecting raw messages or custom argume
   expect(classifyCliDiagnostic(`Unclassified failure. Debug value: ${syntheticMarker}`)).toBeUndefined();
 });
 
+test("distinguishes ChatGPT model restrictions without leaking the raw CLI message", () => {
+  const issue = classifyCliDiagnostic("The 'private-name' model is not supported when using Codex with a ChatGPT account.");
+  expect(issue?.kind).toBe("model-account");
+  expect(issue?.message).toContain("ChatGPT");
+  expect(issue?.message).not.toContain("private-name");
+});
+
 test("recognizes useful failure classes from CLI error syntax", () => {
   const examples = [
     ["Access token expired. Use the CLI login.", "authentication"],
@@ -72,10 +79,20 @@ test("preserves startup errors and avoids classifying messages created by concat
 
 test("structured CLI failures surface a safe diagnostic after draining the actual stderr pipe", async () => {
   const directory = await mkdtemp(join(tmpdir(), "uya-diagnostic-test-"));
-  const command = join(directory, "claude-fixture");
+  const command = join(directory, process.platform === "win32" ? "claude-fixture.cmd" : "claude-fixture");
   const syntheticMarker = "fixture-value-that-must-stay-private";
   try {
-    await writeFile(command, `#!/bin/sh
+    if (process.platform === "win32") {
+      await writeFile(join(directory, "fixture.js"), `
+const i = process.argv.indexOf("--effort");
+if (i === -1 || process.argv[i + 1] !== "medium") process.exit(3);
+await Bun.stdin.text();
+await Bun.write(Bun.stderr, "x".repeat(1024 * 1024) + "\\nerror: unknown option '--effort'\\n${syntheticMarker}\\n");
+process.exit(2);
+`);
+      await writeFile(command, `@echo off\r\n"${process.execPath}" --no-env-file "%~dp0fixture.js" %*\r\nexit /b %errorlevel%\r\n`);
+    } else {
+      await writeFile(command, `#!/bin/sh
 case " $* " in *" --effort medium "*) ;; *) exit 3;; esac
 /bin/cat >/dev/null
 /bin/dd if=/dev/zero bs=65536 count=16 >&2 2>/dev/null
@@ -83,6 +100,7 @@ printf '%s\\n' "error: unknown option '--effort'" >&2
 printf '%s\\n' '${syntheticMarker}' >&2
 exit 2
 `, { mode: 0o700 });
+    }
 
     const raw: string[] = [];
     const agent = new ProviderRegistry().run({

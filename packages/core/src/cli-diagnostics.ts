@@ -53,12 +53,19 @@ const diagnoses = [
     message: "The CLI was denied access to a required resource. Check provider access and local permissions in Terminal.",
   },
   {
+    kind: "model-account",
+    patterns: [
+      /\bmodel is not supported when using Codex with a ChatGPT account\b/i,
+    ],
+    message: "Codex не поддерживает эту модель при входе через ChatGPT. Выберите другую модель.",
+  },
+  {
     kind: "model-unavailable",
     patterns: [
       /\b(?:model[_ -]not[_ -]found|invalid[_ -]model)\b/i,
       /\bmodel\b[^\r\n]{0,140}\b(?:does not exist|is not available|is unavailable|is not supported|was not found)\b/i,
     ],
-    message: "The CLI could not use the selected model. Check model availability or choose another model.",
+    message: "Выбранная модель недоступна. Проверьте доступ или выберите другую модель.",
   },
   {
     kind: "context-limit",

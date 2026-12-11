@@ -1,14 +1,18 @@
-import { execFileSync } from "node:child_process";
-import { access, link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { devNull, tmpdir } from "node:os";
+import { execFile } from "node:child_process";
+import { access, link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { fixtureLink } from "./fixture-links";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { gitBranches, gitCheckout, gitCommit, gitCreateBranch, gitDiff, gitDiscard, gitLog, gitStage, gitStatus, gitUnstage } from "./git";
 
 let root: string;
 
-function git(...args: string[]) {
-  return execFileSync("git", [
+const runGit = promisify(execFile);
+
+function gitCommand(...args: string[]) {
+  return ["git", [
     "-c", "user.name=Uya Fixture",
     "-c", "user.email=fixture@example.test",
     "-c", "commit.gpgSign=false",
@@ -17,23 +21,28 @@ function git(...args: string[]) {
     cwd: root,
     timeout: 8000,
     encoding: "utf8",
-    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
-  });
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, ".git", "fixture.gitconfig"), GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+  }] as const;
+}
+
+async function git(...args: string[]): Promise<string> {
+  return (await runGit(...gitCommand(...args))).stdout;
 }
 
 async function commitFiles(files: Record<string, string>) {
   for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text);
-  git("add", "--all");
-  git("commit", "-qm", "Fixture baseline");
+  await git("add", "--all");
+  await git("commit", "-qm", "Fixture baseline");
 }
 
 beforeEach(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "uya-git-")));
-  git("init", "-q", "--initial-branch=main", "--template=");
+  await git("init", "-q", "--initial-branch=main", "--template=");
+  await git("config", "core.autocrlf", "false");
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 60 });
 });
 
 describe("git status", () => {
@@ -57,9 +66,9 @@ describe("git status", () => {
     });
     await writeFile(join(root, "both.txt"), "index\n");
     await writeFile(join(root, "add.txt"), "added\n");
-    git("add", "--", "both.txt", "add.txt");
+    await git("add", "--", "both.txt", "add.txt");
     await writeFile(join(root, "both.txt"), "working copy\n");
-    git("mv", "--", "before name.txt", "after name.txt");
+    await git("mv", "--", "before name.txt", "after name.txt");
     await rm(join(root, "delete.txt"));
     await mkdir(join(root, "nested"));
     await writeFile(join(root, "nested/ untracked.txt"), "local only\n");
@@ -80,14 +89,14 @@ describe("git status", () => {
 
   test("reports upstream divergence and handles a detached head", async () => {
     await commitFiles({ "readme.md": "fixture\n" });
-    git("branch", "upstream");
-    git("commit", "-qm", "Main", "--allow-empty");
-    git("switch", "-q", "upstream");
-    git("commit", "-qm", "Upstream", "--allow-empty");
-    git("switch", "-q", "main");
-    git("branch", "--set-upstream-to=upstream", "main");
+    await git("branch", "upstream");
+    await git("commit", "-qm", "Main", "--allow-empty");
+    await git("switch", "-q", "upstream");
+    await git("commit", "-qm", "Upstream", "--allow-empty");
+    await git("switch", "-q", "main");
+    await git("branch", "--set-upstream-to=upstream", "main");
     expect(await gitStatus(root)).toEqual({ isRepo: true, branch: "main", ahead: 1, behind: 1, changes: [] });
-    git("switch", "-q", "--detach");
+    await git("switch", "-q", "--detach");
     expect(await gitStatus(root)).toEqual({ isRepo: true, changes: [] });
   });
 });
@@ -97,7 +106,7 @@ describe("git diff", () => {
     const path = "note [draft].md";
     await commitFiles({ [path]: "HEAD version\n" });
     await writeFile(join(root, path), "index version\n");
-    git("--literal-pathspecs", "add", "--", path);
+    await git("--literal-pathspecs", "add", "--", path);
     await writeFile(join(root, path), "working version\n");
 
     const staged = await gitDiff(root, { path, staged: true });
@@ -115,18 +124,18 @@ describe("git diff", () => {
   test("provides empty text for absent sides of additions and deletions", async () => {
     const added = "added.md";
     await writeFile(join(root, added), "new in an unborn branch\n");
-    git("add", "--", added);
+    await git("add", "--", added);
     expect(await gitDiff(root, { path: added, staged: true })).toMatchObject({
       path: added, staged: true, original: "", modified: "new in an unborn branch\n",
       diff: expect.stringContaining("+new in an unborn branch\n"),
     });
-    git("commit", "-qm", "Fixture baseline");
+    await git("commit", "-qm", "Fixture baseline");
     await rm(join(root, added));
     expect(await gitDiff(root, { path: added })).toMatchObject({
       path: added, original: "new in an unborn branch\n", modified: "",
       diff: expect.stringContaining("-new in an unborn branch\n"),
     });
-    git("add", "--", added);
+    await git("add", "--", added);
     expect(await gitDiff(root, { path: added, staged: true })).toMatchObject({
       path: added, original: "new in an unborn branch\n", modified: "",
       diff: expect.stringContaining("-new in an unborn branch\n"),
@@ -181,11 +190,11 @@ describe("git diff", () => {
 
   test("does not invoke configured diff drivers or clean filters", async () => {
     await commitFiles({ ".gitattributes": "*.txt diff=fixture filter=fixture\n", "note.txt": "baseline\n" });
-    git("config", "--local", "diff.fixture.command", "uya-fixture-diff-driver-does-not-exist");
-    git("config", "--local", "diff.fixture.textconv", "uya-fixture-textconv-does-not-exist");
-    git("config", "--local", "filter.fixture.clean", "uya-fixture-clean-filter-does-not-exist");
-    git("config", "--local", "filter.fixture.process", "uya-fixture-process-filter-does-not-exist");
-    git("config", "--local", "filter.fixture.required", "true");
+    await git("config", "--local", "diff.fixture.command", "uya-fixture-diff-driver-does-not-exist");
+    await git("config", "--local", "diff.fixture.textconv", "uya-fixture-textconv-does-not-exist");
+    await git("config", "--local", "filter.fixture.clean", "uya-fixture-clean-filter-does-not-exist");
+    await git("config", "--local", "filter.fixture.process", "uya-fixture-process-filter-does-not-exist");
+    await git("config", "--local", "filter.fixture.required", "true");
     await writeFile(join(root, "note.txt"), "changed\n");
     expect((await gitStatus(root)).changes).toEqual([{ path: "note.txt", status: "modified", staged: false }]);
     expect((await gitDiff(root, { path: "note.txt" })).diff).toContain("-baseline\n+changed\n");
@@ -203,7 +212,7 @@ describe("Git path protection", () => {
     await writeFile(join(root, ".env"), "SYNTHETIC_FIXTURE=staged\n");
     await writeFile(join(root, "var/ai/note.md"), "restricted fixture staged\n");
     await writeFile(join(root, "readme.md"), "public index\n");
-    git("add", "--all");
+    await git("add", "--all");
     await writeFile(join(root, ".env"), "SYNTHETIC_FIXTURE=working\n");
     await writeFile(join(root, "var/ai/note.md"), "restricted fixture working\n");
     await writeFile(join(root, "readme.md"), "public working\n");
@@ -226,8 +235,8 @@ describe("Git path protection", () => {
 
   test("checks both sides of a staged rename", async () => {
     await commitFiles({ ".env": "SYNTHETIC_FIXTURE=rename\n", "before.txt": "public rename\n" });
-    git("mv", "--", ".env", "renamed.txt");
-    git("mv", "--", "before.txt", "after.txt");
+    await git("mv", "--", ".env", "renamed.txt");
+    await git("mv", "--", "before.txt", "after.txt");
     expect((await gitStatus(root)).changes).toEqual([{ path: "after.txt", status: "renamed", staged: true }]);
     const { diff } = await gitDiff(root, { staged: true });
     expect(diff).toContain("rename from before.txt");
@@ -242,7 +251,7 @@ describe("Git path protection", () => {
     await commitFiles({ "folder/.env": "SYNTHETIC_FIXTURE=former-child\n", "folder/public.md": "public child\n" });
     await rm(join(root, "folder"), { recursive: true });
     await writeFile(join(root, "folder"), "new regular file\n");
-    git("add", "--all");
+    await git("add", "--all");
     const { diff } = await gitDiff(root, { staged: true });
     expect(diff).toContain("-public child\n");
     expect(diff).toContain("+new regular file\n");
@@ -259,7 +268,7 @@ describe("Git path protection", () => {
     try {
       const external = join(outside, "external.md");
       await writeFile(external, "external fixture\n");
-      await symlink(external, join(root, "alias.md"), "file");
+      await fixtureLink(external, join(root, "alias.md"), "file");
       await rm(join(root, "file.txt"));
       await link(external, join(root, "file.txt"));
       expect((await gitStatus(root)).changes).toEqual([]);
@@ -286,9 +295,9 @@ describe("git stage and unstage", () => {
     ]);
     await writeFile(join(root, name), "working edit\n");
     expect((await gitUnstage(root, { paths: [name] })).changes).toContainEqual({ path: name, status: "modified", staged: false });
-    expect(git("diff", "--cached", "--name-only").trim()).toBe("removed.md");
+    expect((await git("diff", "--cached", "--name-only")).trim()).toBe("removed.md");
     await gitUnstage(root, { all: true });
-    expect(git("diff", "--cached", "--name-only")).toBe("");
+    expect(await git("diff", "--cached", "--name-only")).toBe("");
     expect(await readFile(join(root, name), "utf8")).toBe("working edit\n");
   });
 
@@ -304,9 +313,9 @@ describe("git stage and unstage", () => {
       { path: ".env.example", status: "added", staged: true },
       { path: "note.md", status: "modified", staged: true },
     ]);
-    expect(git("diff", "--cached", "--name-only").trim().split("\n")).toEqual(["project/.env.example", "project/note.md"]);
+    expect((await git("diff", "--cached", "--name-only")).trim().split("\n")).toEqual(["project/.env.example", "project/note.md"]);
     await gitUnstage(workspace, { all: true });
-    expect(git("diff", "--cached", "--name-only")).toBe("");
+    expect(await git("diff", "--cached", "--name-only")).toBe("");
   });
 
   test("leaves protected index entries in place during file and directory replacements", async () => {
@@ -316,10 +325,10 @@ describe("git stage and unstage", () => {
     await writeFile(join(root, "folder"), "replacement\n");
     await writeFile(join(root, "safe.md"), "edited\n");
     await expect(gitStage(root, { paths: ["safe.md", "folder"] })).rejects.toMatchObject({ code: "FORBIDDEN" });
-    expect(git("diff", "--cached", "--name-only")).toBe("");
+    expect(await git("diff", "--cached", "--name-only")).toBe("");
     await gitStage(root, { all: true });
-    expect(git("diff", "--cached", "--name-only").trim()).toBe("safe.md");
-    expect(git("ls-files", "folder/.env").trim()).toBe("folder/.env");
+    expect((await git("diff", "--cached", "--name-only")).trim()).toBe("safe.md");
+    expect((await git("ls-files", "folder/.env")).trim()).toBe("folder/.env");
   });
 
   test("unstages an unborn branch even when the working file differs from its staged contents", async () => {
@@ -327,25 +336,25 @@ describe("git stage and unstage", () => {
     await writeFile(join(root, "a.md"), "staged\n");
     await writeFile(join(root, "b.md"), "staged\n");
     await gitStage(root, { all: true });
-    expect(git("ls-files").trim().split("\n")).toEqual(["a.md", "b.md"]);
-    git("add", "--", ".env");
+    expect((await git("ls-files")).trim().split("\n")).toEqual(["a.md", "b.md"]);
+    await git("add", "--", ".env");
     await writeFile(join(root, "a.md"), "working edit\n");
     await gitUnstage(root, { paths: ["a.md"] });
-    expect(git("ls-files").trim().split("\n")).toEqual([".env", "b.md"]);
+    expect((await git("ls-files")).trim().split("\n")).toEqual([".env", "b.md"]);
     await gitUnstage(root, { all: true });
-    expect(git("ls-files").trim()).toBe(".env");
+    expect((await git("ls-files")).trim()).toBe(".env");
     expect(await readFile(join(root, "a.md"), "utf8")).toBe("working edit\n");
   });
 
   test("unstages both endpoints of a rename and protects renames with a restricted endpoint", async () => {
     await commitFiles({ "before.md": "public\n", ".env": "SYNTHETIC_FIXTURE=local\n" });
-    git("mv", "--", "before.md", "after.md");
-    git("mv", "--", ".env", "restricted-rename.md");
+    await git("mv", "--", "before.md", "after.md");
+    await git("mv", "--", ".env", "restricted-rename.md");
     await expect(gitUnstage(root, { paths: ["restricted-rename.md"] })).rejects.toMatchObject({ code: "FORBIDDEN" });
     const status = await gitUnstage(root, { paths: ["after.md"] });
     expect(status.changes).toContainEqual({ path: "before.md", status: "deleted", staged: false });
     expect(status.changes).toContainEqual({ path: "after.md", status: "untracked", staged: false });
-    expect(git("diff", "--cached", "--no-renames", "--name-only").trim().split("\n")).toEqual([".env", "restricted-rename.md"]);
+    expect((await git("diff", "--cached", "--no-renames", "--name-only")).trim().split("\n")).toEqual([".env", "restricted-rename.md"]);
   });
 
   test("handles an all-files selection beyond the command argument budget", async () => {
@@ -353,7 +362,7 @@ describe("git stage and unstage", () => {
     await Promise.all(names.map((name) => writeFile(join(root, name), "fixture\n")));
     expect((await gitStage(root, { all: true })).changes.filter((change) => change.staged)).toHaveLength(names.length);
     expect((await gitUnstage(root, { all: true })).changes.filter((change) => !change.staged)).toHaveLength(names.length);
-    expect(git("ls-files")).toBe("");
+    expect(await git("ls-files")).toBe("");
   });
 });
 
@@ -404,8 +413,8 @@ describe("Git mutation path validation", () => {
     await writeFile(join(root, "note.md"), "fixture\n");
     await writeFile(join(root, "nested", "child.md"), "fixture\n");
     await link(join(root, "note.md"), join(root, "hardlink.md"));
-    await symlink(join(root, "nested"), join(root, "alias"), "dir");
-    await symlink(join(root, "nested", "child.md"), join(root, "symlink.md"), "file");
+    await fixtureLink(join(root, "nested"), join(root, "alias"), "dir");
+    await fixtureLink(join(root, "nested", "child.md"), join(root, "symlink.md"), "file");
     await writeFile(join(root, "safe.md"), "fixture\n");
 
     for (const mutate of [
@@ -421,7 +430,7 @@ describe("Git mutation path validation", () => {
       }
     }
     await expect(gitStage(root, { all: true, paths: [".env"] })).rejects.toMatchObject({ code: "FORBIDDEN" });
-    expect(git("ls-files")).toBe("");
+    expect(await git("ls-files")).toBe("");
     expect(await readFile(join(root, "safe.md"), "utf8")).toBe("fixture\n");
   });
 
@@ -446,21 +455,21 @@ describe("Git mutation path validation", () => {
 
 describe("git commit", () => {
   test("returns actual commit metadata and bypasses configured hooks and signing", async () => {
-    git("config", "--local", "user.name", "Uya Fixture");
-    git("config", "--local", "user.email", "fixture@example.test");
-    git("config", "--local", "commit.gpgSign", "true");
-    git("config", "--local", "gpg.program", "uya-fixture-gpg-does-not-exist");
-    git("config", "--local", "commit.cleanup", "strip");
+    await git("config", "--local", "user.name", "Uya Fixture");
+    await git("config", "--local", "user.email", "fixture@example.test");
+    await git("config", "--local", "commit.gpgSign", "true");
+    await git("config", "--local", "gpg.program", "uya-fixture-gpg-does-not-exist");
+    await git("config", "--local", "commit.cleanup", "strip");
     const hooks = join(root, ".git", "hooks");
     await mkdir(hooks);
-    git("config", "--local", "core.hooksPath", hooks);
+    await git("config", "--local", "core.hooksPath", hooks);
     await writeFile(join(hooks, "prepare-commit-msg"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     await writeFile(join(root, "note.md"), "fixture\n");
     await gitStage(root, { all: true });
     const result = await gitCommit(root, "  # Fixture subject \n\nBody\n ");
     expect(result).toEqual({
-      hash: git("rev-parse", "HEAD").trim(),
-      shortHash: git("rev-parse", "--short", "HEAD").trim(),
+      hash: (await git("rev-parse", "HEAD")).trim(),
+      shortHash: (await git("rev-parse", "--short", "HEAD")).trim(),
       branch: "main",
       subject: "# Fixture subject",
     });
@@ -474,12 +483,12 @@ describe("git commit", () => {
     await expect(gitCommit(root, "Fixture")).rejects.toMatchObject({
       code: "CONFLICT", message: "There are no staged changes to commit.",
     });
-    git("add", "-N", "--", "untracked.md");
+    await git("add", "-N", "--", "untracked.md");
     await expect(gitCommit(root, "Fixture")).rejects.toMatchObject({ code: "CONFLICT" });
     await writeFile(join(root, ".env"), "SYNTHETIC_FIXTURE=local\n");
-    git("add", "--", ".env");
+    await git("add", "--", ".env");
     await expect(gitCommit(root, "Fixture")).rejects.toMatchObject({ code: "FORBIDDEN" });
-    expect(git("diff", "--cached", "--name-only")).toContain(".env");
+    expect(await git("diff", "--cached", "--name-only")).toContain(".env");
   });
 });
 
@@ -487,11 +496,11 @@ describe("git branches and checkout", () => {
   test("creates and lists local branches with the current branch first and exact names", async () => {
     expect(await gitBranches(root)).toEqual([]);
     await commitFiles({ "note.md": "fixture\n" });
-    const commit = git("rev-parse", "--short", "HEAD").trim();
+    const commit = (await git("rev-parse", "--short", "HEAD")).trim();
     expect((await gitCreateBranch(root, "zeta", false)).branch).toBe("main");
     expect((await gitCreateBranch(root, "alpha")).branch).toBe("alpha");
-    git("branch", "--set-upstream-to=main", "alpha");
-    git("tag", "zeta");
+    await git("branch", "--set-upstream-to=main", "alpha");
+    await git("tag", "zeta");
     expect(await gitBranches(root)).toEqual([
       { name: "alpha", current: true, upstream: "main", commit },
       { name: "main", current: false, commit },
@@ -517,8 +526,8 @@ describe("git branches and checkout", () => {
 
   test("validates branch names and refuses remote and tag fallbacks", async () => {
     await commitFiles({ "note.md": "fixture\n" });
-    git("update-ref", "refs/remotes/origin/remote-only", "HEAD");
-    git("tag", "tag-only");
+    await git("update-ref", "refs/remotes/origin/remote-only", "HEAD");
+    await git("tag", "tag-only");
     for (const name of ["--detach", "bad..name", "@{-1}", "HEAD", "with space", "nul\0name"]) {
       await expect(gitCheckout(root, name)).rejects.toMatchObject({ code: "INVALID_INPUT" });
       await expect(gitCreateBranch(root, name)).rejects.toMatchObject({ code: "INVALID_INPUT" });
@@ -530,14 +539,14 @@ describe("git branches and checkout", () => {
 
   test("refuses to check out a protected file and preserves ignored local files", async () => {
     await commitFiles({ ".gitignore": "local.md\n" });
-    git("switch", "-q", "-c", "protected");
+    await git("switch", "-q", "-c", "protected");
     await commitFiles({ ".env": "SYNTHETIC_FIXTURE=tracked\n" });
-    git("switch", "-q", "main");
-    git("switch", "-q", "-c", "ignored");
+    await git("switch", "-q", "main");
+    await git("switch", "-q", "-c", "ignored");
     await writeFile(join(root, "local.md"), "branch version\n");
-    git("add", "-f", "--", "local.md");
-    git("commit", "-qm", "Fixture local file");
-    git("switch", "-q", "main");
+    await git("add", "-f", "--", "local.md");
+    await git("commit", "-qm", "Fixture local file");
+    await git("switch", "-q", "main");
     await writeFile(join(root, "local.md"), "ignored worktree file\n");
     await expect(gitCheckout(root, "protected")).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(access(join(root, ".env"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -548,16 +557,16 @@ describe("git branches and checkout", () => {
 
   test("disables repository clean and smudge filters and checkout hooks", async () => {
     await commitFiles({ ".gitattributes": "*.md filter=fixture\n", "note.md": "main\n" });
-    git("switch", "-q", "-c", "topic");
+    await git("switch", "-q", "-c", "topic");
     await commitFiles({ "note.md": "topic\n" });
-    git("switch", "-q", "main");
+    await git("switch", "-q", "main");
     const hooks = join(root, ".git", "hooks");
     await mkdir(hooks);
-    git("config", "--local", "core.hooksPath", hooks);
+    await git("config", "--local", "core.hooksPath", hooks);
     await writeFile(join(hooks, "post-checkout"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    git("config", "--local", "filter.fixture.clean", "uya-fixture-clean-does-not-exist");
-    git("config", "--local", "filter.fixture.smudge", "uya-fixture-smudge-does-not-exist");
-    git("config", "--local", "filter.fixture.required", "true");
+    await git("config", "--local", "filter.fixture.clean", "uya-fixture-clean-does-not-exist");
+    await git("config", "--local", "filter.fixture.smudge", "uya-fixture-smudge-does-not-exist");
+    await git("config", "--local", "filter.fixture.required", "true");
     await writeFile(join(root, "note.md"), "local\n");
     await gitStage(root, { paths: ["note.md"] });
     await gitUnstage(root, { all: true });
@@ -572,14 +581,14 @@ describe("git log", () => {
   test("returns empty history for an unborn branch and parses commits with a bounded limit", async () => {
     expect(await gitLog(root)).toEqual([]);
     await commitFiles({ "note.md": "baseline\n" });
-    const firstHash = git("rev-parse", "HEAD").trim();
-    git("commit", "-qm", "Следующий\x1e коммит", "--allow-empty");
+    const firstHash = (await git("rev-parse", "HEAD")).trim();
+    await git("commit", "-qm", "Следующий\x1e коммит", "--allow-empty");
     const latest = {
-      hash: git("rev-parse", "HEAD").trim(),
-      shortHash: git("rev-parse", "--short", "HEAD").trim(),
+      hash: (await git("rev-parse", "HEAD")).trim(),
+      shortHash: (await git("rev-parse", "--short", "HEAD")).trim(),
       author: "Uya Fixture",
       subject: "Следующий\x1e коммит",
-      date: git("log", "-1", "--format=%aI").trim(),
+      date: (await git("log", "-1", "--format=%aI")).trim(),
     };
     const log = await gitLog(root);
     expect(log).toEqual([latest, expect.objectContaining({ hash: firstHash, subject: "Fixture baseline" })]);

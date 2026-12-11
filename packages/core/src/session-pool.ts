@@ -73,6 +73,8 @@ function terminateProcess(child: ChildProcessWithoutNullStreams): void {
 function referenceProcess(child: ChildProcessWithoutNullStreams, referenced: boolean): void {
   const method = referenced ? "ref" : "unref";
   child[method]();
+  // Bun on Windows can starve the idle timer when all three pipe handles are unreferenced.
+  if (process.platform === "win32") return;
   for (const stream of [child.stdin, child.stdout, child.stderr]) {
     const handle = stream as typeof stream & { ref?(): void; unref?(): void };
     handle[method]?.();

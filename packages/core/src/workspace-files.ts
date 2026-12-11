@@ -146,6 +146,7 @@ async function walk(root: string, parts: string[], kind: PathKind, allowMissing 
       throw filesystemError(error);
     }
     if (stats.isSymbolicLink()) throw new WorkspaceError("FORBIDDEN", "Symbolic links are unavailable in the editor.");
+    if (stats.isFile()) requireRegularFile(stats);
   }
 
   if (await fs(() => realpath(path)) !== path) {
@@ -207,7 +208,17 @@ async function directoryEntries(root: string, relative: string, indexed: boolean
     if (omitted || isProtectedWorkspacePath([...ancestors, name], kind)) continue;
     result.push({ name, path: child, kind });
   }
-  return result;
+
+  // Dirent lacks the link count. Keep the tree and project map consistent with file access.
+  const visible: DirectoryEntry[] = [];
+  for (let offset = 0; offset < result.length; offset += 32) {
+    const batch = result.slice(offset, offset + 32);
+    const allowed = await Promise.all(batch.map(async (entry) =>
+      entry.kind === "directory" || isSingleLinkFile(await lstat(join(path, entry.name)).catch(() => undefined))));
+    visible.push(...batch.filter((_, index) => allowed[index]));
+    if (!indexed && visible.length > MAX_ENTRIES) break;
+  }
+  return visible;
 }
 
 export async function listDirectory(root: string, relative: string): Promise<DirectoryEntry[]> {

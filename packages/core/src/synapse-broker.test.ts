@@ -811,6 +811,9 @@ test("isolated awareness warns against shell/write tools and empty runs after to
     expect(finished.run.error).toContain("изолированном режиме");
     expect(finished.run.outputTokens).toBe(25);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await runs.shutdown();
+    history.close();
+    if (process.platform === "win32") Bun.gc(true);
+    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });

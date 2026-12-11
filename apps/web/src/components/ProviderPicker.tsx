@@ -15,6 +15,7 @@ export function ProviderPicker({ value, providers, onChange }: Props) {
   });
   const available = providers.filter((entry) => entry.available);
   const current = available.find((entry) => entry.id === value);
+  const label = current?.name ?? (available.length ? "Выбрать провайдера" : "Нет доступных провайдеров");
 
   return (
     <Combobox
@@ -34,7 +35,8 @@ export function ProviderPicker({ value, providers, onChange }: Props) {
           size="xs"
           className="mantine-provider-trigger"
           disabled={!available.length}
-          aria-label={`Provider for split: ${current?.name ?? "Choose provider"}`}
+          aria-label={`Провайдер · ${label}`}
+          title={label}
           pointer
           onClick={() => combobox.toggleDropdown()}
           rightSection={<Combobox.Chevron size="xs" />}
@@ -44,20 +46,20 @@ export function ProviderPicker({ value, providers, onChange }: Props) {
           <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
             <ProviderIcon providerId={current?.id} size={13} />
             <Text size="xs" fw={600} truncate="end">
-              {current?.name ?? "Choose provider"}
+              {label}
             </Text>
           </Group>
         </InputBase>
       </Combobox.Target>
 
       <Combobox.Dropdown>
-        <Combobox.Options aria-label="Providers">
+        <Combobox.Options aria-label="Провайдеры">
           <ScrollArea.Autosize mah={280} type="auto">
             {available.map((entry) => {
               const selected = entry.id === value;
-              const badgeLabel = entry.structured ? (entry.kind === "runtime" ? "Local" : "CLI") : "TUI";
+              const badgeLabel = entry.structured ? (entry.kind === "runtime" ? "Локально" : "CLI") : "TUI";
               return (
-                <Combobox.Option value={entry.id} key={entry.id} active={selected} aria-selected={selected}>
+                <Combobox.Option value={entry.id} key={entry.id} active={selected} aria-selected={selected} title={entry.name}>
                   <Group gap={8} wrap="nowrap" justify="space-between">
                     <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
                       <ProviderIcon providerId={entry.id} size={13} />

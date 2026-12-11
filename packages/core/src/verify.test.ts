@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -273,6 +273,19 @@ describe("VerifyManager", () => {
     const result = await waiting;
     expect(result).toMatchObject({ status: "cancelled", exitCode: null });
     expect(finished).toEqual([result]);
+  });
+
+  test.skipIf(!WINDOWS)("cancels the Windows command tree before the worker can write again", async () => {
+    const command = bunCommand(`
+      console.log("worker ready");
+      setTimeout(() => Bun.write("survived.txt", "still running"), 1500);
+    `);
+    const run = await manager.start({ workspacePath, command });
+    await observeRun(run.id, (current) => current.output.includes("worker ready"));
+    manager.cancel(run.id);
+    expect((await manager.wait(run.id)).status).toBe("cancelled");
+    await Bun.sleep(1700);
+    expect(existsSync(join(workspacePath, "survived.txt"))).toBe(false);
   });
 
   test.skipIf(WINDOWS)("cancels a descendant in the Unix process group", async () => {

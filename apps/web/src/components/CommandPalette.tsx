@@ -20,6 +20,7 @@ import {
 import type { WorkMode } from "../workbenchStore";
 import { ACCESS_MODE_META, AGENT_ACCESS_META } from "./AccessModePicker";
 import { EFFORT_META, resolveSupportedEfforts } from "./EffortPicker";
+import { studioSections } from "../studio/navigation";
 import { ProviderIcon } from "./ProviderIcon";
 
 export function toggleCommandPalette() {
@@ -66,6 +67,14 @@ export function CommandPalette({
 
   const actions = useMemo<SpotlightActionGroupData[]>(() => {
     const groups: SpotlightActionGroupData[] = [];
+    groups.push({
+      group: "Студия",
+      actions: studioSections.filter((section) => workspace || !section.project).map(({ id, label, icon: Icon, keywords }) => ({
+        id: "studio-" + id, label, keywords: ["студия", "studio", ...keywords],
+        leftSection: <Icon size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        onClick: () => workbench.openStudio(id),
+      })),
+    });
     const isAgent = uiMode === "agent";
     const lead = resolveLeadProvider(providers, leadProviderId);
     const availableStructured = providers.filter((entry) => entry.available && entry.structured);

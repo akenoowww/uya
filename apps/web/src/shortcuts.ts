@@ -14,6 +14,7 @@ export interface ShortcutEntry {
 }
 
 export const SHORTCUTS: readonly ShortcutEntry[] = [
+  { id: "studio", label: "Открыть студию", category: "Навигация", mac: ["⌘", "⇧", "U"], other: ["Ctrl", "Shift", "U"] },
   { id: "palette", label: "Палитра команд", category: "Навигация", mac: ["⌘", "K"], other: ["Ctrl", "K"] },
   { id: "quick-open", label: "Быстрое открытие файла", category: "Навигация", mac: ["⌘", "P"], other: ["Ctrl", "P"] },
   { id: "shortcuts", label: "Горячие клавиши", category: "Навигация", mac: ["⌘", "/"], other: ["Ctrl", "/"] },
@@ -87,6 +88,7 @@ export function useWorkbenchShortcuts(
       if (!mod) return;
       if (isInsideTerminal(event.target) && !isMac) return;
 
+      if (workbench.store.getState().studioPage) return;
       const key = event.key.toLowerCase();
       if (key === "k" || (event.shiftKey && key === "p")) {
         event.preventDefault();
@@ -94,6 +96,11 @@ export function useWorkbenchShortcuts(
         return;
       }
       if (hasOpenModal()) return;
+      if (event.shiftKey && (key === "u" || event.code === "KeyU")) {
+        event.preventDefault();
+        workbench.openStudio();
+        return;
+      }
 
       if (key === "p" && !event.shiftKey) {
         event.preventDefault();

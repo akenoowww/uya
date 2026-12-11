@@ -8,48 +8,76 @@ import { startServer } from "./src/server";
 const fixture = await mkdtemp(join(tmpdir(), "uya-smoke-"));
 const bin = join(fixture, "bin");
 const otherProject = join(fixture, "other-project");
-await mkdir(bin);
-await mkdir(otherProject);
-await writeFile(join(bin, "codex"), `#!/bin/sh
-set -eu
-test -z "\${IDE_SESSION_TOKEN:-}"
-test -z "\${IDE_DATA_DIR:-}"
-input=$(/bin/cat)
-case "$input" in
-  *cancel*) exec /bin/sleep 30;;
-  *fallback*)
-    printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Discarded partial attempt"}}'
-    /bin/sleep 0.5
-    exit 3;;
-esac
-case " $* " in *" --sandbox read-only "*) ;; *) exit 5;; esac
-case "$input" in
-  *"follow up"*)
-    case "$input" in *'"role":"assistant","content":"fixture Codex"'*'follow up'*) ;; *) exit 6;; esac
-    case "$input" in *"attached context"*) exit 7;; esac;;
-  *"attached context"*) ;;
-  *) exit 8;;
-esac
-printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"fixture Codex"}}'
-printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":21,"output_tokens":5}}'
-`, { mode: 0o700 });
-await writeFile(join(bin, "claude"), `#!/bin/sh
-set -eu
-input=$(/bin/cat)
-case "$input" in
-  *"after recovery"*)
-    case "$input" in *'"role":"assistant","content":"fixture Claude"'*'after recovery'*) ;; *) exit 6;; esac
-    case "$input" in *"Discarded partial attempt"*) exit 7;; esac;;
-esac
-case " $* " in *" --setting-sources user "*" --strict-mcp-config "*) ;; *) exit 5;; esac
-printf '%s\n' '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"fixture "}}}'
-printf '%s\n' '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Claude"}}}'
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"fixture Claude"}]}}'
-printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":8,"output_tokens":3}}'
-`, { mode: 0o700 });
-await writeFile(join(fixture, "main.ts"), "const fixture = 'attached context';\n");
+const windows = process.platform === "win32";
+const cliPath = (name: "codex" | "claude") => join(bin, name + (windows ? ".cmd" : ""));
 
-process.env.PATH = bin;
+async function prepareFixture() {
+  await mkdir(bin);
+  await mkdir(otherProject);
+  await writeFile(join(fixture, "main.ts"), "const fixture = 'attached context';\n");
+  // Both platforms run the same fixture protocol through tiny native command shims.
+  await writeFile(join(bin, "fixture.mjs"), String.raw`
+import assert from "node:assert/strict";
+const [provider, ...args] = process.argv.slice(2);
+const input = await Bun.stdin.text();
+const emit = (event) => console.log(JSON.stringify(event));
+assert.ok(!process.env.IDE_SESSION_TOKEN && !process.env.IDE_DATA_DIR);
+if (provider === "codex") {
+  if (input.includes("cancel")) {
+    // Windows terminates cmd.exe. Exit its child too so it cannot keep the pipes open.
+    if (process.platform === "win32") {
+      const parent = process.ppid;
+      setInterval(() => {
+        try { process.kill(parent, 0); } catch { process.exit(1); }
+      }, 50).unref();
+    }
+    await Bun.sleep(30_000);
+    process.exit(1);
+  }
+  if (input.includes("fallback")) {
+    emit({ type: "item.completed", item: { type: "agent_message", text: "Discarded partial attempt" } });
+    await Bun.sleep(500);
+    process.exit(3);
+  }
+  assert.ok(args.includes("--sandbox"));
+  assert.equal(args[args.indexOf("--sandbox") + 1], "read-only");
+  if (input.includes("follow up")) {
+    assert.match(input, /"role":"assistant","content":"fixture Codex"[\s\S]*follow up/);
+    assert.ok(!input.includes("attached context"));
+  } else {
+    assert.ok(input.includes("attached context"));
+  }
+  emit({ type: "item.completed", item: { type: "agent_message", text: "fixture Codex" } });
+  emit({ type: "turn.completed", usage: { input_tokens: 21, output_tokens: 5 } });
+} else {
+  assert.equal(provider, "claude");
+  if (input.includes("after recovery")) {
+    assert.match(input, /"role":"assistant","content":"fixture Claude"[\s\S]*after recovery/);
+    assert.ok(!input.includes("Discarded partial attempt"));
+  }
+  const settings = args.indexOf("--setting-sources");
+  assert.ok(settings >= 0 && args[settings + 1] === "user" && args.indexOf("--strict-mcp-config") > settings);
+  for (const text of ["fixture ", "Claude"]) {
+    emit({ type: "stream_event", event: { delta: { type: "text_delta", text } } });
+  }
+  emit({ type: "assistant", message: { content: [{ type: "text", text: "fixture Claude" }] } });
+  emit({ type: "result", subtype: "success", usage: { input_tokens: 8, output_tokens: 3 } });
+}
+`);
+  process.env.UYA_SMOKE_BUN = process.execPath;
+  for (const name of ["codex", "claude"] as const) {
+    const shim = windows
+      ? `@echo off\r\n"%UYA_SMOKE_BUN%" --no-env-file "%~dp0fixture.mjs" ${name} %*\r\nexit /b %errorlevel%\r\n`
+      : `#!/bin/sh\nexec "$UYA_SMOKE_BUN" --no-env-file "\${0%/*}/fixture.mjs" ${name} "$@"\n`;
+    await writeFile(cliPath(name), shim, { mode: 0o700 });
+  }
+  // Verify invokes cmd.exe by name, while Unix uses an absolute /bin/sh path.
+  process.env.PATH = windows ? bin + ";" + join(process.env.SystemRoot || "C:\\Windows", "System32") : bin;
+  // Fail closed before starting the server if a real provider could be selected.
+  for (const name of ["codex", "claude"] as const) {
+    assert.equal(Bun.which(name, { PATH: process.env.PATH }), cliPath(name));
+  }
+}
 process.env.NO_PROXY = "127.0.0.1";
 process.env.no_proxy = "127.0.0.1";
 const token = crypto.randomUUID().replaceAll("-", "");
@@ -99,14 +127,15 @@ function stream(runId: string, after = 0): Promise<RunEvent[]> {
 }
 
 try {
+  await prepareFixture();
   server = startServer(options);
   assert.equal((await request("providers.list", {}, "fixture-invalid-token")).status, 401);
   assert.equal((await request("providers.list", {}, token, "https://fixture.invalid")).status, 403);
   assert.equal((await request("providers.list", {})).headers.get("Access-Control-Allow-Origin"), "http://localhost:1420");
   const providers = await rpc("providers.list", {});
   assert.deepEqual(providers.filter(({ structured }) => structured).map(({ id }) => id), ["codex", "claude"]);
-  assert.equal(providers.find(({ id }) => id === "codex")?.command, join(bin, "codex"));
-  assert.equal(providers.find(({ id }) => id === "claude")?.command, join(bin, "claude"));
+  assert.equal(providers.find(({ id }) => id === "codex")?.command, cliPath("codex"));
+  assert.equal(providers.find(({ id }) => id === "claude")?.command, cliPath("claude"));
   const terminal = await rpc("providers.add", { name: "Fixture terminal", command: "codex", args: ["some; literal argument"] });
   assert.equal(terminal.structured, false);
   assert.deepEqual(terminal.terminalArgs, ["some; literal argument"]);
@@ -190,7 +219,7 @@ try {
     await Bun.sleep(25);
     verified = await rpc("verify.get", { id: verifyRun.id });
   }
-  assert.equal(verified.status, "passed");
+  assert.equal(verified.status, "passed", verified.output);
   assert.ok(verified.output.includes("smoke-verify-ok"));
 
   await rpc("runs.closeSession", { conversationId, workspacePath: project.path });

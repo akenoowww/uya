@@ -13,6 +13,7 @@ import type { CheckpointManager } from "./checkpoints";
 import { CONVERSATION_HISTORY_LIMIT, conversationMessages } from "./conversation";
 import { GEMINI_ISOLATED_MEDIA_ERROR } from "./gemini";
 import { gitDiff } from "./git";
+import { projectMemoryContext } from "./studio";
 import { estimateRunCostUsd, History, type RunEventPayload } from "./history";
 import { writeMcpBridgeSpec } from "./mcp-stdio";
 import { WorkspaceTurnLock, type MissionCoordinator } from "./missions";
@@ -89,6 +90,12 @@ function clampChildAccessMode(requested: ExecutionMode | undefined, parentMode: 
   }
   // Parent is in agent mode: allow agent, read-only, or isolated even without an open project folder.
   return requested ?? "agent";
+}
+
+function automaticModel(provider: Provider): string | undefined {
+  if (provider.kind === "runtime") return provider.models?.[0];
+  // Omitting --model would make Codex read the same unusable value from config.toml.
+  return provider.unlistedConfiguredModel ? provider.defaultModel : undefined;
 }
 
 function resolveProviderEffort(provider: Provider, model: string | undefined, requested: EffortLevel | undefined): EffortLevel | undefined {
@@ -322,6 +329,7 @@ export interface SynapseRuntimeDeps {
 }
 
 export interface InternalRunOptions {
+  onStarted?: (run: RunSummary) => void;
   depth?: number;
   skipWorkspaceLock?: boolean;
   specialistDomain?: CapabilityDomain;
@@ -424,6 +432,7 @@ export class Runs {
         ...attachment, path: await canonicalAttachmentPath(attachment.path),
       }))),
     ]);
+    const accessMode = normalizeExecutionMode(input.accessMode) ?? (input.arenaId || internal?.parentArena ? "agent" : "isolated");
     const context = [...rules, ...files, ...(input.attachments ?? [])];
     if (selection) context.push(selection);
     if (cwd !== this.workspace.path) {
@@ -451,7 +460,6 @@ export class Runs {
     });
     const preferred = targets[0];
     if (!preferred) throw new ProviderRouteError(-32006, "The selected route has no available structured provider.");
-    const accessMode = normalizeExecutionMode(input.accessMode) ?? (input.arenaId || internal?.parentArena ? "agent" : "isolated");
     const { mediaAttachments } = input;
     const media = mediaAttachments ?? [];
     const eligibleTargets = media.length
@@ -483,6 +491,11 @@ export class Runs {
     }
     const workingDirectory = accessMode === "isolated" ? undefined : arenaScope?.worktreePath ?? cwd;
 
+    // A fallback can reuse the same prompt. Memory requires project access on every possible route.
+    if (cwd && input.includeProjectRules !== false && accessMode !== "isolated"
+      && eligibleTargets.every((provider) => effectiveProviderMode(provider, accessMode) !== "isolated")) {
+      context.unshift(...projectMemoryContext(this.history, cwd));
+    }
     const contextBytes = context.reduce((size, piece) => size + Buffer.byteLength(piece.text), 0);
     if (contextBytes > MAX_CONTEXT_BYTES) throw new RpcError(-32602, "The selected context exceeds 256 KiB.");
 
@@ -533,7 +546,7 @@ export class Runs {
       broadcastGroupId: input.broadcastGroupId,
       providerId: first.id,
       providerName: first.name,
-      model: selectedModel ?? (first.kind === "runtime" ? first.models?.[0] : undefined),
+      model: selectedModel ?? automaticModel(first),
       effort: input.effort,
       accessMode,
       arenaId: arenaScope?.arenaId,
@@ -595,6 +608,14 @@ export class Runs {
   ): Promise<{ run: RunSummary; text: string; artifacts: ArtifactItem[] }> {
     signal?.throwIfAborted();
     const started = await this.start(input, internal, signal);
+    try {
+      internal?.onStarted?.(started);
+    } catch (error) {
+      const active = this.active.get(started.id);
+      active?.controller.abort();
+      await active?.done;
+      throw error;
+    }
     await this.active.get(started.id)?.done;
     const detail = this.history.get(started.id);
     return {
@@ -1410,6 +1431,18 @@ export class Runs {
       }
 
       let run = await this.maybeCreateCheckpoint(initial, ctx);
+      const finish = async (result: RunSummary) => {
+        // Freeze the file list before publishing the terminal status or releasing the workspace lock.
+        if (result.checkpointId && ctx.workspacePath && this.checkpoints) {
+          try {
+            result.changedFiles = await this.checkpoints.finalizeRun(result.checkpointId, ctx.workspacePath);
+          } catch {
+            // Missing or unsafe snapshots must not turn a completed provider call into a retry.
+            this.event(result.id, { type: "tool", text: "Could not verify this run's file changes. Undo is unavailable." });
+          }
+        }
+        this.event(result.id, { type: "status", run: result });
+      };
       let textChars = 0;
       let rawChars = 0;
       for (const [index, provider] of targets.entries()) {
@@ -1420,7 +1453,7 @@ export class Runs {
             ...run,
             providerId: provider.id,
             providerName: provider.name,
-            model: provider.kind === "runtime" ? provider.models?.[0] : undefined,
+            model: automaticModel(provider),
           };
           this.event(run.id, { type: "tool", text: `Switching to ${provider.name}.` });
           this.event(run.id, { type: "status", run });
@@ -1504,7 +1537,7 @@ export class Runs {
             const error = effectiveMode === "isolated" && permissionDenied
               ? "Модель завершила ход без ответа: в изолированном режиме (без проекта) запуск команд отключён. Нажмите «Повторить» или откройте папку проекта."
               : "Модель завершила ход без ответа после ошибки инструмента. Попробуйте повторить запрос.";
-            this.event(run.id, { type: "status", run: {
+            await finish({
               ...run,
               ...tokenUsage,
               ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
@@ -1512,10 +1545,10 @@ export class Runs {
               status: "failed",
               error,
               finishedAt: Date.now(),
-            } });
+            });
             return;
           }
-          this.event(run.id, { type: "status", run: {
+          await finish({
             ...run,
             ...tokenUsage,
             ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
@@ -1523,7 +1556,7 @@ export class Runs {
             status: "succeeded",
             exitCode: 0,
             finishedAt: Date.now(),
-          } });
+          });
           return;
         } catch (error) {
           if (signal.aborted) break;
@@ -1534,17 +1567,18 @@ export class Runs {
             this.event(run.id, { type: "tool", text: message });
             continue;
           }
-          this.event(run.id, { type: "status", run: {
+          await finish({
             ...run,
             status: "failed",
             error: message,
+            ...(error instanceof AdapterError && error.errorCode && !timeout.aborted ? { errorCode: error.errorCode } : {}),
             exitCode: error instanceof AdapterError ? error.exitCode : undefined,
             finishedAt: Date.now(),
-          } });
+          });
           return;
         }
       }
-      this.event(run.id, { type: "status", run: { ...run, status: "cancelled", finishedAt: Date.now() } });
+      await finish({ ...run, status: "cancelled", finishedAt: Date.now() });
     } finally {
       if (ownedSlot && slotAttached && this.arenas) {
         const status = this.history.summary(initial.id)?.status === "succeeded" ? "succeeded" : "failed";

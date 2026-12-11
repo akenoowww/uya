@@ -1,8 +1,9 @@
 import type { EffortLevel } from "@ide/protocol";
 import { expect, spyOn, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { runCli } from "./agents";
 import { prepareCodex, prepareOpenCode } from "./cli-adapters";
 import { buildGeminiInteractionBody, resolveGeminiThinkingLevel } from "./gemini";
@@ -16,6 +17,33 @@ const registry = new ProviderRegistry(
   async (id) => ({ models: [`${id}-cli-model`], defaultModel: `${id}-cli-model` }),
 );
 
+// Windows needs an executable shim for the same shell fixtures used on Unix.
+// Resolve Git for Windows before discovery tests temporarily replace PATH.
+const git = Bun.which("git");
+const fixtureShell = process.platform === "win32" && git
+  ? [join(dirname(git), "..", "usr", "bin", "sh.exe"), join(dirname(git), "..", "..", "usr", "bin", "sh.exe")].find(existsSync)
+  : undefined;
+
+async function writeCli(path: string, source: string): Promise<string> {
+  if (process.platform !== "win32") {
+    await writeFile(path, source, { mode: 0o700 });
+    return path;
+  }
+  if (!fixtureShell) throw new Error("Git for Windows sh.exe is required for CLI fixtures.");
+  await writeFile(path + ".sh", source);
+  await writeFile(path + ".cmd", `@echo off\r\n"${fixtureShell}" "%~dpn0.sh" %*\r\nexit /b %errorlevel%\r\n`);
+  return path + ".cmd";
+}
+
+async function writeBunCli(path: string, source: string): Promise<string> {
+  await writeFile(path + ".mjs", source);
+  if (process.platform === "win32") {
+    await writeFile(path + ".cmd", `@echo off\r\n"${process.execPath}" --no-env-file "%~dpn0.mjs" %*\r\nexit /b %errorlevel%\r\n`);
+    return path + ".cmd";
+  }
+  return writeCli(path, `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${path}.mjs" "$@"\n`);
+}
+
 async function runFixture(id: string, script: string, options: {
   effort?: EffortLevel;
   supportedEfforts?: EffortLevel[];
@@ -23,8 +51,7 @@ async function runFixture(id: string, script: string, options: {
 } = {}) {
   const fixture = await mkdtemp(join(tmpdir(), "uya-adapter-fixture-"));
   try {
-    const command = join(fixture, "fixture-cli");
-    await writeFile(command, "#!/bin/sh\nset -eu\n" + script, { mode: 0o700 });
+    const command = await writeCli(join(fixture, "fixture-cli"), "#!/bin/sh\nset -eu\n" + script);
     const events: [string, string][] = [];
     const { effort, supportedEfforts, run = (request) => registry.run(request) } = options;
     const usage = await run({
@@ -113,8 +140,7 @@ printf '%s\\n' '{"type":"result","subtype":"success","result":"Qwen effort fixtu
 test("Antigravity ACP adapter sets model and effort, rejects tool permissions, and streams thought and text chunks", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "uya-agy-acp-fixture-"));
   try {
-    const scriptPath = join(fixture, "agy.mjs");
-    await writeFile(scriptPath, `
+    const command = await writeBunCli(join(fixture, "agy"), `
 import readline from "node:readline";
 const args = process.argv.slice(2);
 if (args[0] !== "acp" || !args.includes("--sandbox") || !args.includes("--disable-telemetry")) process.exit(2);
@@ -202,9 +228,7 @@ rl.on("line", (line) => {
   }
 });
 rl.on("close", () => { if (!rejectedPermission) process.exit(6); process.exit(0); });
-`, "utf8");
-    const command = join(fixture, "agy");
-    await writeFile(command, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, { mode: 0o700 });
+`);
 
     const events: [string, string][] = [];
     const usage = await registry.run({
@@ -365,15 +389,14 @@ printf '%s\\n' '{"type":"step_finish","part":{"tokens":{"input":5,"output":3}}}'
 test("Claude adapter passes --model and mapped --effort, captures the model, and classifies auth errors", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "uya-claude-fixture-"));
   try {
-    const okCommand = join(fixture, "claude-ok");
-    await writeFile(okCommand, `#!/bin/sh
+    const okCommand = await writeCli(join(fixture, "claude-ok"), `#!/bin/sh
 set -eu
 case " $* " in *" --model claude-opus-4-6 "*) ;; *) exit 2;; esac
 case " $* " in *" --effort high "*) ;; *) exit 3;; esac
 /bin/cat >/dev/null
 printf '%s\\n' '{"type":"system","subtype":"init","model":"claude-opus-4-6"}'
 printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"Fallback result text","usage":{"input_tokens":7,"output_tokens":4}}'
-`, { mode: 0o700 });
+`);
     const events: [string, string][] = [];
     const usage = await registry.run({
       provider: { id: "claude", name: "Claude Code", kind: "cli", command: okCommand, structured: true, terminal: true, available: true },
@@ -386,13 +409,12 @@ printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"
     expect(events).toEqual([["text", "Fallback result text"]]);
     expect(usage).toEqual({ inputTokens: 7, outputTokens: 4, model: "claude-opus-4-6" });
 
-    const errCommand = join(fixture, "claude-err");
-    await writeFile(errCommand, `#!/bin/sh
+    const errCommand = await writeCli(join(fixture, "claude-err"), `#!/bin/sh
 set -eu
 /bin/cat >/dev/null
 printf '%s\\n' '{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Failed to authenticate. API Error: 401"}]}}'
 printf '%s\\n' '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate. API Error: 401"}'
-`, { mode: 0o700 });
+`);
     const errEvents: [string, string][] = [];
     await expect(registry.run({
       provider: { id: "claude", name: "Claude Code", kind: "cli", command: errCommand, structured: true, terminal: true, available: true },
@@ -409,18 +431,21 @@ printf '%s\\n' '{"type":"result","subtype":"success","is_error":true,"result":"F
 test("Codex adapter passes --model and effort before exec and streams content without duplication", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "uya-codex-fixture-"));
   try {
-    const command = join(fixture, "codex-ok");
-    await writeFile(command, `#!/bin/sh
-set -eu
-case " $* " in *" --model gpt-6.2-sol "*) ;; *) exit 2;; esac
-case " $* " in *' -c model_reasoning_effort="low" exec '*) ;; *) exit 3;; esac
-/bin/cat >/dev/null
-printf '%s\\n' '{"type":"item.delta","item":{"id":"msg_1","type":"agent_message"},"delta":"Hello "}'
-printf '%s\\n' '{"type":"item.delta","item":{"id":"msg_1","type":"agent_message"},"delta":"world"}'
-printf '%s\\n' '{"type":"item.completed","item":{"id":"msg_1","type":"agent_message","text":"Hello world"}}'
-printf '%s\\n' '{"type":"item.completed","item":{"id":"msg_2","type":"agent_message","content":[{"type":"output_text","text":"!"}]}}'
-printf '%s\\n' '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":3}}'
-`, { mode: 0o700 });
+    // Git's sh.exe strips literal single quotes. Check the native argv instead.
+    const command = await writeBunCli(join(fixture, "codex-ok"), `
+const args = process.argv.slice(2);
+const model = args.indexOf("--model");
+const exec = args.indexOf("exec");
+const effort = process.platform === "win32" ? "model_reasoning_effort='low'" : 'model_reasoning_effort="low"';
+if (model < 0 || model >= exec || args[model + 1] !== "gpt-6.2-sol") process.exit(2);
+if (args[exec - 2] !== "-c" || args[exec - 1] !== effort) process.exit(3);
+await Bun.stdin.text();
+console.log('{"type":"item.delta","item":{"id":"msg_1","type":"agent_message"},"delta":"Hello "}');
+console.log('{"type":"item.delta","item":{"id":"msg_1","type":"agent_message"},"delta":"world"}');
+console.log('{"type":"item.completed","item":{"id":"msg_1","type":"agent_message","text":"Hello world"}}');
+console.log('{"type":"item.completed","item":{"id":"msg_2","type":"agent_message","content":[{"type":"output_text","text":"!"}]}}');
+console.log('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":3}}');
+`);
     const events: [string, string][] = [];
     const usage = await registry.run({
       provider: { id: "codex", name: "Codex", kind: "cli", command, structured: true, terminal: true, available: true },
@@ -452,7 +477,7 @@ test("registry reports discovered CLI efforts and native tools for available pro
   const previousPath = process.env.PATH;
   try {
     for (const id of ["codex", "claude", "qwen", "agy"]) {
-      await writeFile(join(fixture, id), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      await writeCli(join(fixture, id), "#!/bin/sh\nexit 0\n");
     }
     process.env.PATH = fixture;
     const sources = await new ProviderRegistry(async () => [], async () => [], async (id) => id === "codex"
@@ -490,7 +515,7 @@ test("registry keeps refreshed models when an older probe finishes later", async
   const fixture = await mkdtemp(join(tmpdir(), "uya-registry-cache-"));
   const previousPath = process.env.PATH;
   try {
-    await writeFile(join(fixture, "qwen"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    const command = await writeCli(join(fixture, "qwen"), "#!/bin/sh\nexit 0\n");
     process.env.PATH = fixture;
     const calls: { id: string; command?: string; refresh?: boolean }[] = [];
     let finishInitial!: () => void;
@@ -514,8 +539,8 @@ test("registry keeps refreshed models when an older probe finishes later", async
     const cached = (await cachedRegistry.discover()).find((entry) => entry.id === "qwen");
     expect(cached?.models).toEqual(["qwen-v2"]);
     expect(calls).toEqual([
-      { id: "qwen", command: join(fixture, "qwen"), refresh: false },
-      { id: "qwen", command: join(fixture, "qwen"), refresh: true },
+      { id: "qwen", command, refresh: false },
+      { id: "qwen", command, refresh: true },
     ]);
   } finally {
     process.env.PATH = previousPath;
@@ -529,7 +554,7 @@ test("registry leaves managed and terminal-only providers in the terminal withou
   const previousOpenCodeSettings = process.env.OPENCODE_TEST_MANAGED_CONFIG_DIR;
   try {
     for (const id of ["opencode", "kimi"]) {
-      await writeFile(join(fixture, id), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      await writeCli(join(fixture, id), "#!/bin/sh\nexit 0\n");
     }
     process.env.PATH = fixture;
     process.env.OPENCODE_TEST_MANAGED_CONFIG_DIR = join(fixture, "opencode-settings");

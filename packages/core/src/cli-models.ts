@@ -25,6 +25,7 @@ export { normalizeEffortLevel } from "./provider-adapter";
 export interface CliModelDiscovery extends Pick<Provider, "nativeCapabilities" | "nativeTools"> {
   models: string[];
   defaultModel?: string;
+  unlistedConfiguredModel?: string;
   supportedEfforts?: EffortLevel[];
   defaultEffort?: EffortLevel;
   modelEfforts?: Record<string, EffortLevel[]>;
@@ -371,12 +372,13 @@ function parseCodexModel(value: unknown): CodexModel | undefined {
   if (!entry || entry.hidden === true || entry.visibility === "hide") return;
   const slug = entry.model ?? entry.slug ?? entry.id;
   if (!isSafeCliModelName(slug) || isPlaceholderModel(slug)) return;
-  const levels = entry.supported_reasoning_levels ?? entry.supportedReasoningLevels;
+  const levels = entry.supportedReasoningEfforts ?? entry.supported_reasoning_levels ?? entry.supportedReasoningLevels;
   return {
     slug,
     isDefault: entry.isDefault === true || entry.is_default === true,
-    supportedEfforts: uniqueEfforts(Array.isArray(levels) ? levels.map((level) => asObject(level)?.effort ?? level) : []),
-    defaultEffort: normalizeEffortLevel(entry.default_reasoning_level ?? entry.defaultReasoningLevel),
+    supportedEfforts: uniqueEfforts(Array.isArray(levels)
+      ? levels.map((level) => asObject(level)?.reasoningEffort ?? asObject(level)?.effort ?? level) : []),
+    defaultEffort: normalizeEffortLevel(entry.defaultReasoningEffort ?? entry.default_reasoning_level ?? entry.defaultReasoningLevel),
   };
 }
 
@@ -403,6 +405,7 @@ async function discoverCodexModels(
   const configuredModel = normalizeDefaultModel(parseTopLevelTomlString(configText, "model"));
   const configuredEffort = normalizeEffortLevel(parseTopLevelTomlString(configText, "model_reasoning_effort"));
   const discovered: CodexModel[] = [];
+  let complete = false;
   let listRequestId = 2;
   let pages = 0;
 
@@ -460,6 +463,7 @@ async function discoverCodexModels(
           params: { limit: 100, cursor: nextCursor },
         }) + "\n");
       } else {
+        complete = !nextCursor && Array.isArray(result?.data);
         finish();
       }
     },
@@ -473,16 +477,26 @@ async function discoverCodexModels(
   ]);
 
   const catalog = discovered.length ? discovered : readCodexLocalCache(codexHome);
-  const defaultModel = configuredModel ?? catalog.find((model) => model.isDefault && normalizeDefaultModel(model.slug))?.slug;
+  const liveDefault = catalog.find((model) => model.isDefault && normalizeDefaultModel(model.slug))?.slug;
+  // Desktop and CLI can share config.toml while exposing different model catalogs.
+  // Only a complete live response is authoritative. Keep custom endpoints and offline overrides intact.
+  const provider = parseTopLevelTomlString(configText, "model_provider");
+  const unlistedConfiguredModel = complete && liveDefault && configuredModel
+    && (!provider || provider === "openai") && !parseTopLevelTomlString(configText, "profile")
+    && !catalog.some(({ slug }) => slug === configuredModel) ? configuredModel : undefined;
+  const defaultModel = unlistedConfiguredModel ? liveDefault : configuredModel ?? liveDefault;
+  const defaultEntry = catalog.find((model) => model.slug === defaultModel);
   const modelEfforts = Object.fromEntries(catalog
     .filter((model) => model.supportedEfforts.length > 0)
     .map((model) => [model.slug, model.supportedEfforts]));
   const supportedEfforts = uniqueEfforts(Object.values(modelEfforts).flat());
   return {
-    models: uniqueModels([configuredModel, ...catalog.map((model) => model.slug)]),
+    models: uniqueModels([defaultModel, ...catalog.map((model) => model.slug)]),
     defaultModel,
+    ...(unlistedConfiguredModel ? { unlistedConfiguredModel } : {}),
     supportedEfforts: supportedEfforts.length ? supportedEfforts : fallbackCliEfforts("codex"),
-    defaultEffort: configuredEffort ?? catalog.find((model) => model.slug === defaultModel)?.defaultEffort,
+    defaultEffort: configuredEffort && (!defaultEntry?.supportedEfforts.length || defaultEntry.supportedEfforts.includes(configuredEffort))
+      ? configuredEffort : defaultEntry?.defaultEffort,
     modelEfforts: supportedEfforts.length ? modelEfforts : undefined,
     ...(imageGeneration ? { nativeCapabilities: ["image"], nativeTools: ["image_generation"] } : {}),
   };

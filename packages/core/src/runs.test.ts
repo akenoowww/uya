@@ -6,12 +6,14 @@ import { join } from "node:path";
 import type { ArenaSummary, ExecutionMode, Provider, RpcMethod, RunAttachmentSummary, RunSummary } from "@ide/protocol";
 import { CapabilityHub } from "./capability-hub";
 import { CapabilityMatrixEngine } from "./capability-matrix";
+import { CheckpointManager } from "./checkpoints";
 import { History } from "./history";
 import { MissionCoordinator } from "./missions";
 import { AdapterError, type AdapterRequest } from "./provider-adapter";
 import { Providers } from "./providers";
 import { Runs } from "./runs";
 import { startServer } from "./server";
+import { createStudioHandlers } from "./studio";
 import { SynapseBroker } from "./synapse-broker";
 import { VerifyManager } from "./verify";
 import { Workspace } from "./workspace";
@@ -29,13 +31,14 @@ async function withRuns(check: (fixture: {
   runs: Runs; workspace: Workspace; history: History; arenas: WorktreeArenaManager; providers: Providers;
   enableSynapse: (mcpUrl?: string) => { broker: SynapseBroker; missions: MissionCoordinator };
   directory: string; requests: AdapterRequest[];
-}) => Promise<void>) {
+}) => Promise<void>, options: { checkpoints?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "uya-runs-fixture-"));
   const history = new History(join(directory, "history"));
   const providers = new Providers(history);
   const workspace = new Workspace({ globalPromptsDir: join(directory, "prompts") });
   const arenas = new WorktreeArenaManager(directory, history);
-  const runs = new Runs(history, providers, workspace, () => {}, undefined, arenas);
+  const checkpoints = options.checkpoints ? new CheckpointManager(join(directory, "history"), history) : undefined;
+  const runs = new Runs(history, providers, workspace, () => {}, checkpoints, arenas);
   const requests: AdapterRequest[] = [];
   providers.list = async () => [provider, textProvider];
   providers.run = async (request) => {
@@ -63,9 +66,66 @@ async function withRuns(check: (fixture: {
   } finally {
     await runs.shutdown();
     history.close();
-    await rm(directory, { recursive: true, force: true });
+    // Release any SQLite statements awaiting collection before unlinking the fixture on Windows.
+    if (process.platform === "win32") Bun.gc(true);
+    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 }
+
+test("passes the live CLI default to the adapter and preserves explicit choices and failures", async () => {
+  await withRuns(async ({ providers, runs, requests }) => {
+    providers.list = async () => [{ ...provider, defaultModel: "live", models: ["live", "other"], unlistedConfiguredModel: "desktop" }];
+    const input = { providerId: provider.id, prompt: "Fixture", accessMode: "isolated" as const };
+    const auto = await runs.startAndWait(input);
+    expect(auto.run.model).toBe("live");
+    await runs.startAndWait({ ...input, model: "other" });
+    expect(requests.map((req) => req.model)).toEqual(["live", "other"]);
+    providers.run = async () => { throw new AdapterError("Unavailable", 1, "model-account"); };
+    const failed = await runs.startAndWait(input);
+    expect(failed.run).toMatchObject({ status: "failed", errorCode: "model-account", model: "live" });
+  });
+});
+
+test("a failed run reports only its own file changes and keeps the same list in history", async () => {
+  await withRuns(async ({ history, directory, workspace, runs, providers }) => {
+    const root = join(directory, "project");
+    await mkdir(root);
+    await writeFile(join(root, "dirty.txt"), "already edited");
+    const { path } = await workspace.open({ path: root });
+    const input = { workspacePath: path, providerId: provider.id, prompt: "Check", accessMode: "agent" as const };
+    providers.run = async () => { throw new AdapterError("Model unavailable"); };
+    const failed = await runs.startAndWait(input);
+    expect(failed.run).toMatchObject({ status: "failed", changedFiles: [] });
+    providers.run = async () => {
+      await writeFile(join(root, "partial.txt"), "partial edit");
+      throw new AdapterError("CLI stopped");
+    };
+    const partial = await runs.startAndWait(input);
+    expect(partial.run).toMatchObject({ status: "failed", changedFiles: [{ path: "partial.txt", status: "added" }] });
+    await writeFile(join(root, "newer.txt"), "later edit");
+    expect(history.get(failed.run.id)?.run.changedFiles).toEqual([]);
+    expect(history.get(partial.run.id)?.run.changedFiles).toEqual(partial.run.changedFiles);
+  }, { checkpoints: true });
+});
+
+test("project memory respects the workspace, explicit opt-out, isolated providers and fallback routes", async () => {
+  await withRuns(async ({ history, directory, workspace, runs, providers, requests }) => {
+    const { path } = await workspace.open({ path: directory });
+    const api = createStudioHandlers(history, (root) => root);
+    api["memory.save"]({
+      workspacePath: path, revision: 0, share: true,
+      notes: { architecture: "scope-specific-reference", pitfalls: "", conventions: "", focus: "" },
+    });
+    const input = { workspacePath: path, providerId: provider.id, prompt: "Check", accessMode: "read-only" as const };
+    await runs.startAndWait(input);
+    await runs.startAndWait({ ...input, accessMode: "isolated" });
+    await runs.startAndWait({ ...input, includeProjectRules: false });
+    providers.list = async () => [provider, { ...textProvider, supportedModes: ["isolated"] }];
+    await runs.startAndWait({ ...input, mode: "fallback", fallbackIds: [textProvider.id] });
+    await runs.startAndWait({ ...input, providerId: textProvider.id });
+    expect(requests.map(({ prompt }) => prompt.includes("scope-specific-reference"))).toEqual([true, false, false, false, false]);
+  });
+});
 
 function action(tool: string, args: Record<string, unknown>): string {
   return "```uya-action\n" + JSON.stringify({ tool, arguments: args }) + "\n```";
@@ -226,7 +286,7 @@ test("Arena subagents and reviewers use the lead worktree while the lead owns it
     for (const args of [["init"], ["add", "--", "notes.txt"], ["commit", "-m", "Fixture snapshot"]]) {
       execFileSync("git", ["-c", `core.hooksPath=${devNull}`, "-c", "user.name=Fixture", "-c", "user.email=test@example.test", ...args], {
         cwd: path, stdio: "ignore",
-        env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull },
+        env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(directory, "empty.gitconfig") },
       });
     }
     const arena = await arenas.create(path, {

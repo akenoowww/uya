@@ -13,6 +13,7 @@ import type {
   RunDetail, RunEvent, RunSummary, SynapseCallInfo, ToolKind, ToolMeta,
 } from "@ide/protocol";
 import type { Bridge } from "./bridge";
+import { modelFailureText } from "./modelRecovery";
 import { ACCESS_MODE_META, AccessModePicker } from "./components/AccessModePicker";
 import { ArtifactCard } from "./components/ArtifactCard";
 import { EFFORT_META, EffortPicker } from "./components/EffortPicker";
@@ -40,7 +41,7 @@ export type { PaneConfig };
 
 export function RunStatus({ run }: { run: RunSummary | undefined }) {
   if (!run) return <span className="run-state"><span className="state-dot" /> Ready</span>;
-  const label = { running: "Streaming", succeeded: "Completed", failed: "Failed", cancelled: "Cancelled" }[run.status];
+  const label = { running: "Идёт ответ", succeeded: "Завершено", failed: "Ошибка", cancelled: "Отменено" }[run.status];
   return <span className={`run-state ${run.status}`}><span className="state-dot" />{label}</span>;
 }
 
@@ -129,7 +130,7 @@ function DisclosureBlock({ type, text }: { type: "thinking" | "tool"; text: stri
           {opened ? <CaretDown size={11} weight="bold" color="var(--muted)" /> : <CaretRight size={11} weight="bold" color="var(--muted)" />}
           <Lightning size={12} weight="duotone" color="var(--accent)" aria-hidden="true" />
           <Text size="11px" c="dimmed" fw={550}>
-            {type === "thinking" ? "Reasoning" : "Activity"}
+            {type === "thinking" ? "Рассуждение" : "Активность"}
           </Text>
           {!opened && (
             <Text size="10px" c="dimmed" truncate="end" style={{ opacity: 0.7 }}>
@@ -185,7 +186,7 @@ function ToolCard({
             <UnstyledButton
               className="file-ref-link"
               onClick={() => onOpenFile(meta.path!)}
-              title={`Open ${meta.path}`}
+              title={`Открыть ${meta.path}`}
             >
               {workspaceLabel(meta.path)}
             </UnstyledButton>
@@ -235,7 +236,7 @@ function ApprovalCard({
       <Group justify="space-between" gap={8} wrap="nowrap" mb={4}>
         <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
           <ShieldCheck size={15} weight="duotone" color="var(--warning)" aria-hidden="true" />
-          <Text size="xs" fw={650} truncate="end">{request.title || `Approve ${request.toolName}`}</Text>
+          <Text size="xs" fw={650} truncate="end">{request.title || `Разрешить ${request.toolName}`}</Text>
         </Group>
         <Badge size="xs" variant="light" color="yellow">{request.toolKind}</Badge>
       </Group>
@@ -254,7 +255,7 @@ function ApprovalCard({
           leftSection={<Check size={12} weight="bold" />}
           onClick={() => void decide("allow_once")}
         >
-          Allow once
+          Разрешить один раз
         </Button>
         <Button
           size="compact-xs"
@@ -264,7 +265,7 @@ function ApprovalCard({
           disabled={submitting !== null}
           onClick={() => void decide("allow_session")}
         >
-          Allow session
+          Разрешить на сеанс
         </Button>
         <Button
           size="compact-xs"
@@ -275,7 +276,7 @@ function ApprovalCard({
           leftSection={<X size={12} weight="bold" />}
           onClick={() => void decide("reject")}
         >
-          Deny
+          Отклонить
         </Button>
       </Group>
     </Paper>
@@ -407,7 +408,7 @@ export function Transcript({
       <Paper p="8px 11px" withBorder radius="md" className="prompt-turn">
         <Group gap={6} mb={3} wrap="nowrap">
           <Text size="11px" fw={630} c="var(--uya-accent-text)">
-            {run.originActor ? `From @${run.originActor.alias}` : "You"}
+            {run.originActor ? `От @${run.originActor.alias}` : "Вы"}
           </Text>
           {run.originActor && (
             <Badge size="xs" variant="light" color="brand">
@@ -504,17 +505,17 @@ export function Transcript({
               {!hasText && pendingApprovals.length === 0 && run.status === "running" && (
                 <Group gap={8} mt={10} mb={4}>
                   <Loader size="xs" type="dots" color="brand" />
-                  <Text size="xs" c="dimmed">{groups.length ? "Working…" : "Waiting for response…"}</Text>
+                  <Text size="xs" c="dimmed">{groups.length ? "В работе…" : "Ожидание ответа…"}</Text>
                 </Group>
               )}
             </section>
           );
         })}
-        {run.error && <Text size="xs" c="var(--uya-danger)" mt={8} role="status">{run.error}</Text>}
-        {run.checkpointId && run.status !== "running" && onRestoreCheckpoint && (
+        {run.error && <Text size="xs" c="var(--uya-danger)" mt={8} role="status">{modelFailureText(run)}</Text>}
+        {run.checkpointId && !!run.changedFiles?.length && run.status !== "running" && onRestoreCheckpoint && (
           <Group gap={6} mt={6} px={8} py={4} className="checkpoint-banner">
             <ArrowCounterClockwise size={12} weight="bold" color="var(--muted)" aria-hidden="true" />
-            <Text size="11px" c="dimmed">Pre-run checkpoint saved</Text>
+            <Text size="11px" c="dimmed">Перед запуском создана контрольная точка</Text>
             <span className="toolbar-spacer" />
             {confirmUndo ? (
               <Group gap={4} wrap="nowrap">
@@ -533,10 +534,10 @@ export function Transcript({
                     }
                   }}
                 >
-                  Confirm undo
+                  Подтвердить откат
                 </Button>
                 <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setConfirmUndo(false)}>
-                  Cancel
+                  Отмена
                 </Button>
               </Group>
             ) : (
@@ -547,7 +548,7 @@ export function Transcript({
                 leftSection={<ArrowCounterClockwise size={11} />}
                 onClick={() => setConfirmUndo(true)}
               >
-                Undo turn
+                Откатить изменения
               </Button>
             )}
           </Group>
@@ -577,9 +578,9 @@ export function Transcript({
                 color={clipboard.copied ? "teal" : "gray"}
                 leftSection={clipboard.copied ? <Check size={12} weight="bold" /> : <Copy size={12} />}
                 onClick={() => clipboard.copy(fullReplyText)}
-                aria-label="Copy response"
+                aria-label="Копировать ответ"
               >
-                {clipboard.copied ? "Copied" : "Copy"}
+                {clipboard.copied ? "Скопировано" : "Копировать"}
               </Button>
             )}
             {fullReplyText && onForwardReply && run.status === "succeeded" && (
@@ -590,13 +591,13 @@ export function Transcript({
                     variant="subtle"
                     color="gray"
                     leftSection={<ArrowBendUpRight size={12} />}
-                    aria-label="Forward reply to another split"
+                    aria-label="Переслать ответ в другую панель"
                   >
-                    Forward
+                    Переслать
                   </Button>
                 </Menu.Target>
                 <Menu.Dropdown>
-                  <Menu.Label>Bounce reply to split</Menu.Label>
+                  <Menu.Label>Переслать ответ</Menu.Label>
                   {(peerSplits ?? []).map((peer) => (
                     <Menu.Item
                       key={peer.id}
@@ -611,7 +612,7 @@ export function Transcript({
                     leftSection={<ColumnsPlusRight size={13} />}
                     onClick={() => onForwardReply("new", sourceAlias ?? run.providerId, run.providerId, fullReplyText)}
                   >
-                    <Text size="xs">Send to new split</Text>
+                    <Text size="xs">В новую панель</Text>
                   </Menu.Item>
                 </Menu.Dropdown>
               </Menu>
@@ -623,9 +624,9 @@ export function Transcript({
                 color="gray"
                 leftSection={<GitFork size={12} />}
                 onClick={() => onFork(run.id)}
-                aria-label="Fork thread from this turn"
+                aria-label="Начать ветку с этого сообщения"
               >
-                Fork
+                Создать ветку
               </Button>
             )}
             {onRetry && run.status !== "running" && (
@@ -635,9 +636,9 @@ export function Transcript({
                 color="gray"
                 leftSection={<ArrowClockwise size={12} />}
                 onClick={() => onRetry(run.prompt)}
-                aria-label="Retry prompt"
+                aria-label="Повторить запрос"
               >
-                Retry
+                Повторить
               </Button>
             )}
           </Group>
@@ -800,10 +801,10 @@ export function RunPane({
             size="xs"
             variant="dot"
             color="teal"
-            title="Persistent session active — reuses warm context and prompt cache across turns"
+            title="Активный сеанс сохраняет контекст и кеш запросов между сообщениями"
             styles={{ label: { textTransform: "none", fontWeight: 500 } }}
           >
-            Live
+            Сеанс
           </Badge>
         )}
         <span className="toolbar-spacer" />
@@ -819,7 +820,7 @@ export function RunPane({
                 leftSection={<Stop size={11} weight="fill" />}
                 onClick={() => terminalControls.current?.stop()}
               >
-                Stop
+                Остановить
               </Button>
             ) : (
               <Button
@@ -830,15 +831,15 @@ export function RunPane({
                 leftSection={<Play size={11} weight="fill" />}
                 onClick={() => terminalControls.current?.start()}
               >
-                {terminalState.hasStarted ? "Restart" : "Start"}
+                {terminalState.hasStarted ? "Перезапустить" : "Запустить"}
               </Button>
             )}
           </Group>
         )}
 
         {mode === "structured" && details.length > 0 && !isRunning && (
-          <HintTooltip label="New conversation" shortcut={formatShortcut("new-conversation")}>
-            <ActionIcon aria-label="New conversation" onClick={onNewConversation}>
+          <HintTooltip label="Новый чат" shortcut={formatShortcut("new-conversation")}>
+            <ActionIcon aria-label="Новый чат" onClick={onNewConversation}>
               <NotePencil size={15} weight="duotone" />
             </ActionIcon>
           </HintTooltip>
@@ -846,13 +847,13 @@ export function RunPane({
 
         {provider?.terminal && (
           <HintTooltip
-            label={provider.structured ? "Toggle interactive terminal" : "Interactive terminal"}
+            label={provider.structured ? "Переключить режим терминала" : "Интерактивный терминал"}
             shortcut={provider.structured ? formatShortcut("toggle-terminal") : undefined}
           >
             <ActionIcon
               variant={mode === "terminal" ? "light" : "subtle"}
               color={mode === "terminal" ? "brand" : "gray"}
-              aria-label="Interactive terminal mode"
+              aria-label="Режим интерактивного терминала"
               aria-pressed={mode === "terminal"}
               disabled={!provider.structured}
               onClick={() => onConfig({ mode: mode === "terminal" ? "structured" : "terminal" })}
@@ -922,10 +923,10 @@ export function RunPane({
                         <ProviderIcon providerId={provider?.id} size={32} framed />
                       </div>
                       <Text size="sm" fw={650}>
-                        {provider?.structured ? `${provider.name} is ready` : "Open a project to start"}
+                        {provider?.structured ? `${provider.name} подключён` : "Откройте проект"}
                       </Text>
                       <Text size="xs" c="dimmed" lh={1.45}>
-                        Open a folder to unlock live Explore & Agent modes, ripgrep search, reversible checkpoints, and parallel Worktree Arena.
+                        Откройте папку для поиска по коду, работы с агентами, контрольных точек и параллельных запусков в отдельных ветках.
                       </Text>
                       {onPickProject && (
                         <Button
@@ -935,7 +936,7 @@ export function RunPane({
                           leftSection={<FolderOpen size={14} weight="duotone" />}
                           onClick={() => onPickProject()}
                         >
-                          Open project folder
+                          Открыть папку проекта
                         </Button>
                       )}
                       {recentWorkspaces.length > 0 && onPickProject && (
@@ -960,7 +961,7 @@ export function RunPane({
                         </Badge>
                         {!provider && (
                           <Button variant="subtle" color="brand" size="compact-xs" onClick={onOpenProviders}>
-                            Manage providers
+                            Настроить провайдеры
                           </Button>
                         )}
                       </Group>
@@ -973,23 +974,23 @@ export function RunPane({
                     <ProviderIcon providerId={provider?.id} size={36} framed />
                   </div>
                   <Text size="sm" fw={600}>
-                    {provider?.structured ? `${provider.name} is ready` : "Connect a provider"}
+                    {provider?.structured ? `${provider.name} подключён` : "Подключите провайдера"}
                   </Text>
                   <Text size="xs" c="dimmed" maw={360}>
                     {provider?.structured
-                      ? `${ACCESS_MODE_META[effectiveAccessMode].label} mode — ${ACCESS_MODE_META[effectiveAccessMode].hint}.`
-                      : "Discover installed CLIs and local runtimes in Providers."}
+                      ? `${ACCESS_MODE_META[effectiveAccessMode].label} · ${ACCESS_MODE_META[effectiveAccessMode].hint}.`
+                      : "Выберите установленный CLI или локальную модель в настройках провайдеров."}
                   </Text>
                   {provider?.structured && (
                     <Group gap="sm" mt={4} justify="center">
-                      <Group gap={5}><Kbd>↵</Kbd><Text size="11px" c="dimmed">Send</Text></Group>
-                      <Group gap={5}><Kbd>@</Kbd><Text size="11px" c="dimmed">Context</Text></Group>
-                      <Group gap={5}><Kbd>/</Kbd><Text size="11px" c="dimmed">Commands</Text></Group>
+                      <Group gap={5}><Kbd>↵</Kbd><Text size="11px" c="dimmed">Отправить</Text></Group>
+                      <Group gap={5}><Kbd>@</Kbd><Text size="11px" c="dimmed">Контекст</Text></Group>
+                      <Group gap={5}><Kbd>/</Kbd><Text size="11px" c="dimmed">Команды</Text></Group>
                     </Group>
                   )}
                   {!provider && (
                     <Button variant="subtle" color="brand" size="compact-xs" onClick={onOpenProviders}>
-                      Manage providers
+                      Настроить провайдеры
                     </Button>
                   )}
                 </Stack>
@@ -1005,7 +1006,7 @@ export function RunPane({
                 leftSection={<ArrowDown size={12} weight="bold" />}
                 onClick={scrollToBottom}
               >
-                Latest
+                К последнему ответу
               </Button>
             )}
           </div>
@@ -1039,7 +1040,7 @@ export function RunPane({
                     rows={1}
                     className="pane-input"
                     data-pane-input={id}
-                    aria-label={provider ? `Message ${provider.name}` : "Message split"}
+                    aria-label={provider ? `Сообщение для ${provider.name}` : "Сообщение в панель"}
                     value={draft}
                     onChange={(event) => {
                       setCursor(event.target.selectionStart ?? event.target.value.length);
@@ -1053,8 +1054,8 @@ export function RunPane({
                     }}
                     placeholder={
                       provider?.structured
-                        ? `Message ${provider.name} (${ACCESS_MODE_META[effectiveAccessMode].short})… (@ context, / commands)`
-                        : "Choose a structured provider…"
+                        ? `Сообщение для ${provider.name} (${ACCESS_MODE_META[effectiveAccessMode].short})… (@ контекст, / команды)`
+                        : "Выберите провайдера для чата…"
                     }
                   />
                 </div>
@@ -1065,18 +1066,18 @@ export function RunPane({
                       variant="light"
                       color="brand"
                       leftSection={<Files size={11} weight="duotone" />}
-                      title="Workspace context attached to next prompt"
+                      title="Контекст проекта будет добавлен к следующему запросу"
                     >
                       {attachedCount}
                     </Badge>
                   )}
                   {isRunning && lastRun ? (
-                    <HintTooltip label="Cancel run" shortcut={formatShortcut("cancel-run")}>
+                    <HintTooltip label="Остановить запуск" shortcut={formatShortcut("cancel-run")}>
                       <ActionIcon
                         size="sm"
                         variant="light"
                         color="red"
-                        aria-label="Cancel run"
+                        aria-label="Остановить запуск"
                         disabled={cancelPending}
                         onClick={async () => {
                           setCancelPending(true);
@@ -1096,7 +1097,7 @@ export function RunPane({
                       size="sm"
                       variant="filled"
                       color="ink"
-                      aria-label={provider ? `Send to ${provider.name}` : "Send"}
+                      aria-label={provider ? `Отправить в ${provider.name}` : "Отправить"}
                       disabled={!canSend}
                     >
                       <ArrowUp size={13} weight="bold" />

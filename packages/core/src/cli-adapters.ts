@@ -195,7 +195,7 @@ function codexParser(output: AdapterOutput, usage: Usage, args: readonly string[
         : typeof event.message === "string" ? event.message : undefined;
       throw new CliResponseError(
         "Codex could not complete this run. Check the CLI in Terminal.",
-        rawMessage ? classifyCliDiagnostic(rawMessage, args)?.message : undefined,
+        rawMessage ? classifyCliDiagnostic(rawMessage, args) : undefined,
       );
     } else if (event.type === "item.delta" || event.type === "agent_message_delta" || event.type === "reasoning_delta"
       || event.type === "item.started" || event.type === "item.completed") {
@@ -236,7 +236,7 @@ function messageStreamError(event: JsonObject, name: string, args: readonly stri
     .filter((error): error is string => typeof error === "string")
     .map((error) => classifyCliDiagnostic(error, args))
     .find(Boolean);
-  return new CliResponseError(`${name} could not complete this run. Check the CLI in Terminal.`, diagnostic?.message);
+  return new CliResponseError(`${name} could not complete this run. Check the CLI in Terminal.`, diagnostic);
 }
 
 function emitMessageDelta(stream: JsonObject, output: AdapterOutput, line: string, emitTool: (block: JsonObject) => void): boolean {
@@ -330,14 +330,14 @@ function geminiCliParser(output: AdapterOutput, usage: Usage, args: readonly str
         : typeof event.message === "string" ? event.message : undefined;
       throw new CliResponseError(
         "Gemini CLI could not complete this run. Check the CLI in Terminal.",
-        message ? classifyCliDiagnostic(message, args)?.message : undefined,
+        message ? classifyCliDiagnostic(message, args) : undefined,
       );
     } else if (event.type === "result") {
       if (event.status !== "success") {
         const error = record(event.error);
         throw new CliResponseError(
           "Gemini CLI could not complete this run. Check the CLI in Terminal.",
-          typeof error.message === "string" ? classifyCliDiagnostic(error.message, args)?.message : undefined,
+          typeof error.message === "string" ? classifyCliDiagnostic(error.message, args) : undefined,
         );
       }
       const stats = record(event.stats);
@@ -384,7 +384,7 @@ function geminiApiParser(output: AdapterOutput, usage: Usage, args: readonly str
       const message = geminiApiErrorText(record(event.error), stringValue(event.message));
       throw new CliResponseError(
         "Gemini API could not complete this run. Check authentication (gemini-api whoami / configure).",
-        message ? classifyCliDiagnostic(message, args)?.message : undefined,
+        message ? classifyCliDiagnostic(message, args) : undefined,
       );
     } else if (eventType === "interaction.created" || eventType === "interaction.completed") {
       const interaction = record(event.interaction);
@@ -397,7 +397,7 @@ function geminiApiParser(output: AdapterOutput, usage: Usage, args: readonly str
         const message = geminiApiErrorText(record(interaction.error), status);
         throw new CliResponseError(
           "Gemini API could not complete this run. Check authentication and limits in Terminal.",
-          message ? classifyCliDiagnostic(message, args)?.message : undefined,
+          message ? classifyCliDiagnostic(message, args) : undefined,
         );
       }
       output.raw(line);
@@ -430,7 +430,7 @@ function openCodeParser(output: AdapterOutput, usage: Usage, args: readonly stri
       const error = record(event.error);
       const message = record(error.data).message;
       throw new CliResponseError("OpenCode could not complete this run. Check the CLI in Terminal.",
-        typeof message === "string" ? classifyCliDiagnostic(message, args)?.message : undefined);
+        typeof message === "string" ? classifyCliDiagnostic(message, args) : undefined);
     }
     return stepComplete;
   };

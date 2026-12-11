@@ -153,6 +153,38 @@ rl.on("line", (line) => {
   }
 });
 
+test("Codex uses a complete live default instead of a desktop-only configuration", async () => {
+  const home = await mkdtemp(join(tmpdir(), "uya-codex-catalog-"));
+  try {
+    const command = await createFakeCli(home, "codex", `
+import readline from "node:readline";
+if (!process.argv.includes("app-server")) process.exit(0);
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === "initialize") console.log(JSON.stringify({ id, result: {} }));
+  if (method === "model/list") console.log(JSON.stringify({ id, result: { data: [
+    { model: "desktop", hidden: true },
+    { model: "other", isDefault: false },
+    { model: "live", isDefault: true, defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "medium" }] }
+  ] } }));
+});`);
+    const options = { home, command, env: { ...fixtureEnv(), CODEX_HOME: home }, timeoutMs: 3000 };
+    const config = join(home, "config.toml");
+    await writeFile(config, 'model = "desktop"\nmodel_reasoning_effort = "max"\n');
+    expect(await discoverCliModels("codex", options)).toMatchObject({
+      models: ["live", "other"], defaultModel: "live", unlistedConfiguredModel: "desktop",
+      defaultEffort: "medium", modelEfforts: { live: ["medium", "high"] },
+    });
+    await writeFile(config, 'model = "private"\nmodel_provider = "local"\n');
+    const custom = await discoverCliModels("codex", options);
+    expect(custom.defaultModel).toBe("private");
+    expect(custom.unlistedConfiguredModel).toBeUndefined();
+  } finally {
+    await rm(home, { recursive: true, force: true, maxRetries: 3 });
+  }
+}, 10000);
+
 test("falls back to Codex local CLI cache when app-server is unavailable", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "uya-cli-codex-cache-"));
   try {

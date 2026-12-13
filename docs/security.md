@@ -31,7 +31,9 @@ Uya’s editor, workspace search, checkpoint and Git operations apply project pa
   - `read-only` (Explore) requests the CLI’s read-only or planning mode for the open workspace.
   - `agent` permits workspace edits. Approval behavior depends on the provider. Antigravity routes ACP permission requests to Uya, while Gemini CLI uses its own automatic approval mode. [Provider-specific controls](providers.md)
 - **Fail-closed ACP permissions**: If an ACP agent requests a mutating or shell tool without an active approval handler — or if the run is cancelled while waiting for approval — Uya responds with cancellation/denial and tears down the session cleanly.
-- **Automatic pre-run checkpoints**: Before an `agent` turn or a Worktree Arena workspace apply touches files, Uya records a reversible snapshot so you can undo an entire turn in one click (**Undo turn** or `/undo`).
+- **Approval policy.** The initial policy asks you to decide on requests the CLI forwards. Automatic review can send the prompt and action details to the selected provider for a separate, billable decision. When a review is unavailable, Uya asks you. The opt-in allow-all policy grants eligible one-time requests in the selected conversation. It never chooses a persistent grant, answers questions or changes the OS sandbox. A command approved this way can still modify or delete project data. The policy applies to future messages and resets when switching projects or conversations.
+- **Remembered CLI choices.** ACP can offer several [remembered permissions](https://agentclientprotocol.com/protocol/schema#permissionoptionkind) for one action. Uya requires a manual selection of the exact CLI option and a separate confirmation. The CLI determines its scope and lifetime. Declining once or cancelling a request never selects a remembered denial.
+- **Automatic pre-run checkpoints.** Uya attempts a snapshot before an `agent` turn or a Worktree Arena workspace apply. Check the activity log for skipped snapshots. Files outside the snapshot and external side effects cannot be restored through `/undo`.
 
 ---
 

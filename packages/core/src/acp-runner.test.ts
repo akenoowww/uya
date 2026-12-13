@@ -11,7 +11,7 @@ import { AcpSessionPool, type AcpSession } from "./session-pool";
 const workspace = realpathSync(process.cwd());
 const permissionOptions = [
   { optionId: "permit-once", kind: "allow_once", name: "Allow once" },
-  { optionId: "permit-session", kind: "allow_always", name: "Allow for session" },
+  { optionId: "permit-session", kind: "allow_session", name: "Allow for session" },
   { optionId: "deny", kind: "reject_once", name: "Reject" },
 ];
 const uyaMcpServer = {
@@ -24,6 +24,8 @@ interface FixturePermission {
 }
 
 interface Fixture {
+  initialMode?: string;
+  ignoreModeChange?: boolean;
   tools?: FixturePermission[];
   updates?: Record<string, unknown>[];
   usage?: Record<string, number>;
@@ -57,6 +59,7 @@ let promptId;
 let permissionIndex = 0;
 let model = "fixture-default";
 let effort = "low";
+let mode = fixture.initialMode;
 let bridgePath;
 let startupBridgeConfig;
 
@@ -76,6 +79,7 @@ function configOptions() {
   return [
     { id: "model", category: "model", currentValue: model, options: ["fixture-default", "fixture-next"] },
     { id: "effort", category: "thought_level", currentValue: effort, options: ["low", "medium", "high"] },
+    ...(mode ? [{ id: "mode", category: "mode", currentValue: mode, options: ["default", "accept-edits", "auto", "plan"] }] : []),
   ];
 }
 
@@ -113,6 +117,7 @@ const methods = {
     const { configId, value } = message.params;
     if (configId === "model") model = value;
     if (configId === "effort") effort = value;
+    if (configId === "mode" && !fixture.ignoreModeChange) mode = value;
     reply(message.id, { configOptions: configOptions() });
   },
   "session/set_model"(message) {
@@ -302,8 +307,9 @@ test.each(["read-only", "agent"] as const)("ACP configures MCP and allows inject
       { name: "other-MCP", command: "/fixture/other", args: [], env: [] },
     ],
   });
-  expect(log.decisions).toEqual(selected("permit-once", "permit-once", "permit-once", "permit-session", "deny", "deny", "deny", "deny"));
-  expect(approvals).toEqual(accessMode === "agent" ? ["mcp__other-MCP__tool", "terminal", "uya_unknown"] : []);
+  expect(log.decisions).toEqual(selected("permit-once", "permit-once", "permit-once", "deny", "deny", "deny", "deny", "deny"));
+  expect(approvals).toEqual(accessMode === "agent"
+    ? ["uya_get_workbench", "mcp__other-MCP__tool", "terminal", "uya_unknown"] : []);
 });
 
 test("ACP ignores MCP in isolated mode and enables MCP in workspace-less read-only/agent modes", async () => {
@@ -333,6 +339,24 @@ test("ACP rejects an invalid MCP server name before opening a workspace session"
   }, pool);
   await expect(run).rejects.toThrow("Invalid MCP server name.");
   expect(pool.session).toBeUndefined();
+});
+
+test("ACP selects only advertised modes, verifies the reply and restores manual approval", async () => {
+  const pool = new AcpSessionPool();
+  const request = { accessMode: "agent" as const, workspacePath: workspace, conversationKey: "mode" };
+  for (const approvalPolicy of ["accept-edits", "auto", "ask"] as const) {
+    const initialMode = approvalPolicy === "ask" ? "auto" : "default";
+    const { log } = await runFixture({ initialMode }, { ...request, approvalPolicy }, pool);
+    const mode = log.requests.find((r) => r.method === "session/set_config_option");
+    expect(mode?.params).toMatchObject({ configId: "mode", value: approvalPolicy === "ask" ? "default" : approvalPolicy });
+    expect(log.requests.at(-1)?.method).toBe("session/prompt");
+  }
+  const { log } = await runFixture({ initialMode: "default" }, {
+    ...request, accessMode: "read-only", planMode: true, approvalPolicy: "accept-edits",
+  });
+  expect(log.requests.find((r) => r.method === "session/set_config_option")?.params.value).toBe("plan");
+  await expect(runFixture({}, { ...request, approvalPolicy: "accept-edits" })).rejects.toThrow("не предлагает");
+  await expect(runFixture({ initialMode: "auto", ignoreModeChange: true }, request)).rejects.toThrow("не применил");
 });
 
 test("agent approval distinguishes a one-time decision, a session grant, and rejection", async () => {
@@ -372,6 +396,38 @@ test("agent approval distinguishes a one-time decision, a session grant, and rej
   expect(prompts.map(({ toolName }) => toolName)).toEqual([
     "terminal", "apply_patch", "replace_selection", "terminal", "replace_selection",
   ]);
+});
+
+test("ACP remembers only an explicitly selected option, never a fallback grant or rejection", async () => {
+  const choices = [
+    { optionId: "deny-everywhere", kind: "reject_always", name: "Never" },
+    { optionId: "allow-global", kind: "allow_always", name: "Always" },
+    { optionId: "allow-here", kind: "allow_always", name: "Remember for this folder" },
+  ];
+  const toolCall = { kind: "read", title: "Read file", path: "file" };
+  const answers: ApprovalDecision[] = [
+    { kind: "allow_always", optionId: "allow-here" }, "reject", "reject",
+    { kind: "reject_always", optionId: "deny-everywhere" },
+    { kind: "allow_always", optionId: "deny-everywhere" },
+  ];
+  const { log } = await runFixture({
+    tools: answers.map((_, i) => ({ toolCall, options: i === 2 ? [...choices, permissionOptions[2]] : choices })),
+  }, {
+    accessMode: "agent", workspacePath: workspace,
+    requestApproval: async (prompt) => {
+      expect(prompt.options.map((o) => o.kind).slice(0, 3)).toEqual(["reject_always", "allow_always", "allow_always"]);
+      return answers.shift()!;
+    },
+  });
+  expect(log.decisions).toEqual([
+    ...selected("allow-here"), { outcome: "cancelled" }, ...selected("deny", "deny-everywhere"), { outcome: "cancelled" },
+  ]);
+  expect(answers).toHaveLength(0);
+  const readonly = await runFixture({ tools: [
+    { toolCall, options: choices },
+    { toolCall, options: [permissionOptions[0], { ...choices[1], optionId: permissionOptions[0].optionId }] },
+  ] }, { accessMode: "read-only", workspacePath: workspace });
+  expect(readonly.log.decisions).toEqual([{ outcome: "cancelled" }, { outcome: "cancelled" }]);
 });
 
 test("an interactive approval only selects a matching available option", async () => {

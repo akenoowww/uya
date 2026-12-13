@@ -96,14 +96,18 @@ export async function highlightCode(code: string, language: string | undefined):
   }
   const normalized = normalizeLanguage(language);
   if (!normalized || normalized === "plaintext") return null;
-  const cacheKey = `${normalized}\0${code}`;
+  // Token class numbers are specific to the active Monaco palette.
+  const scheme = resolveColorScheme();
+  const cacheKey = `${scheme}\0${normalized}\0${code}`;
   const cached = highlightCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
   try {
     const { monaco } = await import("./editorMonaco");
+    if (scheme !== resolveColorScheme()) return null;
     ensureMonacoThemeStyles(monaco);
-    const html = await monaco.editor.colorize(code, normalized, { tabSize: 2 });
+    const html = (await monaco.editor.colorize(code, normalized, { tabSize: 2 }))
+      .replaceAll("&nbsp;", " ");
     if (highlightCache.size >= MAX_CACHE) {
       const oldest = highlightCache.keys().next().value;
       if (oldest !== undefined) highlightCache.delete(oldest);

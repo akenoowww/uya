@@ -33,6 +33,8 @@
 
 ## Why Uya?
 
+For a hands-on guide to chat permissions, native CLI sessions, task creation and editor shortcuts, see [Работа с агентами в Uya](docs/agent-workflows.md) (Russian).
+
 Modern AI engineering rarely relies on a single model. You might ask **Codex** to implement a feature, **Claude Code** to refactor edge cases, **Antigravity** to audit security, and **Ollama** or **MLX** to test prompts offline — all using the CLI subscriptions and local weights you already have.
 
 Instead of juggling five terminal tabs or pasting code across browser windows, **Uya** gives you a single native Tauri workbench where every agent shares your project safely, keeps warm persistent sessions, and can even race head-to-head in isolated Git worktrees before a single line touches your main branch.
@@ -47,7 +49,9 @@ Instead of juggling five terminal tabs or pasting code across browser windows, *
 
 ### 1. Workspace Access Modes
 
-Choose workspace access in the composer or for each classic split. On a fresh installation, opening a project enables Agent access for providers that support edits. Use `/mode explore` for a read-only review. Without an open folder, Uya defaults to Isolated.
+Use the chat mode menu in the composer or in each classic split. The checkmark shows the active mode. With a project open, Uya defaults to Agent when the provider supports edits. Without a folder, Uya defaults to Isolated. Use `/mode explore` for a read-only review.
+
+Choose Plan, automatic edits, automatic review or one-time approvals directly from the same menu. Automatic permissions require confirmation and apply only to the current chat. If you choose automatic edits from Read-Only, new chats still open in Read-Only. See the [chat mode guide](docs/agent-workflows.md#режим-чата).
 
 | Mode | Working Directory | Tool Access | Safety Guardrails | Best For |
 | --- | --- | --- | --- | --- |
@@ -168,6 +172,14 @@ Uya starts its own conversation history. Your project files and supported instru
 
 ---
 
+### From a prompt to a task
+
+Open **Prompt library** with `Ctrl+Shift+L` on Windows or `⌘⇧L` on macOS. Pick a starter, then edit it in the chat. With a project open, use **+** below the input or **…** below an answer to turn that text into a task. Review the card before saving. Starting an agent is a separate action.
+
+Switching chats in the agent workspace keeps unsent text in memory until the window reloads or closes. Reattach files, selected code and terminal output when you return. Scroll up to load earlier messages or use the chat menu to copy the full conversation as Markdown.
+
+When you open the web frontend in a browser, you can prepare drafts, preview Markdown and download a file. Drafts last until the tab reloads or closes. Models, projects and terminals require the desktop app.
+
 ## Keyboard Shortcuts & Slash Commands
 
 <details>
@@ -195,7 +207,7 @@ Uya starts its own conversation history. Your project files and supported instru
 
 | Command | Description |
 | --- | --- |
-| `/mode <isolated\|explore\|agent>` | Set workspace access for the active chat |
+| `/mode` | Choose isolated, plan, read-only, agent, edits, auto or all. Use `/mode default` to reset. |
 | `/team` · `/team config` · `/single` | Use a team, configure its providers, or chat with one model in the unified layout |
 | `/attach` | Choose files from disk to include with the next message |
 | `/arena [on\|off\|discard]` | Toggle or discard Worktree Agent Arena |

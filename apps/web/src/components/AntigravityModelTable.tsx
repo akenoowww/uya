@@ -12,7 +12,7 @@ const detachedSeries = [
   { period: 7, row: 10, name: "Актиноиды", range: "89–103" },
 ];
 
-function getAntigravityModelElement(model: string): PeriodicElement | undefined {
+export function getAntigravityModelElement(model: string): PeriodicElement | undefined {
   const id = model.toLowerCase().split("/").at(-1) ?? "";
   const parts: string[] = id.match(/\d+(?:\.\d+)+[a-z0-9]*|[^-_.:]+/g) ?? [];
   if (parts.includes("orchestrator")) return undefined;

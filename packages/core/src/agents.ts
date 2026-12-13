@@ -12,6 +12,8 @@ export class CliResponseError extends Error {
   }
 }
 
+export type CliDialog = (write: (packet: unknown) => void, ready: () => void) => (line: string) => boolean;
+
 interface CliInvocation {
   args: string[];
   command?: string;
@@ -24,6 +26,7 @@ interface CliInvocation {
   useSingleTurnPrompt?: boolean;
   encode?: (text: string) => string;
   parse?: (line: string) => boolean;
+  dialog?: CliDialog;
 }
 
 export type CliPrepare = (
@@ -132,7 +135,7 @@ function cliStdin(request: AdapterRequest, invocation: CliInvocation): string {
 
 async function executeCli(request: AdapterRequest, invocation: CliInvocation, command: string, cwd: string): Promise<void> {
   const { provider, signal } = request;
-  const stdin = cliStdin(request, invocation);
+  const stdin = invocation.dialog ? "" : cliStdin(request, invocation);
   const env = invocation.replaceEnv ? invocation.env : cliEnv(invocation.env);
   const group = process.platform !== "win32";
   const target = spawnTarget(invocation.command ?? command, invocation.args);
@@ -144,17 +147,52 @@ async function executeCli(request: AdapterRequest, invocation: CliInvocation, co
     child.once("error", () => resolve(null));
     child.once("close", (code) => resolve(code));
   });
-  const terminate = () => terminateCli(child, group);
+  const terminate = () => {
+    if (!child.stdin.destroyed) child.stdin.destroy();
+    terminateCli(child, group);
+  };
   signal.addEventListener("abort", terminate, { once: true });
   if (signal.aborted) terminate();
   child.stdin.on("error", () => undefined);
 
+  let startup: ReturnType<typeof setTimeout> | undefined;
+  let cleanup: ReturnType<typeof setTimeout> | undefined;
+  let ended = false;
+  let startupExpired = false;
   try {
-    child.stdin.end(stdin);
-    const { finished, failure } = await readCliResponse(request, child.stdout, invocation.parse);
+    let parse = invocation.parse;
+    if (invocation.dialog) {
+      // A duplex CLI needs stdin until the final result, including any replies
+      // to requests made while stdout continues to stream.
+      startup = setTimeout(() => { startupExpired = true; terminate(); }, 15_000);
+      const handle = invocation.dialog((packet) => {
+        if (!ended && !signal.aborted && child.stdin.writable) child.stdin.write(JSON.stringify(packet) + "\n");
+      }, () => {
+        clearTimeout(startup);
+        request.output.submitted?.();
+      });
+      parse = (line) => {
+        if (ended) return false;
+        try {
+          ended = handle(line);
+          return ended;
+        } catch (error) {
+          ended = true;
+          throw error;
+        } finally {
+          if (ended) {
+            clearTimeout(startup);
+            child.stdin.end();
+            cleanup = setTimeout(terminate, 2500);
+          }
+        }
+      };
+    } else child.stdin.end(stdin);
+    const { finished, failure } = await readCliResponse(request, child.stdout, parse);
     const code = await close;
     signal.throwIfAborted();
-    if (failure || code !== 0 || !finished) {
+    if (startupExpired) throw new AdapterError(`${provider.name} не ответил при запуске интерактивного протокола.`);
+    if (failure || (code !== 0 && !ended) || !finished) {
       const issue = failure?.diagnostic ?? await diagnostic;
       const reason = issue?.message ?? failure?.message;
       const fallback = code === 0 ? `${provider.name} did not return a complete structured response.`
@@ -163,6 +201,9 @@ async function executeCli(request: AdapterRequest, invocation: CliInvocation, co
       throw new AdapterError(reason ?? fallback, code ?? undefined, modelIssue);
     }
   } finally {
+    ended = true;
+    clearTimeout(startup);
+    clearTimeout(cleanup);
     signal.removeEventListener("abort", terminate);
     if (child.exitCode === null) terminate();
     await close;

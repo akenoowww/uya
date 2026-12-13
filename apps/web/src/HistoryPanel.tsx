@@ -2,28 +2,29 @@ import { useEffect, useState } from "react";
 import {
   ActionIcon, Button, Group, Paper, ScrollArea, SegmentedControl, Stack, Text, TextInput, UnstyledButton,
 } from "@mantine/core";
-import { useClipboard } from "@mantine/hooks";
+import { useConversationCopy } from "./conversationMarkdown";
 import { Copy, GitFork, MagnifyingGlass, Trash } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
-import { extractRunReplyText } from "./components/JudgeModal";
 import { ProviderIcon } from "./components/ProviderIcon";
 import { RunStatus } from "./RunPane";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
 import { isSubagentConversation, shortModelName, workspaceLabel } from "./workbenchStore";
 
 export function HistoryPanel() {
-  const { core, openHistory, resumeConversation, forkConversationToSplit } = useWorkbench();
-  const clipboard = useClipboard({ timeout: 1500 });
+  const { core, openHistory, resumeConversation, forkConversationToSplit, confirmDeleteConversation, projectConfirm } = useWorkbench();
+  const clipboard = useConversationCopy();
   const [view, setView] = useState<"threads" | "runs">("threads");
   const [scope, setScope] = useState<"all" | "project">("all");
   const [filter, setFilter] = useState("");
-  const { history, conversations, providers, workspace, bridge } = useWorkbenchState(useShallow((state) => ({
+  const { history, threads, providers, workspace, bridge } = useWorkbenchState(useShallow((state) => ({
     history: state.history,
-    conversations: state.conversations.filter((conv) => !isSubagentConversation(conv)),
+    threads: state.conversations,
     providers: state.providers,
     workspace: state.workspace,
     bridge: state.bridge,
   })));
+
+  const conversations = threads.filter((conv) => !isSubagentConversation(conv));
 
   useEffect(() => {
     if (!bridge) return;
@@ -36,25 +37,10 @@ export function HistoryPanel() {
     return () => clearTimeout(timer);
   }, [bridge, core, filter, scope, workspace?.path]);
 
-  async function exportThreadMarkdown(id: string, workspacePath: string | null) {
-    if (!bridge) return;
-    try {
-      const rows = await bridge.rpc("runs.conversation", { id, workspacePath });
-      const md = rows.map((detail) => {
-        const provider = detail.run.providerName ?? detail.run.providerId;
-        const reply = extractRunReplyText(detail);
-        return `## User\n\n${detail.run.prompt}\n\n## ${provider}${detail.run.model ? ` (${detail.run.model})` : ""}\n\n${reply}`;
-      }).join("\n\n---\n\n");
-      clipboard.copy(md);
-    } catch {
-      // Ignore export errors cleanly.
-    }
-  }
-
   return (
-    <section className="tool-pane" aria-label="History and threads">
+    <section className="tool-pane" aria-label="История чатов и запусков">
       <header className="tool-heading">
-        <h2>History</h2>
+        <h2>История</h2>
         {workspace && (
           <Button
             size="compact-xs"
@@ -62,7 +48,7 @@ export function HistoryPanel() {
             color={scope === "project" ? "brand" : "gray"}
             onClick={() => setScope((current) => current === "project" ? "all" : "project")}
           >
-            {scope === "project" ? "This project" : "All"}
+            {scope === "project" ? "Этот проект" : "Все"}
           </Button>
         )}
       </header>
@@ -73,18 +59,19 @@ export function HistoryPanel() {
           value={view}
           onChange={(value) => setView(value as "threads" | "runs")}
           data={[
-            { value: "threads", label: "Threads" },
-            { value: "runs", label: "Runs" },
+            { value: "threads", label: "Чаты" },
+            { value: "runs", label: "Запуски" },
           ]}
         />
         <TextInput
           size="xs"
-          placeholder="Search prompts & replies…"
+          placeholder="Поиск по запросам и ответам…"
           leftSection={<MagnifyingGlass size={13} />}
           value={filter}
           onChange={(event) => setFilter(event.currentTarget.value)}
-          aria-label="Search run history"
+          aria-label="Поиск по истории"
         />
+        {clipboard.status && <Text size="xs" role="status">{clipboard.status}</Text>}
       </Stack>
 
       <ScrollArea className="tool-scroll" type="auto">
@@ -95,7 +82,7 @@ export function HistoryPanel() {
               const currentRoot = workspace?.path ?? null;
               const sameWorkspace = conv.workspacePath === currentRoot;
               const otherWorkspaceHint = !sameWorkspace
-                ? `Open ${conv.workspacePath ? workspaceLabel(conv.workspacePath) : "without a project"} to access this thread`
+                ? conv.workspacePath ? `Откройте проект «${workspaceLabel(conv.workspacePath)}» для доступа к чату` : "Закройте проект для доступа к чату"
                 : undefined;
               return (
                 <Paper
@@ -109,7 +96,7 @@ export function HistoryPanel() {
                     <UnstyledButton
                       style={{ flex: 1, minWidth: 0 }}
                       onClick={() => void resumeConversation(conv)}
-                      title={otherWorkspaceHint ?? "Resume conversation in split"}
+                      title={otherWorkspaceHint ?? "Продолжить диалог в панели"}
                     >
                       <Text size="xs" fw={550} truncate="end">{conv.title}</Text>
                       <Group gap={5} mt={4} wrap="nowrap">
@@ -120,7 +107,7 @@ export function HistoryPanel() {
                       </Group>
                       <Group justify="space-between" gap={6} mt={4} wrap="nowrap">
                         <Text size="10px" c="dimmed" truncate="end">
-                          {conv.turnCount} {conv.turnCount === 1 ? "turn" : "turns"}
+                          Запросов — {conv.turnCount}
                           {!sameWorkspace && conv.workspacePath ? ` · ${workspaceLabel(conv.workspacePath)}` : ""}
                         </Text>
                         <Text size="10px" c="dimmed">
@@ -134,8 +121,8 @@ export function HistoryPanel() {
                         variant="subtle"
                         color="brand"
                         disabled={!sameWorkspace}
-                        aria-label="Fork conversation into new split"
-                        title={otherWorkspaceHint ?? "Fork to new split"}
+                        aria-label="Создать ответвление в новой панели"
+                        title={otherWorkspaceHint ?? "Создать ответвление в новой панели"}
                         onClick={() => void forkConversationToSplit(conv.id, conv.workspacePath)}
                       >
                         <GitFork size={12} />
@@ -143,11 +130,11 @@ export function HistoryPanel() {
                       <ActionIcon
                         size="xs"
                         variant="subtle"
-                        color={clipboard.copied ? "teal" : "gray"}
-                        disabled={!sameWorkspace}
-                        aria-label="Copy thread as Markdown"
-                        title={otherWorkspaceHint ?? "Copy thread as Markdown"}
-                        onClick={() => void exportThreadMarkdown(conv.id, conv.workspacePath)}
+                        color="gray"
+                        disabled={!sameWorkspace || clipboard.busy}
+                        aria-label="Скопировать чат в Markdown"
+                        title={otherWorkspaceHint ?? "Скопировать чат в Markdown"}
+                        onClick={() => void clipboard.copy(conv)}
                       >
                         <Copy size={12} />
                       </ActionIcon>
@@ -156,9 +143,9 @@ export function HistoryPanel() {
                         variant="subtle"
                         color="red"
                         disabled={!sameWorkspace}
-                        aria-label="Delete thread"
-                        title={otherWorkspaceHint ?? "Delete thread"}
-                        onClick={() => void core.deleteConversation(conv.id, conv.workspacePath)}
+                        aria-label="Удалить чат"
+                        title={otherWorkspaceHint ?? "Удалить чат"}
+                        onClick={() => confirmDeleteConversation(conv)}
                       >
                         <Trash size={12} />
                       </ActionIcon>
@@ -168,7 +155,7 @@ export function HistoryPanel() {
               );
             }) : (
               <Text size="xs" c="dimmed" ta="center" py="lg">
-                {filter.trim() ? "No matching threads." : "Conversations appear here."}
+                {filter.trim() ? "Чаты не найдены." : "Здесь появятся ваши чаты."}
               </Text>
             )
           ) : (
@@ -197,9 +184,16 @@ export function HistoryPanel() {
                       variant="subtle"
                       color="red"
                       className="history-item-actions"
-                      aria-label="Delete run"
-                      title="Delete run"
-                      onClick={() => void core.deleteRun(run.id)}
+                      aria-label="Удалить запуск"
+                      title="Удалить запуск"
+                      disabled={run.status === "running"}
+                      onClick={() => projectConfirm.current?.({
+                        title: "Удалить запуск?",
+                        description: "Запрос и ответ исчезнут из истории. Изменённые файлы сохранятся.",
+                        confirmLabel: "Удалить запуск",
+                        destructive: true,
+                        onConfirm: () => { void core.deleteRun(run.id); },
+                      })}
                     >
                       <Trash size={12} />
                     </ActionIcon>
@@ -208,7 +202,7 @@ export function HistoryPanel() {
               );
             }) : (
               <Text size="xs" c="dimmed" ta="center" py="lg">
-                {filter.trim() ? "No runs match that query." : "Completed and active runs appear here."}
+                {filter.trim() ? "Запуски не найдены." : "Здесь появятся активные и завершённые запуски."}
               </Text>
             )
           )}

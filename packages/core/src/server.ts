@@ -4,8 +4,9 @@ import type { RpcMethod, RpcParams, RpcResult, RunEvent } from "@ide/protocol";
 import { CapabilityHub } from "./capability-hub";
 import { CapabilityMatrixEngine } from "./capability-matrix";
 import { CheckpointManager } from "./checkpoints";
-import { CONVERSATION_HISTORY_LIMIT } from "./conversation";
+import { CONVERSATION_PAGE_SIZE } from "@ide/protocol";
 import type { CliModelDiscoverer } from "./cli-models";
+import { discoverNativeCatalog } from "./native-catalog";
 import {
   gitBranches, gitCheckout, gitCommit, gitCreateBranch, gitDiff, gitDiscard,
   gitLog, gitStage, gitStatus, gitUnstage,
@@ -73,6 +74,13 @@ function rpcHandlers(
     ...createIntegrationHandlers({ requireRoot, providers, capabilities }),
     ...createStudioHandlers(history, requireRoot),
     "providers.list": ({ refresh }) => providers.list(refresh),
+    "providers.catalog": async ({ providerId, workspacePath }) => {
+      const root = requireRoot(workspacePath);
+      const provider = (await providers.list()).find((item) => item.id === providerId);
+      checkWorkspace(root);
+      if (!provider || !provider.available || !provider.command) return { commands: [] };
+      return discoverNativeCatalog(provider.id, provider.command, root);
+    },
     "providers.add": (params) => providers.add(params),
     "providers.update": ({ id, ...params }) => providers.update(id, params),
     "providers.remove": ({ id }) => {
@@ -89,9 +97,13 @@ function rpcHandlers(
       if (options.workspacePath !== undefined) checkWorkspace(options.workspacePath);
       return history.list(limit, options);
     },
-    "runs.conversation": ({ id, workspacePath: requestedPath }) => {
+    "runs.conversation": ({ id, workspacePath: requestedPath, beforeRunId }) => {
       checkWorkspace(requestedPath);
-      return history.conversation(id, workspace.path, CONVERSATION_HISTORY_LIMIT);
+      return history.conversation(id, workspace.path, CONVERSATION_PAGE_SIZE, false, beforeRunId);
+    },
+    "runs.conversationUsage": ({ id, workspacePath: requestedPath }) => {
+      checkWorkspace(requestedPath);
+      return history.conversationUsage(id, workspace.path);
     },
     "runs.conversations": ({ limit = 30, ...options }) => {
       if (options.workspacePath !== undefined) checkWorkspace(options.workspacePath);
@@ -117,10 +129,8 @@ function rpcHandlers(
       runs.cancel(id);
       return null;
     },
-    "runs.respondApproval": ({ runId, requestId, decision }) => {
-      runs.respondApproval(runId, requestId, decision);
-      return null;
-    },
+    "runs.respondApproval": ({ runId, requestId, decision }) => runs.respondApproval(runId, requestId, decision),
+    "runs.respondInput": ({ runId, requestId, answers }) => runs.respondInput(runId, requestId, answers),
     "runs.closeSession": async ({ conversationId, workspacePath: requestedPath }) => {
       checkWorkspace(requestedPath);
       await runs.closeSession(conversationId, workspace.path);
@@ -483,19 +493,33 @@ export function startServer(options: ServerOptions) {
   });
 
   let serverPort: number | undefined;
+  const lifecycle: { shutdownTasks?: () => Promise<void>; workspaceChanged?: () => void } = {};
+  const handlers = rpcHandlers(
+    history, providers, runs, workspace, checkpoints, arenas, verify, matrix, capabilities, missions, lifecycle,
+  );
   runs.attachSynapse({
     mcpUrl: () => (serverPort ? `http://127.0.0.1:${serverPort}/mcp` : undefined),
     broker: synapseBroker,
+    board: {
+      async list(workspacePath) {
+        const board = await handlers["tasks.list"]({ workspacePath });
+        return board.tasks.map(({ id, title, column }) => ({ id, title, column }));
+      },
+      async create(workspacePath, title, description) {
+        // A new card never starts a run or carries an executable verification step.
+        const { id, column } = await handlers["tasks.save"]({ workspacePath, task: {
+          title, description, dependsOn: [],
+          workflow: { mode: "read-only", plan: true, minutes: 15, maxRepairs: 0 },
+        } });
+        return { id, title, column };
+      },
+    },
     matrix,
     capabilities,
     missions,
     verify,
   });
 
-  const lifecycle: { shutdownTasks?: () => Promise<void>; workspaceChanged?: () => void } = {};
-  const handlers = rpcHandlers(
-    history, providers, runs, workspace, checkpoints, arenas, verify, matrix, capabilities, missions, lifecycle,
-  );
   let stopping = false;
   try {
     const server = Bun.serve<SocketData>({

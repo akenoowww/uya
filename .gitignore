@@ -5,6 +5,7 @@ release-assets/
 /output/
 target/
 *.tsbuildinfo
+.*.bun-build
 *.log
 .DS_Store
 .env

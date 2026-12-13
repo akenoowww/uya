@@ -1,13 +1,13 @@
 import { createStore } from "zustand/vanilla";
 import type {
-  ArenaSummary, CheckpointSummary, ConversationSummary, EditorSelection, EffortLevel, ExecutionMode,
-  GitFileChange, MissionPlan, ProjectRuleFile, Provider, RenderedPrompt, RoutingMode, RoutingRule,
-  RpcCall, RunDetail, RunSummary, SplitPresence, TextContext, VerifyPreset, VerifyRun,
-  WorkbenchSnapshot, WorkspaceInfo,
+  ApprovalPolicy, ArenaSummary, CheckpointSummary, ConversationSummary, EditorSelection, EffortLevel, ExecutionMode,
+  GitFileChange, MissionPlan, NativeCatalog, ProjectRuleFile, Provider, RenderedPrompt, RoutingMode, RoutingRule,
+  RpcCall, RunDetail, RunSummary, TextContext, VerifyPreset, VerifyRun, WorkspaceInfo,
 } from "@ide/protocol";
-import type { Bridge } from "./bridge";
+import { browserOnly, type Bridge } from "./bridge";
 import type { DiffTarget } from "./DiffEditorPanel";
 import type { EditorDrafts } from "./editorDrafts";
+import type { EditorTab } from "./editorTabs";
 import type { ComposerFileAttachment, ComposerMediaAttachment } from "./fileAttachments";
 
 export interface RunMediaPreview {
@@ -16,8 +16,28 @@ export interface RunMediaPreview {
   previewUrl: string;
 }
 
+/** Only the text of an unsent message is kept, and only in this window. */
+export interface AgentDraft {
+  id: string;
+  workspacePath: string | null;
+  text: string;
+  updatedAt: number;
+}
+
+/** Only kept in memory. A follow-up owns its attachments independently of the next draft. */
+export type FollowUpDraft = Pick<WorkbenchState, "composer" | "template" | "contextPaths" | "contextSizes"
+  | "attachments" | "mediaAttachments" | "fileAttachments" | "selection">;
+export interface FollowUpQueue {
+  afterId: string;
+  scope: string;
+  items: Array<{ id: string; draft: FollowUpDraft }>;
+  paused?: string;
+  sending?: boolean;
+}
+
 export type WorkMode = "team" | "race" | "single";
 export const COMPACT_TERMINAL_QUERY = "(max-width: 1040px)";
+export const NARROW_WINDOW = "(max-width: 720px)";
 export type UiLayoutMode = "agent" | "classic";
 export type RightPanelView = "overview" | "files" | "subagents" | "subagent" | "diff" | "file" | "git" | "search";
 
@@ -54,12 +74,14 @@ interface PersistedAgentPrefs {
   leadEffort?: EffortLevel;
   teamProviderIds?: string[];
   raceProviderIds?: string[];
+  raceModels?: Record<string, string>;
   permissionMode?: ExecutionMode;
   workspacePermissions?: AccessPreferences["byWorkspace"];
   rightPanelOpen?: boolean;
 }
 
 function loadAgentPrefs(): PersistedAgentPrefs {
+  if (browserOnly) return {};
   try {
     const raw = localStorage.getItem(TEAM_PREFS_KEY);
     if (!raw) return {};
@@ -71,6 +93,7 @@ function loadAgentPrefs(): PersistedAgentPrefs {
 }
 
 export function saveAgentPrefs(prefs: PersistedAgentPrefs): void {
+  if (browserOnly) return;
   try {
     localStorage.setItem(TEAM_PREFS_KEY, JSON.stringify(prefs));
   } catch {
@@ -121,6 +144,10 @@ export interface WorkspaceTerminalSession {
 
 export interface WorkbenchState {
   studioPage: import("./studio/navigation").StudioPage | null;
+  taskSeed: { workspacePath: string; text: string } | null;
+  promptLibraryOpen: boolean;
+  agentDrafts: Record<string, AgentDraft>;
+  followUps: Record<string, FollowUpQueue>;
   bridge: Bridge | null;
   connectionError: string;
   connectionAttempt: number;
@@ -186,16 +213,28 @@ export interface WorkbenchState {
   leadEffort?: EffortLevel;
   teamProviderIds: string[];
   raceProviderIds: string[];
+  raceModels: Record<string, string>;
   raceRunIds: string[];
+  raceReviewId: string | null;
   permissionMode: ExecutionMode;
   permissionModeExplicit: boolean;
+  /** In-memory only, never part of saved layout or workspace preferences. */
+  approvals: Record<string, { policy: ApprovalPolicy; scope: string }>;
+  panePlans: Record<string, string>;
+  agentPanel?: "commands" | "skills" | "agents" | "sessions" | "compact" | "context";
+  planMode: boolean;
+  cliAgent?: string;
+  cliCatalog?: { workspace: string; providerId: string; value: NativeCatalog };
   accessPreferences: AccessPreferences;
   leftSidebarOpen: boolean;
+  mobileSidebarOpen: boolean;
+  chatSearchRequested?: boolean;
   rightPanelOpen: boolean;
   rightPanelPreference?: boolean;
   rightPanelView: RightPanelView;
   rightPanelWide: boolean;
   inspectorFilePath: string | null;
+  editorTabs: EditorTab[];
   inspectorFileLine?: number;
   inspectorFileNonce: number;
   inspectorDiffTarget: DiffTarget | null;
@@ -221,6 +260,10 @@ export function createWorkbenchStore() {
   }
   return createStore<WorkbenchState>(() => ({
     studioPage: null,
+    taskSeed: null,
+    promptLibraryOpen: false,
+    agentDrafts: {},
+    followUps: {},
     bridge: null,
     connectionError: "",
     connectionAttempt: 0,
@@ -277,7 +320,7 @@ export function createWorkbenchStore() {
     submitting: false,
     submittingPanes: [],
     error: "",
-    uiMode: prefs.uiMode ?? "agent",
+    uiMode: browserOnly ? "agent" : prefs.uiMode ?? "agent",
     workMode: prefs.workMode === "single" || prefs.workMode === "race" ? prefs.workMode : "team",
     activeConversationId: createInitialConversationId(),
     leadProviderId: prefs.leadProviderId ?? null,
@@ -285,15 +328,22 @@ export function createWorkbenchStore() {
     leadEffort: prefs.leadEffort,
     teamProviderIds: prefs.teamProviderIds ?? [],
     raceProviderIds: prefs.raceProviderIds ?? [],
+    raceModels: prefs.raceModels ?? {},
     raceRunIds: [],
+    raceReviewId: null,
+    approvals: {},
+    panePlans: {},
+    planMode: false,
     accessPreferences,
     ...workspacePermission(accessPreferences, null),
     leftSidebarOpen: true,
-    rightPanelOpen: rightPanelPreference ?? false,
+    mobileSidebarOpen: false,
+    rightPanelOpen: !browserOnly && (rightPanelPreference ?? false),
     rightPanelPreference,
     rightPanelView: "overview",
     rightPanelWide: false,
     inspectorFilePath: null,
+    editorTabs: [],
     inspectorFileLine: undefined,
     inspectorFileNonce: 0,
     inspectorDiffTarget: null,
@@ -334,6 +384,16 @@ export function sortSidebarProjects(
   });
 }
 
+export const SIDEBAR_CHAT_LIMIT = 6;
+
+export function visibleSidebarChats<T extends { id: string }>(threads: T[], expanded: boolean, activeId?: string) {
+  if (expanded || threads.length <= SIDEBAR_CHAT_LIMIT) return threads;
+  const recent = threads.slice(0, SIDEBAR_CHAT_LIMIT);
+  const active = activeId && threads.find((thread) => thread.id === activeId);
+  if (active && !recent.includes(active)) recent[recent.length - 1] = active;
+  return recent;
+}
+
 export function isSubagentConversation(conv: { id: string }): boolean {
   return conv.id.startsWith("sub_");
 }
@@ -358,6 +418,28 @@ export function isSubagentRunForConversation(
 
 export function conversationKey(root: string | null, id: string | undefined) {
   return JSON.stringify([root, id]);
+}
+
+export function draftTitle(text: string) {
+  const firstLine = text.trimStart().slice(0, 180).split(/\r?\n/, 1)[0].trim();
+  return firstLine.replace(/^#{1,6}\s+/, "") || "Новый черновик";
+}
+
+// Keep the active message in composer, never in two places. Folder-scoped files,
+// selected code, terminal output and media must be attached again explicitly.
+export function switchAgentDraft(state: WorkbenchState, root: string | null, id: string) {
+  const workspacePath = state.workspace?.path ?? null;
+  const agentDrafts = { ...state.agentDrafts };
+  const currentKey = conversationKey(workspacePath, state.activeConversationId);
+  const nextKey = conversationKey(root, id);
+  if (state.uiMode === "agent" && state.composer.trim()) {
+    agentDrafts[currentKey] = {
+      id: state.activeConversationId, workspacePath, text: state.composer, updatedAt: Date.now(),
+    };
+  }
+  const composer = state.uiMode === "agent" ? agentDrafts[nextKey]?.text ?? "" : "";
+  if (state.uiMode === "agent") delete agentDrafts[nextKey];
+  return { activeConversationId: id, agentDrafts, composer };
 }
 
 export function providerForPane(providers: Provider[], config: PaneConfig, index: number) {
@@ -416,32 +498,6 @@ export function paneDisplayTitle(provider: Provider | undefined, config: PaneCon
   const model = resolveModel(provider, config.model);
   if (config.mode === "terminal") return `${provider.name} (TUI)`;
   return model ? `${provider.name} · ${shortModelName(model)}` : provider.name;
-}
-
-export function buildWorkbenchSnapshot(state: WorkbenchState): WorkbenchSnapshot {
-  const hasWorkspace = Boolean(state.workspace);
-  const splits: SplitPresence[] = state.dock.chatPanes.flatMap((pane, index) => {
-    const provider = providerForPane(state.providers, pane.config, index);
-    if (!provider || pane.config.mode === "terminal") return [];
-    return [{
-      paneId: pane.id,
-      alias: paneAlias(provider, pane.config, index),
-      ...(pane.config.role ? { role: pane.config.role } : {}),
-      providerId: provider.id,
-      providerName: provider.name,
-      model: resolveModel(provider, pane.config.model),
-      effort: pane.config.effort,
-      accessMode: resolveAccessMode(provider, pane.config.accessMode, hasWorkspace),
-      busy: isPaneBusy(state, pane),
-    }];
-  });
-  return {
-    workspacePath: state.workspace?.path ?? null,
-    gitBranch: state.gitBranch,
-    activeFilePath: state.dock.filePath,
-    selectionPath: state.selection?.path,
-    splits,
-  };
 }
 
 export function activeChatPane(dock: DockSnapshot): ChatPane | undefined {
@@ -533,27 +589,32 @@ export function resolveTeamProviders(providers: readonly Provider[], teamProvide
   return selected.length ? selected : structured;
 }
 
+export function raceModelAvailable(provider: Provider, model: string | undefined): boolean {
+  return !model || (provider.models?.includes(model) === true && resolveModel(provider, model) === model);
+}
+
 export function resolveRaceProviders(providers: readonly Provider[], raceProviderIds: readonly string[]): Provider[] {
   const structured = providers.filter((provider) => provider.available && provider.structured);
-  if (raceProviderIds.length >= 2) {
-    const picked = raceProviderIds
+  if (raceProviderIds.length) {
+    // Never substitute another provider for an explicitly selected recipient.
+    return [...new Set(raceProviderIds)].slice(0, 4)
       .map((id) => structured.find((provider) => provider.id === id))
       .filter((provider): provider is Provider => Boolean(provider));
-    if (picked.length >= 2) return picked;
   }
   return structured.slice(0, Math.min(3, structured.length));
 }
 
 export function formatRelativeAge(timestampMs: number): string {
+  if (!Number.isFinite(timestampMs)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
   if (diffSec < 60) return "сейчас";
   const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m`;
+  if (mins < 60) return `${mins} мин`;
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
+  if (hours < 24) return `${hours} ч`;
   const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d`;
-  return `${Math.floor(days / 30)}mo`;
+  if (days < 30) return `${days} дн`;
+  return `${Math.floor(days / 30)} мес`;
 }
 
 export function providerDefaultRole(providerId: string, isLead: boolean): string {

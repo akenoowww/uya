@@ -1,6 +1,14 @@
 import { Combobox, createTheme, defaultVariantColorsResolver, Select, TextInput } from "@mantine/core";
 import type { CSSVariablesResolver, MantineColorsTuple, VariantColorsResolver } from "@mantine/core";
 
+// The new-chat composer sits near the middle of the window. Limit floating content
+// to the remaining space on its chosen side, including when the window is resized.
+const fitToWindow = {
+  flip: { padding: 10 },
+  shift: { padding: 10 },
+  size: { padding: 10 },
+};
+
 /**
  * Pure neutral charcoal ramp calibrated to Mantine's dark-mode semantic slots:
  * 0: primary text, 1: secondary text, 2: dimmed, 3: placeholder,
@@ -10,14 +18,14 @@ import type { CSSVariablesResolver, MantineColorsTuple, VariantColorsResolver } 
 const graphite: MantineColorsTuple = [
   "#f0f1f4",
   "#cacbd2",
-  "#999ca8",
-  "#7f8390",
-  "#2c2e36",
-  "#252730",
-  "#1c1d22",
-  "#131417",
-  "#17181c",
-  "#0e0f12",
+  "#a6aabc",
+  "#9398ad",
+  "#353744",
+  "#303244",
+  "#21222c",
+  "#15161c",
+  "#1b1c24",
+  "#101118",
 ];
 
 /** Pure achromatic neutral ramp (zero purple/blue cast). */
@@ -34,18 +42,18 @@ const neutral: MantineColorsTuple = [
   "#18191d",
 ];
 
-/** Cool blue for links and active controls. */
+/** Indigo ramp for actions and active controls. */
 const brand: MantineColorsTuple = [
-  "#eef5ff",
-  "#d8e8ff",
-  "#b2d1ff",
-  "#85b6ff",
-  "#60a5fa",
-  "#4c8bf5",
-  "#3b76db",
-  "#2d60bc",
-  "#224b96",
-  "#183870",
+  "#f0f2ff",
+  "#e2e6ff",
+  "#cbd0ff",
+  "#b2bbff",
+  "#98a3ff",
+  "#8794ff",
+  "#4856cb",
+  "#3d48b7",
+  "#303998",
+  "#252d73",
 ];
 
 /** High-contrast neutral CTA ramp (ink[5] off-white for dark mode, ink[6] charcoal for light mode). */
@@ -97,11 +105,19 @@ const uyaVariantColorResolver: VariantColorsResolver = (input) => {
   if (input.variant === "subtle" && (!input.color || input.color === "gray")) {
     return {
       ...defaultResolved,
-      hover: "transparent",
+      hover: "var(--uya-bg-hover)",
       hoverColor: "var(--uya-text-primary)",
     };
   }
   if (input.color === "ink") {
+    if (input.variant === "outline" || input.variant === "transparent") {
+      return {
+        ...defaultResolved,
+        color: "var(--uya-accent-text)",
+        hoverColor: "var(--uya-text-primary)",
+        border: input.variant === "outline" ? "1px solid var(--uya-accent-border)" : "1px solid transparent",
+      };
+    }
     if (input.variant === "filled") {
       return {
         ...defaultResolved,
@@ -175,6 +191,7 @@ export const uyaTheme = createTheme({
       defaultProps: {
         size: "xs",
         radius: "md",
+        variant: "outline",
       },
       styles: {
         root: {
@@ -254,9 +271,14 @@ export const uyaTheme = createTheme({
         radius: "md",
         shadow: "lg",
         withinPortal: true,
+        middlewares: fitToWindow,
+        preventPositionChangeWhenVisible: false,
       },
       styles: {
         dropdown: {
+          overflowY: "auto",
+          overscrollBehavior: "contain",
+          scrollbarWidth: "thin",
           backgroundColor: "var(--uya-bg-elevated)",
           borderColor: "var(--uya-border-default)",
           boxShadow: "var(--uya-shadow-popover)",
@@ -283,29 +305,35 @@ export const uyaTheme = createTheme({
       },
       styles: {
         root: {
-          backgroundColor: "var(--uya-bg-canvas)",
+          backgroundColor: "transparent",
           border: "1px solid var(--uya-border-subtle)",
         },
         indicator: {
-          backgroundColor: "var(--uya-bg-control)",
-          boxShadow: "none",
+          backgroundColor: "transparent",
+          boxShadow: "inset 0 -2px var(--uya-accent-text)",
+          borderRadius: 0,
         },
       },
     },
     Tooltip: {
       defaultProps: {
-        openDelay: 380,
+        openDelay: 340,
         closeDelay: 80,
+        middlewares: { flip: { padding: 8, fallbackAxisSideDirection: "start" } },
         withArrow: false,
         offset: 6,
       },
       styles: {
         tooltip: {
-          backgroundColor: "var(--uya-bg-control)",
-          border: "1px solid var(--uya-border-default)",
+          backgroundColor: "var(--uya-bg-elevated)",
+          border: "1px solid var(--uya-border-subtle)",
           color: "var(--uya-text-primary)",
           fontSize: "var(--uya-text-xs)",
-          padding: "4px 8px",
+          padding: "5px 9px",
+          borderRadius: "7px",
+          width: "max-content",
+          maxWidth: "min(22rem, calc(100vw - 20px))",
+          overflowWrap: "anywhere",
           boxShadow: "var(--uya-shadow-tooltip)",
         },
       },
@@ -351,6 +379,9 @@ export const uyaTheme = createTheme({
           color: "var(--uya-text-primary)",
         },
       },
+    },
+    HoverCard: {
+      defaultProps: { middlewares: fitToWindow, preventPositionChangeWhenVisible: false },
     },
     Popover: {
       defaultProps: {

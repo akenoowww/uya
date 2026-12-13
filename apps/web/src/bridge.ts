@@ -1,7 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { RpcCall, RunEvent } from "@ide/protocol";
+import type { RpcCall, RpcMethod, RpcParams, RpcResult, RunEvent } from "@ide/protocol";
 
 type CoreConnection = { port: number; token: string };
 type PtyEvent = { type: "data"; data: string } | { type: "exit"; code: number | null };
@@ -48,22 +48,48 @@ export interface Bridge {
   closeTerminal: (id: string) => Promise<void>;
 }
 
+// Browser previews never request credentials or probe local service ports.
+export const browserOnly = typeof window !== "undefined" && !isTauri();
+
+type Envelope<T> = { result: T; error?: { message: string; code: number } };
+
+/** The native command itself times out after 5 s. Also bound a stalled IPC call.
+ * Never replay a decision when its delivery is uncertain. */
+async function runControl<M extends RpcMethod>(method: M, params: RpcParams<M>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      invoke<Envelope<RpcResult<M>>>("run_control", { request: { method, params } }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Ядро не ответило вовремя.")), 6_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function connect(): Promise<Bridge> {
-  if (!isTauri()) throw new Error("Open Uya from the desktop app to connect to the local runtime.");
+  if (!isTauri()) throw new Error("Для запуска моделей откройте настольное приложение Uya.");
   const { port, token } = await invoke<CoreConnection>("get_core_connection");
   let requestId = 0;
 
   return {
-    async rpc(method, params) {
-      const response = await fetch(`http://127.0.0.1:${port}/rpc`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: ++requestId, method, params }),
-        cache: "no-store",
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (!response.ok) throw new Error("The local runtime could not complete the request.");
-      const envelope = await response.json();
+    async rpc<M extends RpcMethod>(method: M, params: RpcParams<M>) {
+      let envelope: Envelope<RpcResult<M>>;
+      if (method === "runs.respondApproval" || method === "runs.respondInput" || method === "runs.cancel" || method === "runs.get") {
+        envelope = await runControl(method, params);
+      } else {
+        const response = await fetch(`http://127.0.0.1:${port}/rpc`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: ++requestId, method, params }),
+          cache: "no-store",
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!response.ok) throw new Error("Локальное ядро не смогло выполнить запрос.");
+        envelope = await response.json();
+      }
       if (envelope.error) throw Object.assign(new Error(envelope.error.message), { code: envelope.error.code });
       return envelope.result;
     },
@@ -120,6 +146,10 @@ export async function connect(): Promise<Bridge> {
 }
 
 export function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return typeof error === "string" ? error : "The operation could not be completed.";
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  if ((error instanceof Error && error.name === "TimeoutError") || /signal timed out|timeout expired/i.test(message)) {
+    return "Ядро не ответило вовремя. Проверьте состояние задачи.";
+  }
+  if (/^failed to fetch$/i.test(message)) return "Нет связи с локальным ядром Uya.";
+  return message || "Не удалось выполнить действие.";
 }

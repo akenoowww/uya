@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { Alert, Button, Loader, SegmentedControl } from "@mantine/core";
 import { ArrowClockwise, Bell, CheckCircle, Clock, Pulse, StopCircle, WarningCircle } from "@phosphor-icons/react";
-import type { AgentActivity, ApprovalDecision } from "@ide/protocol";
+import { AgentQuestions } from "../components/AgentQuestions";
+import { ApprovalCard } from "../components/ApprovalCard";
+import type { AgentActivity } from "@ide/protocol";
 import { modelFailureText } from "../modelRecovery";
 import { errorMessage } from "../bridge";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
@@ -15,13 +17,13 @@ const states = {
   cancelled: ["Остановлен", StopCircle, "var(--uya-text-muted)"],
 } as const;
 
-function RunTranscript({ id }: { id: string }) {
+export function RunTranscript({ id }: { id: string }) {
   const { core } = useWorkbench();
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState("");
   const detail = useWorkbenchState((s) => s.details[id]);
   const answer = expanded && detail ? detail.events
-    .map((event) => event.type === "text" ? event.text : "").join("").slice(-8000) : "";
+    .map((event) => event.type === "text" ? event.text : "").join("") : "";
   return <details className="us-transcript" onToggle={(event) => {
     const open = event.currentTarget.open;
     setExpanded(open);
@@ -36,28 +38,26 @@ function RunTranscript({ id }: { id: string }) {
 
 function Run({ row, refresh }: { row: AgentActivity; refresh: () => void }) {
   const workbench = useWorkbench();
-  const bridge = useWorkbenchState((state) => state.bridge)!;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [status, Icon, color] = states[row.status];
-  async function act(requestId?: string, decision?: ApprovalDecision) {
+  async function act() {
     setPending(true);
     setError("");
     try {
-      if (requestId && decision) await bridge.rpc("runs.respondApproval", { runId: row.id, requestId, decision });
-      else await bridge.rpc("runs.cancel", { id: row.id });
+      await workbench.core.cancelRun(row.id);
     } catch (reason) { setError(errorMessage(reason)); }
     finally { setPending(false); refresh(); }
   }
   const open = async () => {
-    const { workspace, uiMode, composer, allConversations } = workbench.store.getState();
+    const { workspace, uiMode, allConversations } = workbench.store.getState();
     const target = allConversations.find((item) => item.id === row.conversationId && item.workspacePath === workspace?.path);
-    if (uiMode === "agent" && target && !composer) await workbench.openThread(target);
+    if (uiMode === "agent" && target) await workbench.openThread(target);
     else if (uiMode !== "agent") await workbench.openHistory(row.id);
     else return;
     workbench.closeStudio();
   };
-  const navigable = useWorkbenchState((state) => state.uiMode !== "agent" || (!state.composer && !state.attachments.length
+  const navigable = useWorkbenchState((state) => state.uiMode !== "agent" || (!state.submitting && !state.attachments.length
     && !state.contextPaths.length && !state.selection && !state.fileAttachments.length && !state.mediaAttachments.length
     && state.allConversations.some((item) => item.id === row.conversationId && item.workspacePath === state.workspace?.path)));
   return <article className="us-run">
@@ -68,15 +68,9 @@ function Run({ row, refresh }: { row: AgentActivity; refresh: () => void }) {
     </div>
     <p>{row.prompt}</p>
     {row.tool && <code>{row.tool}</code>}
-    {row.approvals.map((approval) => <div key={approval.requestId} className="us-approval">
-      <strong>{approval.title}</strong>
-      {[...new Set([approval.detail, approval.path, approval.command].filter(Boolean))].map((text) => <pre key={text}>{text}</pre>)}
-      <div className="uya-studio-actions">
-        <Button disabled={pending} size="compact-xs" color="red" variant="light" onClick={() => void act(approval.requestId, "reject")}>Отклонить</Button>
-        {approval.options.some((item) => item.kind === "allow_once") &&
-          <Button disabled={pending} size="compact-xs" onClick={() => void act(approval.requestId, "allow_once")}>Разрешить один раз</Button>}
-      </div>
-    </div>)}
+    {row.approvals.map((approval) => <ApprovalCard key={approval.requestId} request={approval}
+      onRespond={(requestId, decision) => workbench.core.respondApproval(row.id, requestId, decision).finally(refresh)} />)}
+    {row.inputs?.map((request) => <AgentQuestions key={request.requestId} request={request} refresh={refresh} />)}
     <RunTranscript id={row.id} />
     {(error || row.error) && <Alert color="red" role="alert">{error || modelFailureText(row)}</Alert>}
     <div className="us-foot"><span><Clock size={13} />{formatDurationCompact((row.finishedAt ?? Date.now()) - row.startedAt)}
@@ -93,7 +87,7 @@ export function Activity({ feed }: { feed: Feed }) {
   const { openStudio } = useWorkbench();
   const [filter, setFilter] = useState("all");
   const running = feed.rows?.filter((row) => row.status === "running") ?? [];
-  const waiting = running.filter((row) => row.approvals.length);
+  const waiting = running.filter((row) => row.approvals.length || row.inputs?.length);
   const rows = filter === "waiting" ? waiting : filter === "running" ? running : feed.rows;
   return <section className="us-page">
     <header className="us-head">

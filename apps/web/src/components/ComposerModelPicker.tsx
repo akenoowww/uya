@@ -1,231 +1,212 @@
-import { useRef, useState } from "react";
-import { ActionIcon, Button, Group, NavLink, Popover, Stack, Tabs, Text, TextInput } from "@mantine/core";
-import { useMediaQuery } from "@mantine/hooks";
-import { ArrowClockwise, CaretDown, CaretRight, Check, MagnifyingGlass } from "@phosphor-icons/react";
+import { HintTooltip } from "./Tooltip";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
+import { ActionIcon, Button, Combobox, InputBase, Popover, Text, Tooltip } from "@mantine/core";
+import { ArrowClockwise, CaretDown, Check, GridFour, List, MagnifyingGlass, Plus, X } from "@phosphor-icons/react";
 import type { Provider } from "@ide/protocol";
-import { AntigravityModelTable } from "./AntigravityModelTable";
+import { AntigravityModelTable, getAntigravityModelElement } from "./AntigravityModelTable";
 import { ProviderIcon } from "./ProviderIcon";
+import { modelOptions } from "../modelCatalog";
+import type { ModelOption } from "../modelCatalog";
 import { shortModelName } from "../workbenchStore";
 
 interface Props {
+  paneId?: string;
   providers: readonly Provider[];
   lead?: Provider;
   unavailableLeadId?: string;
   selectedModel?: string;
   displayModel?: string;
   onSelect: (providerId: string, model?: string) => void;
-  onRefresh: () => Promise<void>;
+  onRefresh?: () => Promise<void> | void;
 }
 
-function ProviderModels({ provider, selected, selectedModel, onChoose, onRefresh }: {
-  provider: Provider;
-  selected: boolean;
-  selectedModel?: string;
-  onChoose: (model?: string) => void;
-  onRefresh: () => Promise<void>;
-}) {
+function ModelCatalog({ providers, lead, selectedModel, onSelect, onRefresh }: Props) {
+  const [previewId, setPreviewId] = useState(lead?.id);
+  const [hoverId, setHoverId] = useState<string>();
   const [query, setQuery] = useState("");
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshFailed, setRefreshFailed] = useState(false);
-  const models = provider.models ?? [];
-  const choices = selectedModel && !models.includes(selectedModel) ? [selectedModel, ...models] : models;
-  const filter = query.trim().toLowerCase();
-  const filtered = choices.filter((model) => model.toLowerCase().includes(filter));
+  const [cursor, setCursor] = useState<number>();
+  const [table, setTable] = useState(false);
+  const [refresh, setRefresh] = useState<"idle" | "busy" | "error">("idle");
+  const input = useRef<HTMLInputElement>(null);
+  const highlighted = useRef<HTMLButtonElement>(null);
+  const listId = useId();
+  const preview = providers.find(({ id }) => id === previewId) ?? providers[0];
+  const filter = query.trim();
+  const acrossProviders = !!filter && providers.length > 1;
+  const hasTable = preview?.id === "antigravity" && preview.models?.some(getAntigravityModelElement);
+  const showTable = table && hasTable && !filter;
+  const options = preview ? modelOptions(providers, preview, lead?.id, selectedModel, filter) : [];
+  const selected = (item: ModelOption) => item.provider.id === lead?.id && item.model === selectedModel;
+  const initial = filter ? 0 : Math.max(0, options.findIndex(selected));
+  const active = cursor !== undefined && cursor < options.length ? cursor : initial;
 
-  async function refreshModels() {
-    if (refreshing) return;
-    setRefreshing(true);
-    setRefreshFailed(false);
-    try {
-      await onRefresh();
-    } catch {
-      setRefreshFailed(true);
-    } finally {
-      setRefreshing(false);
-    }
-  }
+  useLayoutEffect(() => {
+    highlighted.current?.scrollIntoView({ block: "nearest" });
+  }, [active, filter, preview?.id, showTable]);
 
-  return (
-    <Stack gap={8}>
-      <Group justify="space-between" gap={6} wrap="nowrap">
-        <Text size="md" fw={650} truncate="end">{provider.name}</Text>
-        <Group gap={4} wrap="nowrap">
-          {provider.kind === "cli" && (
-            <Button
-              size="compact-xs" color="gray" variant={selected && !selectedModel ? "light" : "subtle"}
-              rightSection={selected && !selectedModel ? <Check size={12} aria-hidden="true" /> : undefined}
-              aria-pressed={selected && !selectedModel}
-              title={provider.defaultModel ? `Модель CLI по умолчанию: ${provider.defaultModel}` : "Модель CLI по умолчанию"}
-              onClick={() => onChoose()}
-            >
-              Авто
-            </Button>
-          )}
-          <ActionIcon
-            size="sm" variant="subtle" color="gray" loading={refreshing} onClick={() => void refreshModels()}
-            aria-label="Обновить список моделей" title="Обновить список моделей"
-          >
-            <ArrowClockwise size={14} aria-hidden="true" />
-          </ActionIcon>
-        </Group>
-      </Group>
-      {refreshFailed && <Text size="xs" c="var(--uya-danger)" role="status">Не удалось обновить список моделей.</Text>}
-      {provider.unlistedConfiguredModel && (
-        <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
-          В списке CLI нет {provider.unlistedConfiguredModel}. В режиме «Авто» будет использована {provider.defaultModel}.
-        </Text>
-      )}
-      {choices.length > 6 && (
-        <TextInput
-          size="xs" placeholder="Найти модель" aria-label="Найти модель" spellCheck={false}
-          leftSection={<MagnifyingGlass size={13} aria-hidden="true" />}
-          value={query} onChange={(event) => setQuery(event.currentTarget.value)}
-        />
-      )}
-      {filtered.length > 0 && (
-        <Stack gap={2}>
-          {filtered.map((model) => {
-            const isSelected = model === selectedModel;
-            return (
-              <NavLink
-                key={model} component="button" type="button" label={model} title={model}
-                color="brand" active={isSelected} aria-pressed={isSelected} className="composer-model-option"
-                rightSection={isSelected ? <Check size={14} aria-hidden="true" /> : undefined}
-                onClick={() => onChoose(model)}
-              />
-            );
-          })}
-        </Stack>
-      )}
-      {filtered.length === 0 && (
-        <Text size="xs" c="dimmed" role="status">
-          {filter ? "Модели не найдены." : provider.kind === "cli"
-            ? "Можно выбрать модель CLI по умолчанию." : "Нет доступных моделей."}
-        </Text>
-      )}
-    </Stack>
-  );
-}
-
-export function ComposerModelPicker({ providers, lead, unavailableLeadId, selectedModel, displayModel, onSelect, onRefresh }: Props) {
-  const [opened, setOpened] = useState(false);
-  const [previewId, setPreviewId] = useState<string | null>(null);
-  const compact = useMediaQuery("(max-width: 560px)");
-  const panel = useRef<HTMLDivElement>(null);
-  const currentTab = useRef<HTMLButtonElement>(null);
-  const preview = providers.find(({ id }) => id === previewId) ?? lead ?? providers[0];
-  const antigravity = providers.find(({ id }) => id === "antigravity");
+  // Crossing the provider rail on the way to the search box should not change its target.
+  useEffect(() => {
+    if (filter || showTable || !hoverId || hoverId === preview?.id) return;
+    const timer = window.setTimeout(() => selectProvider(hoverId), 170);
+    return () => window.clearTimeout(timer);
+  }, [hoverId, preview?.id, filter, showTable]);
 
   if (!preview) return null;
 
-  function selectProvider() {
-    setPreviewId(lead?.id ?? null);
-    setOpened(true);
+  function selectProvider(id: string) {
+    setHoverId(undefined);
+    setPreviewId(id);
+    setTable(false);
+    setCursor(undefined);
   }
 
-  function chooseModel(model?: string) {
-    onSelect(preview.id, model);
-    setOpened(false);
+  async function refreshModels() {
+    if (refresh === "busy" || !onRefresh) return;
+    setRefresh("busy");
+    try {
+      await onRefresh();
+      setRefresh("idle");
+    } catch {
+      setRefresh("error");
+    }
   }
 
+  function changeFilter(value: string) {
+    setHoverId(undefined);
+    setQuery(value);
+    setCursor(undefined);
+    setTable(false);
+  }
+
+  function navigate(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing || showTable || !options.length) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const delta = event.key === "ArrowDown" ? 1 : -1;
+      setCursor((active + delta + options.length) % options.length);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const item = options[active];
+      if (item) onSelect(item.provider.id, item.model);
+    }
+  }
+
+  const tableLabel = showTable ? "Список моделей" : "Периодическая таблица Antigravity";
   return (
-    <>
-      <Popover
-        opened={opened} onChange={setOpened}
-        position="top-start" width={antigravity ? "min(54rem, calc(100vw - 20px))" : "min(34rem, calc(100vw - 20px))"}
-        middlewares={{
-          flip: { padding: 10 },
-          shift: { padding: 10 },
-          size: {
-            padding: 10,
-            apply({ availableHeight, elements }) {
-              elements.floating.style.setProperty("--composer-model-available-height", `${Math.max(0, availableHeight)}px`);
-            },
-          },
-        }}
-        transitionProps={{ duration: 0 }}
-        trapFocus returnFocus withinPortal
-        preventPositionChangeWhenVisible={false}
-      >
-        <Popover.Target>
-          <Button
-            data-agent-model-trigger="true"
-            className="composer-model-settings"
-            size="xs" variant="subtle" color="gray"
-            leftSection={<ProviderIcon providerId={lead?.id ?? unavailableLeadId ?? undefined} size={14} framed={false} />}
-            rightSection={<CaretDown size={11} aria-hidden="true" />}
-            onClick={() => opened ? setOpened(false) : selectProvider()}
-            aria-label={lead ? `Параметры модели — ${lead.name}${displayModel ? `, ${displayModel}` : ""}` : "Выбрать провайдера"}
-            title="Выбрать провайдера и модель"
-          >
-            <Text span size="xs" truncate="end">
-              {shortModelName(displayModel) || lead?.name || "Выбрать провайдера"}
-            </Text>
-          </Button>
-        </Popover.Target>
-        <Popover.Dropdown p={0} aria-label="Выбор провайдера и модели">
-          <Tabs
-            orientation={compact ? "horizontal" : "vertical"} variant="pills" color="ink"
-            value={preview.id} onChange={setPreviewId} keepMounted={false}
-            className={`composer-model-discovery${antigravity ? " has-periodic-table" : ""}`}
-            classNames={{ tab: "composer-provider-tab", tabLabel: "composer-provider-name" }}
-          >
-            <div className="composer-provider-rail">
-              <Text size="xs" c="dimmed" fw={650} className="composer-provider-caption">Провайдеры</Text>
-              <Tabs.List className="composer-provider-tabs" aria-label="Провайдеры">
-                {providers.map((provider) => (
-                  <Tabs.Tab
-                    key={provider.id} value={provider.id}
-                    ref={provider.id === preview.id ? currentTab : undefined}
-                    data-autofocus={provider.id === preview.id || undefined}
-                    leftSection={<ProviderIcon providerId={provider.id} size={16} framed={false} />}
-                    rightSection={provider.id === lead?.id
-                      ? <Check size={13} aria-hidden="true" />
-                      : !compact ? <CaretRight size={11} aria-hidden="true" /> : undefined}
-                    aria-label={provider.id === lead?.id ? `${provider.name}, текущий провайдер` : provider.name}
-                    onPointerEnter={(event) => { if (event.pointerType === "mouse") setPreviewId(provider.id); }}
-                    onKeyDown={(event) => {
-                      if (compact || event.key !== "ArrowRight") return;
-                      event.preventDefault();
-                      panel.current?.querySelector<HTMLElement>("button, input")?.focus();
-                    }}
-                  >
-                    {provider.name}
-                  </Tabs.Tab>
-                ))}
-              </Tabs.List>
+    <div className="model-catalog" data-multi={providers.length > 1} data-table={!!showTable}>
+      <div className="model-search">
+        <MagnifyingGlass size={16} aria-hidden />
+        <input ref={input} type="text" role="combobox" aria-label="Поиск моделей" data-autofocus autoComplete="off"
+          aria-expanded={!showTable} aria-controls={showTable ? undefined : listId} aria-autocomplete="list"
+          aria-activedescendant={!showTable && options.length ? `${listId}-${active}` : undefined}
+          placeholder={providers.length > 1 ? "Найти модель или провайдера" : preview.kind === "cli" ? "Поиск или ID модели" : "Найти модель"}
+          spellCheck={false} value={query} onChange={(e) => changeFilter(e.currentTarget.value)} onKeyDown={navigate} />
+        {query && <ActionIcon aria-label="Очистить поиск" size={25} onClick={() => { changeFilter(""); input.current?.focus(); }}>
+          <X size={14} /></ActionIcon>}
+        {hasTable && !filter && <Tooltip label={tableLabel}>
+          <ActionIcon aria-label={tableLabel} aria-pressed={!!showTable} size={25} onClick={() => setTable(!showTable)}>
+            {showTable ? <List size={16} /> : <GridFour size={16} />}
+          </ActionIcon>
+        </Tooltip>}
+        {onRefresh && <Tooltip label="Обновить список моделей">
+          <ActionIcon size={25} aria-label="Обновить список моделей" loading={refresh === "busy"}
+            onClick={() => void refreshModels()}><ArrowClockwise size={15} /></ActionIcon>
+        </Tooltip>}
+      </div>
+      {refresh === "error" && <div className="model-refresh-error" role="status">Не удалось обновить список моделей.</div>}
+      <div className="model-catalog-body">
+        {providers.length > 1 && !acrossProviders &&
+          <div className="composer-provider-rail" role="group" aria-label="Провайдеры">
+            {providers.map((provider) =>
+              <button key={provider.id} type="button" className="composer-provider-tab"
+                aria-pressed={preview.id === provider.id}
+                aria-label={provider.id === lead?.id ? `${provider.name}, текущий провайдер` : provider.name}
+                onClick={() => { selectProvider(provider.id); input.current?.focus(); }}
+                onPointerEnter={(event) => {
+                  if (event.pointerType === "mouse" && !showTable) setHoverId(provider.id);
+                }} onPointerLeave={() => setHoverId(undefined)}>
+                <ProviderIcon providerId={provider.id} size={16} framed={false} />
+                <span>{provider.name}</span>
+                {provider.id === lead?.id && <Check size={13} aria-hidden />}
+              </button>)}
+          </div>}
+        {showTable ? (
+          <div className="model-table">
+            <AntigravityModelTable models={preview.models ?? []} selectedModel={preview.id === lead?.id ? selectedModel : undefined}
+              onSelect={(model) => onSelect(preview.id, model)} />
+          </div>
+        ) : (
+          <div className="model-option-panel">
+            {!filter && preview.unlistedConfiguredModel && (
+              <p>В списке CLI нет {preview.unlistedConfiguredModel}. В режиме «Авто» используется {preview.defaultModel}.</p>
+            )}
+            <div role="listbox" aria-label="Модели" id={listId}>
+              {options.map((item, i) => (
+                <button type="button" role="option" key={JSON.stringify([item.provider.id, item.model])}
+                  ref={i === active ? highlighted : undefined} id={`${listId}-${i}`} tabIndex={-1}
+                  className="composer-model-option" data-highlighted={i === active} aria-selected={selected(item)}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => onSelect(item.provider.id, item.model)}>
+                  {item.custom && <Plus size={14} aria-hidden />}
+                  <span>{item.custom ? `Использовать «${item.model}»` : item.model ?? "Авто"}</span>
+                  {!item.model && <small>{item.provider.defaultModel ?? "По умолчанию в CLI"}</small>}
+                  {acrossProviders && <small className="model-provider-hint">
+                    <ProviderIcon providerId={item.provider.id} size={13} framed={false} />{item.provider.name}
+                  </small>}
+                  {selected(item) && <Check size={15} weight="bold" aria-hidden />}
+                </button>
+              ))}
             </div>
-            {providers.map((provider) => (
-              <Tabs.Panel
-                key={provider.id} value={provider.id}
-                ref={provider.id === preview.id ? panel : undefined}
-                className="composer-model-option-panel"
-                onKeyDown={(event) => {
-                  if (compact || event.key !== "ArrowLeft" || event.target instanceof HTMLInputElement) return;
-                  event.preventDefault();
-                  currentTab.current?.focus();
-                }}
-              >
-                {provider.id === preview.id && (provider.id === "antigravity" ? (
-                  <AntigravityModelTable
-                    models={provider.models ?? []}
-                    selectedModel={provider.id === lead?.id ? selectedModel : undefined}
-                    onSelect={chooseModel}
-                  />
-                ) : (
-                  <ProviderModels
-                    provider={provider}
-                    selected={provider.id === lead?.id}
-                    selectedModel={provider.id === lead?.id ? selectedModel : undefined}
-                    onRefresh={onRefresh}
-                    onChoose={chooseModel}
-                  />
-                ))}
-              </Tabs.Panel>
-            ))}
-          </Tabs>
-        </Popover.Dropdown>
-      </Popover>
-    </>
+            {!options.length && <p role="status">{filter ? "Модели не найдены." : "Нет доступных моделей."}</p>}
+            {!filter && preview.kind === "cli" && !preview.models?.length && <p>Введите ID модели или обновите список из CLI.</p>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ComposerModelPicker(props: Props) {
+  const { lead, displayModel, selectedModel, unavailableLeadId, paneId, providers, onSelect } = props;
+  const [opened, setOpened] = useState(false);
+  if (!providers.length) return null;
+  const label = shortModelName(displayModel) || lead?.name || "Выбрать провайдера";
+  const toggle = () => setOpened(!opened);
+  return (
+    <Popover opened={opened} onChange={setOpened} position={paneId ? "bottom-start" : "top-start"}
+      middlewares={{
+        flip: { padding: 10 },
+        shift: { padding: 10 },
+        size: {
+          padding: 10,
+          apply({ availableHeight, elements }) {
+            elements.floating.style.setProperty("--composer-model-available-height", `${Math.max(0, availableHeight - 2)}px`);
+          },
+        },
+      }}
+      transitionProps={{ duration: 90 }} trapFocus returnFocus withinPortal preventPositionChangeWhenVisible={false}>
+      <Popover.Target>
+        {paneId ? (
+          <InputBase component="button" type="button" size="xs" pointer className="mantine-model-trigger"
+            data-model-trigger={paneId} aria-label={`Модель · ${selectedModel ?? label}`}
+            rightSection={<Combobox.Chevron size="xs" />} rightSectionWidth={20} onClick={toggle}>
+            <span className="model-trigger-label">{selectedModel ? label : `Авто (${label})`}</span>
+          </InputBase>
+        ) : (
+          <HintTooltip side="top" label={lead ? `${lead.name} · ${displayModel ?? "Авто"}` : "Выбрать модель"} shortcut="/model">
+            <Button data-agent-model-trigger="true" className="composer-model-settings" size="xs" variant="subtle" color="gray"
+              leftSection={<ProviderIcon providerId={lead?.id ?? unavailableLeadId} size={15} framed={false} />}
+              rightSection={<CaretDown size={11} aria-hidden />} onClick={toggle}
+              aria-label={lead ? `Параметры модели — ${lead.name}${displayModel ? `, ${displayModel}` : ""}` : "Выбрать провайдера"}>
+              <Text span size="xs" truncate="end">{label}</Text>
+            </Button>
+          </HintTooltip>
+        )}
+      </Popover.Target>
+      <Popover.Dropdown p={0} className="model-chooser" aria-label="Выбор модели">
+        <ModelCatalog {...props} onSelect={(providerId, model) => { onSelect(providerId, model); setOpened(false); }} />
+      </Popover.Dropdown>
+    </Popover>
   );
 }

@@ -17,8 +17,10 @@
         "title": "Uya",
         "width": 1440,
         "height": 920,
-        "minWidth": 820,
-        "minHeight": 560,
+        "minWidth": 720,
+        "minHeight": 480,
+        "center": true,
+        "preventOverflow": { "width": 24, "height": 24 },
         "create": false
       }
     ],

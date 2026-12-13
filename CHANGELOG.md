@@ -4,6 +4,38 @@ All notable changes to **Uya** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Select a single chat mode in the composer, classic splits, settings or command palette. Confirmed automatic modes leave the saved workspace access unchanged. Retrying a previous request respects subsequent access restrictions.
+- Choose who handles one-time tool requests in each chat. Review full commands, answer agent questions, track plan steps and switch from planning to an editable implementation draft.
+- Use the native automatic edit mode in Antigravity and Claude Code with `/permissions edits`. Review remembered ACP rules separately from one-time decisions.
+- Open or resume a provider CLI, browse its advertised commands, agents and skills, inspect token usage and carry a conversation summary into a new chat.
+- Queue follow-ups with their own attachments, create a task with `/task`, and keep files and diffs open alongside terminal tabs. See the [agent workflow guide](docs/agent-workflows.md).
+- Start a prompt from ten editable examples, turn an answer into a project task, or bring the task back into chat. Saving a task leaves it idle until you explicitly start it.
+- Reopen in-memory text drafts by project and conversation. The browser view supports draft editing, Markdown preview and export without a desktop connection.
+- Search chats from the sidebar, load older turns without losing your place, and copy a complete conversation as Markdown.
+- Choose a model for each of two to four comparison participants. Review results appear below the answers and can continue as their own chat.
+- Search across providers and models, complete file mentions and slash commands with the keyboard, and reuse your messages as drafts. Press Ctrl+Shift+H to search chats.
+- Review current Git changes for files touched in an answer. Switch files, staged and unstaged changes, and individual diff hunks in the same review tab.
+- Press Ctrl+F to find text in loaded messages and code in either layout. Wrap long code lines and compare a snippet with a project file before deciding whether to replace its contents.
+
+### Changed
+
+- Refreshed the agent workspace, project navigation, light and dark palettes, and compact layouts. The split editor and terminal now load on demand.
+- Hover over the context indicator or focus it to see usage. CLI commands, skills and agents open next to the composer. The new chat landscape has optional snowfall that respects reduced motion.
+- Comparison membership is separate from team settings. A missing selected model or incompatible attachment stops the send before any participant receives it.
+- Verification tracks each worktree independently. Discarding a comparison requires confirmation in both layouts and from slash commands.
+
+### Fixed
+
+- Approval, input and stop actions use a dedicated desktop connection. A lost response triggers a journal check. Time spent waiting for a decision has a separate deadline.
+- Interactive CLI turns no longer replay after a lost response. Windows terminals preserve early cursor replies and drain pending output on exit.
+- New conversation forks no longer reuse the original provider session, expose the original checkpoint or double-count the copied usage. Chat usage covers earlier history pages.
+- Closing the main Windows window releases the terminal and local core. A queued connection request can no longer reclaim the profile during shutdown.
+- Syntax colors follow the window theme. File pickers ignore stale search results, and patch previews check for unsaved edits before writing.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added

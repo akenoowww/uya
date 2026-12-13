@@ -193,7 +193,7 @@ interface CliProbeOptions {
   onLine: (line: string, send: (text: string) => void, finish: () => void) => void;
 }
 
-async function runCliProbe(options: CliProbeOptions): Promise<void> {
+export async function runCliProbe(options: CliProbeOptions): Promise<void> {
   let target: { command: string; args: string[]; shell: boolean };
   try {
     target = spawnTarget(options.command, options.args);

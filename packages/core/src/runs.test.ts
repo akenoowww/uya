@@ -3,7 +3,7 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ArenaSummary, ExecutionMode, Provider, RpcMethod, RunAttachmentSummary, RunSummary } from "@ide/protocol";
+import type { ApprovalDecision, ArenaSummary, ExecutionMode, Provider, RpcMethod, RunAttachmentSummary, RunSummary } from "@ide/protocol";
 import { CapabilityHub } from "./capability-hub";
 import { CapabilityMatrixEngine } from "./capability-matrix";
 import { CheckpointManager } from "./checkpoints";
@@ -26,6 +26,217 @@ const provider: Provider = {
 const textProvider = { ...provider, id: "text", name: "Text only", supportsImageInput: false };
 const picture = { name: "example.png", mimeType: "image/png", base64: "aW1hZ2U=", bytes: 5 };
 const zipContents = Buffer.from("504b0506" + "00".repeat(18), "hex");
+
+const permissionFixture = {
+  title: "List project files", command: "git status", toolKind: "shell" as const, toolName: "Terminal",
+  options: [
+    { kind: "allow_once" as const, id: "yes", label: "Allow once" },
+    { kind: "reject_once" as const, id: "no", label: "Reject" },
+  ],
+};
+
+test("losing a duplex reply after submission cannot replay the task on a new session or fallback CLI", async () => {
+  await withRuns(async ({ directory, workspace, providers, runs, requests }) => {
+    const { path } = await workspace.open({ path: directory });
+    providers.list = async () => [{ ...provider, supportsPersistentSession: true }, textProvider];
+    providers.run = async (request) => {
+      requests.push(request);
+      if (requests.length === 1) {
+        request.output.emit("text", "first reply");
+        return { providerSessionId: "thread-first" };
+      }
+      request.output.submitted!();
+      throw new AdapterError("Lost connection after submission");
+    };
+    const input = { conversationId: "duplex-test", providerId: provider.id, accessMode: "agent" as const, workspacePath: path };
+    const first = await runs.startAndWait({ ...input, prompt: "prepare" });
+    expect(first.run.providerSessionId).toBe("thread-first");
+    const next = await runs.startAndWait({ ...input, prompt: "run this once", mode: "fallback", fallbackIds: [textProvider.id] });
+    expect(next.run.status).toBe("failed");
+    expect(requests).toHaveLength(2);
+    expect(requests[1].providerSessionId).toBe("thread-first");
+  });
+});
+
+test("approval resolution rejects unsupported scopes and acknowledges exactly one durable event", async () => {
+  await withRuns(async ({ workspace, directory, runs, providers, history }) => {
+    await workspace.open({ path: directory });
+    const arrived = Promise.withResolvers<void>();
+    let result: ApprovalDecision | undefined;
+    providers.run = async (request) => {
+      const pending = request.requestApproval!(permissionFixture);
+      arrived.resolve();
+      result = await pending;
+      request.output.emit("text", "ok");
+      return {};
+    };
+    const run = await runs.start({ prompt: "check", providerId: provider.id, accessMode: "agent" });
+    await arrived.promise;
+    const event = history.events(run.id).find((e) => e.type === "approval_request");
+    if (event?.type !== "approval_request") throw new Error("No pending prompt");
+    const id = event.request.requestId;
+    expect(() => runs.respondApproval("other", id, "allow_once")).toThrow();
+    expect(() => runs.respondApproval(run.id, id, "allow_session")).toThrow();
+    const ack = runs.respondApproval(run.id, id, "allow_once");
+    expect(history.events(run.id).find((item) => item.seq === ack.seq)).toEqual(ack);
+    expect(ack).toMatchObject({ type: "approval_resolved", requestId: id, decision: "allow_once" });
+    expect(() => runs.respondApproval(run.id, id, "reject")).toThrow();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(result).toBe("allow_once");
+  });
+});
+
+test("remembered choices require the exact pending option and an explicit human answer even under allow-all", async () => {
+  await withRuns(async ({ workspace, directory, runs, providers, history }) => {
+    await workspace.open({ path: directory });
+    const arrived = Promise.withResolvers<void>();
+    let result: ApprovalDecision | undefined;
+    providers.run = async (request) => {
+      const pending = request.requestApproval!({ ...permissionFixture, options: [
+        { kind: "allow_always", id: "current", label: "Allow in this project" },
+        { kind: "allow_always", id: "other", label: "Allow everywhere" },
+        { kind: "reject_always", id: "never", label: "Deny in this project" },
+      ] });
+      arrived.resolve();
+      result = await pending;
+      request.output.emit("text", "ok");
+      return {};
+    };
+    const run = await runs.start({ prompt: "check", providerId: provider.id, accessMode: "agent", approvalPolicy: "allow-all" });
+    await arrived.promise;
+    const event = history.events(run.id).find((e) => e.type === "approval_request");
+    if (event?.type !== "approval_request") throw new Error("No pending prompt");
+    const id = event.request.requestId;
+    const choice = { kind: "allow_always", optionId: "current" } as const;
+    expect(history.events(run.id).some((e) => e.type === "approval_resolved")).toBe(false);
+    expect(() => runs.respondApproval(run.id, id, "allow_once")).toThrow();
+    expect(() => runs.respondApproval(run.id, id, { ...choice, optionId: "never" })).toThrow();
+    expect(() => runs.respondApproval(run.id, id, choice, "agent")).toThrow();
+    expect(() => runs.respondApproval(run.id, id, choice, "policy")).toThrow();
+    const ack = runs.respondApproval(run.id, id, choice);
+    expect(ack).toMatchObject({ type: "approval_resolved", requestId: id, decision: choice, source: "user" });
+    expect(history.events(run.id).find((e) => e.seq === ack.seq)).toEqual(ack);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(result).toEqual(choice);
+  });
+});
+
+test("input is independent from access policy, validates answers, and never logs free text replies", async () => {
+  await withRuns(async ({ workspace, directory, runs, providers, history }) => {
+    await workspace.open({ path: directory });
+    const arrived = Promise.withResolvers<void>();
+    let received: unknown;
+    providers.run = async (request) => {
+      const pending = request.requestInput!([
+        { question: "Style?", options: [{ label: "light" }, { label: "dark" }] },
+        { question: "What else?", allowCustom: true },
+      ]);
+      arrived.resolve();
+      received = await pending;
+      request.output.emit("text", "done");
+      return {};
+    };
+    const result = runs.startAndWait({ prompt: "check", providerId: provider.id, accessMode: "agent", approvalPolicy: "allow-all" });
+    await arrived.promise;
+    const id = history.list(10).find((row) => row.status === "running")!.id;
+    const req = history.liveDetails(id).inputs[0];
+    expect(req.questions).toHaveLength(2);
+    expect(() => runs.respondInput("other", req.requestId, null)).toThrow();
+    expect(() => runs.respondInput(id, req.requestId, [["light"]])).toThrow();
+    expect(() => runs.respondInput(id, req.requestId, [["other"], ["abc"]])).toThrow();
+    expect(() => runs.respondInput(id, req.requestId, [["light", "dark"], ["abc"]])).toThrow();
+    const values = [["light"], ["custom-answer"]];
+    const ack = runs.respondInput(id, req.requestId, values);
+    expect(ack).toMatchObject({ type: "input_resolved", answered: true });
+    expect(() => runs.respondInput(id, req.requestId, null)).toThrow();
+    expect((await result).run.status).toBe("succeeded");
+    expect(received).toEqual(values);
+    expect(history.liveDetails(id).inputs).toEqual([]);
+    expect(JSON.stringify(history.events(id))).not.toContain("custom-answer");
+  });
+});
+
+test("cancel and provider retraction release pending questions as skipped", async () => {
+  await withRuns(async ({ workspace, directory, runs, providers, history }) => {
+    await workspace.open({ path: directory });
+    for (const retract of [true, false]) {
+      const prompt = new AbortController();
+      const arrived = Promise.withResolvers<void>();
+      let reply: unknown;
+      providers.run = async (req) => {
+        const pending = req.requestInput!([{ question: "Task name?" }], prompt.signal);
+        arrived.resolve();
+        reply = await pending;
+        req.output.emit("text", "done");
+        return {};
+      };
+      const result = runs.startAndWait({ prompt: "plan", providerId: provider.id, accessMode: "read-only", planMode: true });
+      await arrived.promise;
+      const id = history.list(10).find((row) => row.status === "running")!.id;
+      if (retract) prompt.abort();
+      else runs.cancel(id);
+      await result;
+      expect(reply).toBeNull();
+      expect(history.liveDetails(id).inputs).toHaveLength(0);
+      expect(history.events(id).filter((e) => e.type === "input_resolved")).toHaveLength(1);
+    }
+  });
+});
+
+test("an explicit all policy only approves single-use grants and plan mode clamps access", async () => {
+  await withRuns(async ({ workspace, directory, runs, providers, history }) => {
+    await workspace.open({ path: directory });
+    const seen: AdapterRequest[] = [];
+    providers.run = async (request) => {
+      seen.push(request);
+      if (request.requestApproval) await request.requestApproval(permissionFixture);
+      request.output.emit("text", "ok");
+      return {};
+    };
+    const input = { prompt: "check", providerId: provider.id, accessMode: "agent" as const, approvalPolicy: "allow-all" as const };
+    const { run } = await runs.startAndWait(input);
+    const resolved = history.events(run.id).filter((e) => e.type === "approval_resolved");
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]).toMatchObject({ decision: "allow_once", source: "policy" });
+    await runs.startAndWait({ ...input, planMode: true });
+    await runs.startAndWait({ ...input, accessMode: "isolated" });
+    expect(seen.map((r) => [r.accessMode, r.approvalPolicy, !!r.requestApproval])).toEqual([
+      ["agent", "allow-all", true], ["read-only", undefined, false], ["isolated", undefined, false],
+    ]);
+    expect(seen[1].prompt).toContain("Plan only");
+  });
+});
+
+test("agent review is isolated, separately metered, and never grants a persistent permission", async () => {
+  await withRuns(async ({ workspace, directory, runs, providers, history }) => {
+    await workspace.open({ path: directory });
+    providers.list = async () => [{ ...provider, id: "antigravity" }];
+    const seen: AdapterRequest[] = [];
+    providers.run = async (request) => {
+      seen.push(request);
+      if (request.accessMode === "isolated") {
+        request.output.emit("text", "ALLOW");
+        return { inputTokens: 10, outputTokens: 2 };
+      }
+      const decision = await request.requestApproval!(permissionFixture);
+      request.output.emit("text", typeof decision === "string" ? decision : decision.kind);
+      return { inputTokens: 15, outputTokens: 4 };
+    };
+    const { run, text } = await runs.startAndWait({
+      prompt: "check status", providerId: "antigravity", accessMode: "agent", approvalPolicy: "auto",
+    });
+    expect(text).toBe("allow_once");
+    expect(run.inputTokens).toBe(25);
+    expect(run.outputTokens).toBe(6);
+    expect(seen).toHaveLength(2);
+    for (const key of ["conversationKey", "messages", "requestApproval", "workspacePath", "workingDirectory", "mcpServers"]) {
+      expect(seen[1]).not.toHaveProperty(key);
+    }
+    expect(history.events(run.id).find((e) => e.type === "approval_resolved")).toMatchObject({ source: "agent" });
+  });
+});
 
 async function withRuns(check: (fixture: {
   runs: Runs; workspace: Workspace; history: History; arenas: WorktreeArenaManager; providers: Providers;

@@ -92,12 +92,12 @@
   }
 
   .file-row:hover {
-    background: var(--uya-bg-hover);
+    color: var(--uya-text-primary);
   }
 
   .file-row-active {
-    background: var(--uya-bg-active);
-    color: var(--uya-text-primary);
+    color: var(--uya-accent-text);
+    box-shadow: inset 2px 0 currentColor;
     font-weight: 500;
   }
 
@@ -165,7 +165,7 @@
   }
 
   .search-match-row:hover {
-    background: var(--uya-bg-control);
+    color: var(--uya-accent-text);
   }
 
   .search-highlight {
@@ -214,6 +214,34 @@
 
   .editor-pane .tool-heading {
     background: var(--uya-bg-elevated);
+  }
+
+  .diff-heading {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+
+  .diff-heading .editor-filename {
+    flex: 1 1 11rem;
+  }
+
+  .diff-heading .tool-actions {
+    margin-inline-start: auto;
+    max-inline-size: 100%;
+    justify-content: flex-end;
+  }
+
+  .diff-summary {
+    display: inline-flex;
+    gap: 6px;
+    margin-inline-end: 4px;
+    font: 500 11px var(--uya-font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--uya-positive);
+  }
+
+  .diff-summary span:last-child {
+    color: var(--uya-danger);
   }
 
   .editor-filename {

@@ -4,8 +4,11 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { extname, join } from "node:path";
 import { runAcpCli } from "./acp-runner";
+import { commandUpdate, planUpdate } from "./agent-updates";
 import { CliResponseError, type CliPrepare } from "./agents";
 import { claudeIsolationArgs, mcpServersForMode } from "./claude";
+import { claudeDialog } from "./claude-dialog";
+import { codexDialog } from "./codex-dialog";
 import { classifyCliDiagnostic } from "./cli-diagnostics";
 import { isSafeCliModelName } from "./cli-models";
 import { customCliCommand, customStructuredBlockReason } from "./custom-cli";
@@ -198,9 +201,15 @@ function codexParser(output: AdapterOutput, usage: Usage, args: readonly string[
         rawMessage ? classifyCliDiagnostic(rawMessage, args) : undefined,
       );
     } else if (event.type === "item.delta" || event.type === "agent_message_delta" || event.type === "reasoning_delta"
-      || event.type === "item.started" || event.type === "item.completed") {
+      || event.type === "item.started" || event.type === "item.updated" || event.type === "item.completed") {
       const item = record(event.item);
       const itemId = stringValue(item.id) ?? stringValue(event.item_id);
+      if (item.type === "todo_list" || item.type === "plan") {
+        const update = planUpdate(item.items ?? item.steps ?? item.plan);
+        if (update) output.update?.(update);
+        return false;
+      }
+      if (event.type === "item.updated") return false;
       emitText(event, item, itemId, line);
       if (event.type === "item.started" || event.type === "item.completed") {
         const meta = codexToolMeta(item, itemId, event.type === "item.completed");
@@ -215,18 +224,39 @@ function codexParser(output: AdapterOutput, usage: Usage, args: readonly string[
 }
 
 function messageToolEmitter(output: AdapterOutput) {
-  const emitted = new Set<string>();
+  const emitted = new Map<string, ToolMeta>();
   return (block: JsonObject) => {
+    if (block.type === "tool_result") {
+      const id = stringValue(block.tool_use_id);
+      if (!id) return;
+      const previous = emitted.get(id);
+      if (!previous || previous.status !== "running") return;
+      const text = typeof block.content === "string" ? block.content : Array.isArray(block.content)
+        ? block.content.map((part) => stringValue(record(part).text)).filter(Boolean).join("\n") : undefined;
+      const meta: ToolMeta = {
+        ...previous, status: block.is_error ? "error" : "done", output: truncateToolOutput(text),
+      };
+      emitted.set(id, meta);
+      output.emit("tool", meta.summary ?? meta.name, meta);
+      return;
+    }
     if (block.type !== "tool_use") return;
     const id = stringValue(block.id);
-    if (id && emitted.has(id)) return;
-    if (id) emitted.add(id);
     const name = stringValue(block.name) ?? "tool call";
     const input = record(block.input);
+    if (name === "TodoWrite" || name === "update_plan") {
+      const update = planUpdate(input.todos ?? input.plan);
+      if (update) output.update?.(update);
+    }
     const path = toolPath(input);
     const command = stringValue(input.command);
     const summary = stringValue(input.description) ?? command ?? path;
-    output.emit("tool", summary ?? name, { id, name, kind: toolKind(name), status: "running", path, command, summary });
+    const previous = id ? emitted.get(id) : undefined;
+    if (previous && (previous.status !== "running" || (!path && !command)
+      || (previous.path === path && previous.command === command))) return;
+    const meta: ToolMeta = { id, name, kind: toolKind(name), status: "running", path, command, summary };
+    if (id) emitted.set(id, meta);
+    output.emit("tool", summary ?? name, meta);
   };
 }
 
@@ -265,6 +295,17 @@ function messageStreamParser(name: string, output: AdapterOutput, usage: Usage, 
     if (event.type === "system" || event.type === "result") {
       const sessionId = stringValue(event.session_id);
       if (sessionId) usage.providerSessionId = sessionId;
+    }
+    if (event.type === "system") {
+      const update = commandUpdate(event.slash_commands, event.agents, event.skills);
+      if (update) output.update?.(update);
+    }
+    if (event.type === "user") {
+      const content = record(event.message).content;
+      if (Array.isArray(content)) for (const part of content) {
+        const block = record(part);
+        if (block.type === "tool_result") emitTool(block);
+      }
     }
     if (event.type === "system" && typeof event.model === "string" && isSafeCliModelName(event.model)) {
       usage.model ??= event.model;
@@ -489,6 +530,16 @@ export const prepareCodex: CliPrepare = async (request, scratchDir, usage) => {
   const sessionId = cwd ? safeSessionId(request.providerSessionId) : undefined;
   const effort = normalizeEffortLevel(request.effort);
   const level = effort === "minimal" ? "low" : effort;
+  const imageFeature = request.provider.nativeCapabilities?.includes("image") ? ["--enable", "image_generation"] : [];
+  if (cwd && (request.requestInput || request.requestApproval)) {
+    if (request.mediaAttachments?.some(({ mimeType }) => !mimeType.startsWith("image/"))) {
+      throw new AdapterError("Codex поддерживает только изображения.");
+    }
+    return {
+      args: [...imageFeature, "app-server", "--listen", "stdio://"], cwd,
+      dialog: codexDialog(request, usage, cwd, sessionId),
+    };
+  }
   // TOML also accepts single quotes, which Windows command shims can pass through.
   const shim = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(request.provider.command ?? "");
   const tomlString = (value: string): string => {
@@ -504,7 +555,9 @@ export const prepareCodex: CliPrepare = async (request, scratchDir, usage) => {
     "-c", `mcp_servers.${name}.command=${tomlString(command)}`,
     "-c", `mcp_servers.${name}.args=[${args.map(tomlString).join(",")}]`,
   ]);
-  const sandbox = ["--sandbox", mode === "agent" ? "workspace-write" : "read-only", ...(cwd ? ["-C", cwd] : [])];
+  // --approve-for-me owns the workspace-write sandbox and conflicts with -s / -a.
+  const auto = mode === "agent" && request.approvalPolicy === "auto";
+  const sandbox = [...(auto ? [] : ["--sandbox", mode === "agent" ? "workspace-write" : "read-only"]), ...(cwd ? ["-C", cwd] : [])];
   // Codex's resume subcommand accepts JSON output and inherits sandbox and cwd.
   const exec = sessionId
     ? [...sandbox, "exec", "resume", sessionId, "--json"]
@@ -515,9 +568,9 @@ export const prepareCodex: CliPrepare = async (request, scratchDir, usage) => {
   // Both subcommands accept -i. End its variadic arguments before the stdin prompt marker.
   const images = await stageMediaAttachments(scratchDir, request.mediaAttachments);
   const args = [
-    ...modelArgs(request), "--ask-for-approval", "never",
+    ...modelArgs(request), ...(auto ? ["--approve-for-me"] : ["--ask-for-approval", "never"]),
     ...(isolated ? ["--disable", "shell_tool"] : []),
-    ...(request.provider.nativeCapabilities?.includes("image") ? ["--enable", "image_generation"] : []),
+    ...imageFeature,
     ...(isolated ? [...codexFeatureArgs, "-c", `web_search=${tomlString("disabled")}`] : []),
     ...(level ? ["-c", `model_reasoning_effort=${tomlString(level)}`] : []),
     ...mcpArgs,
@@ -537,6 +590,12 @@ export const prepareClaude: CliPrepare = async (request, scratchDir, usage) => {
   const isolated = mode === "isolated";
   const sessionId = cwd ? safeSessionId(request.providerSessionId) : undefined;
   const isolationArgs = await claudeIsolationArgs(scratchDir, mode, request.mcpServers);
+  const interactive = Boolean(cwd && (request.requestInput || request.requestApproval));
+  if (mode === "agent" && request.approvalPolicy === "auto") {
+    isolationArgs[isolationArgs.indexOf("--permission-mode") + 1] = "auto";
+  } else if (interactive && mode === "agent" && request.approvalPolicy !== "accept-edits") {
+    isolationArgs[isolationArgs.indexOf("--permission-mode") + 1] = "default";
+  }
   const accessArgs = cwd && request.conversationKey
     ? isolationArgs.filter((arg) => arg !== "--no-session-persistence")
     : isolationArgs;
@@ -546,32 +605,32 @@ export const prepareClaude: CliPrepare = async (request, scratchDir, usage) => {
   const media = request.mediaAttachments;
   const args = [
     ...modelArgs(request), ...(effort ? ["--effort", effort] : []),
+    ...(request.cliAgent && !isolated ? ["--agent", request.cliAgent] : []),
     "-p", "--output-format", "stream-json", "--verbose",
-    ...(media?.length ? ["--input-format", "stream-json"] : []),
+    ...(media?.length || interactive ? ["--input-format", "stream-json"] : []),
+    ...(interactive ? ["--permission-prompt-tool", "stdio"] : []),
     "--include-partial-messages", ...accessArgs,
     ...(sessionId ? ["--resume", sessionId] : []),
   ];
+  const encode = (text: string) => JSON.stringify({
+    type: "user", session_id: "", parent_tool_use_id: null,
+    message: {
+      role: "user",
+      content: [
+        ...(media ?? []).map(({ mimeType, base64 }) => ({
+          type: mimeType === "application/pdf" ? "document" : "image",
+          source: { type: "base64", media_type: mimeType, data: base64 },
+        })),
+        { type: "text", text },
+      ],
+    },
+  }) + "\n";
+  const parse = messageStreamParser(request.provider.name, request.output, usage, args);
   return {
     args, cwd, configDir: scratchDir, useSingleTurnPrompt: Boolean(sessionId),
-    ...(media?.length ? {
-      encode: (text: string) => JSON.stringify({
-        type: "user",
-        session_id: "",
-        parent_tool_use_id: null,
-        message: {
-          role: "user",
-          content: [
-            ...media.map(({ mimeType, base64 }) => ({
-              type: mimeType === "application/pdf" ? "document" : "image",
-              source: { type: "base64", media_type: mimeType, data: base64 },
-            })),
-            { type: "text", text },
-          ],
-        },
-      }) + "\n",
-    } : {}),
+    ...(media?.length ? { encode } : {}),
     ...(isolated ? { env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } } : {}),
-    parse: messageStreamParser(request.provider.name, request.output, usage, args),
+    parse, ...(interactive && { dialog: claudeDialog(request, Boolean(sessionId), parse, encode, toolKind) }),
   };
 };
 
@@ -642,7 +701,8 @@ export const prepareGeminiApi: CliPrepare = (request, _cwd, usage) => {
 
 export async function runAntigravity(request: AdapterRequest): Promise<Usage> {
   const { providerSessionId, cachedInputTokens, ...usage } = await runAcpCli(request, {
-    args: ["acp", "--sandbox", "--disable-telemetry"],
+    args: ["acp", "--sandbox", "--disable-telemetry",
+      ...(request.cliAgent && request.accessMode !== "isolated" ? ["--agent", request.cliAgent] : [])],
     encode: literalPrompt,
     fallbackError: "Antigravity could not complete this run. Check your Google sign-in in Terminal (`agy`).",
   });

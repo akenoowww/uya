@@ -1,11 +1,8 @@
-import { useEffect, useState } from "react";
 import {
-  ActionIcon, Badge, Box, Button, Group, Kbd, Loader, Menu, Popover, ScrollArea,
-  Stack, Text, TextInput,
+  ActionIcon, Box, Button, Group, Kbd, Menu, Text,
 } from "@mantine/core";
 import {
-  Bug, ChatCircle, Check, CheckCircle, FolderOpen, Play, SidebarSimple,
-  Stop, TerminalWindow, XCircle,
+  CaretDown, CaretRight, ChatCircle, Check, Command, FolderOpen, FolderSimple, GitBranch, SidebarSimple, TerminalWindow,
 } from "@phosphor-icons/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useShallow } from "zustand/react/shallow";
@@ -13,140 +10,16 @@ import { HintTooltip } from "./Tooltip";
 import { formatShortcut, isMac } from "../shortcuts";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import { StudioTrigger } from "../studio/StudioTrigger";
-import { conversationKey, formatDurationCompact, workspaceLabel } from "../workbenchStore";
-
-function QuietVerifyTrigger() {
-  const { core, sendVerifyFailureToAgent } = useWorkbench();
-  const { workspace, verifyPresets, activeVerify } = useWorkbenchState(useShallow((state) => ({
-    workspace: state.workspace,
-    verifyPresets: state.verifyPresets,
-    activeVerify: state.activeVerify,
-  })));
-  const [opened, setOpened] = useState(false);
-  const [command, setCommand] = useState("");
-
-  useEffect(() => {
-    if (!command && verifyPresets.length > 0) setCommand(verifyPresets[0].command);
-  }, [command, verifyPresets]);
-
-  if (!workspace) return null;
-
-  const status = activeVerify?.status;
-  const elapsed = activeVerify?.finishedAt ? activeVerify.finishedAt - activeVerify.startedAt : undefined;
-  const icon = status === "running"
-    ? <Loader size={12} />
-    : status === "passed"
-      ? <CheckCircle size={14} weight="fill" color="var(--uya-positive)" />
-      : status === "failed"
-        ? <XCircle size={14} weight="fill" color="var(--uya-danger)" />
-        : <Play size={13} weight="regular" />;
-
-  return (
-    <Popover opened={opened} onChange={setOpened} position="bottom-end" width={380} shadow="lg" withinPortal>
-      <Popover.Target>
-        <HintTooltip label="Проверить проект (тесты / сборка)">
-          <ActionIcon
-            variant={status === "failed" || status === "running" ? "light" : "subtle"}
-            color={status === "passed" ? "teal" : status === "failed" ? "red" : status === "running" ? "brand" : "gray"}
-            size={28}
-            aria-label="Проверить проект"
-            onClick={() => setOpened((v) => !v)}
-          >
-            {icon}
-          </ActionIcon>
-        </HintTooltip>
-      </Popover.Target>
-      <Popover.Dropdown>
-        <Stack gap={8}>
-          <Group justify="space-between" wrap="nowrap">
-            <Text size="xs" fw={600}>Проверка проекта</Text>
-            {activeVerify && (
-              <Badge
-                size="xs"
-                variant="light"
-                color={status === "passed" ? "teal" : status === "failed" ? "red" : "brand"}
-              >
-                {activeVerify.status}{elapsed ? ` · ${formatDurationCompact(elapsed)}` : ""}
-              </Badge>
-            )}
-          </Group>
-          {verifyPresets.length > 0 && (
-            <Group gap={4} wrap="wrap">
-              {verifyPresets.slice(0, 6).map((preset) => (
-                <Button
-                  key={preset.id}
-                  size="compact-xs"
-                  variant={command === preset.command ? "light" : "default"}
-                  color={command === preset.command ? "brand" : "gray"}
-                  onClick={() => {
-                    setCommand(preset.command);
-                    void core.startVerify(preset.command);
-                  }}
-                >
-                  {preset.label}
-                </Button>
-              ))}
-            </Group>
-          )}
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (command.trim()) void core.startVerify(command.trim());
-            }}
-          >
-            <Group gap={6} wrap="nowrap">
-              <TextInput
-                size="xs"
-                style={{ flex: 1 }}
-                placeholder="bun test, npm run build, cargo check"
-                value={command}
-                onChange={(event) => setCommand(event.currentTarget.value)}
-              />
-              {status === "running" ? (
-                <Button size="xs" color="red" variant="light" leftSection={<Stop size={12} weight="fill" />} onClick={() => void core.cancelVerify()}>
-                  Стоп
-                </Button>
-              ) : (
-                <Button type="submit" size="xs" color="ink" disabled={!command.trim()} leftSection={<Play size={12} weight="fill" />}>
-                  Запуск
-                </Button>
-              )}
-            </Group>
-          </form>
-          {activeVerify && (
-            <>
-              <ScrollArea.Autosize mah={200} type="auto">
-                <pre className="verify-output">
-                  {activeVerify.output || (activeVerify.status === "running" ? "Выполняется…" : "(нет вывода)")}
-                </pre>
-              </ScrollArea.Autosize>
-              {activeVerify.status === "failed" && (
-                <Group justify="flex-end">
-                  <Button
-                    size="compact-xs"
-                    variant="light"
-                    color="brand"
-                    leftSection={<Bug size={12} weight="duotone" />}
-                    onClick={() => {
-                      sendVerifyFailureToAgent();
-                      setOpened(false);
-                    }}
-                  >
-                    Отправить ошибку команде
-                  </Button>
-                </Group>
-              )}
-            </>
-          )}
-        </Stack>
-      </Popover.Dropdown>
-    </Popover>
-  );
-}
+import { UyaBrandMark } from "./ProviderIcon";
+import { BrowserGuide } from "./BrowserDraft";
+import { browserOnly } from "../bridge";
+import { conversationKey, draftTitle, workspaceLabel } from "../workbenchStore";
+import { VerifyButton } from "./VerifyButton";
+import { ThreadFindButton } from "./ThreadFind";
 
 export function AgentTitlebar({
   sidebarVisible,
-  onOpenPalette: _onOpenPalette,
+  onOpenPalette,
   onRestartToUpdate,
 }: {
   sidebarVisible: boolean;
@@ -156,7 +29,7 @@ export function AgentTitlebar({
   const { pickProject, closeProject, toggleLeftSidebar, toggleRightPanel, toggleTerminalDrawer } = useWorkbench();
   const {
     workspace, recentWorkspaces, blocked, sidePaneOpen,
-    threadTitle, gitChangeCount,
+    threadTitle, gitBranch, gitChangeCount, activePanel, hasMessages,
   } = useWorkbenchState(useShallow((state) => {
     const root = state.workspace?.path ?? null;
     const convKey = conversationKey(root, state.activeConversationId);
@@ -175,8 +48,11 @@ export function AgentTitlebar({
       recentWorkspaces: state.recentWorkspaces,
       blocked: !state.bridge || state.choosingProject || state.submitting,
       sidePaneOpen: state.rightPanelOpen || state.terminalOpen,
-      threadTitle: trimmed || (state.workMode === "race" ? "Сравнение моделей" : "Новый чат"),
+      threadTitle: browserOnly ? draftTitle(state.composer) : trimmed || (state.workMode === "race" ? "Сравнение моделей" : "Новый чат"),
+      hasMessages: !!firstRun || (state.workMode === "race" && (!!raceFirst || state.activeArena?.status === "active")),
       gitChangeCount: state.gitChangeCount,
+      gitBranch: state.gitBranch,
+      activePanel: state.terminalOpen ? "terminal" : state.rightPanelOpen ? state.rightPanelView : null,
     };
   }));
 
@@ -190,6 +66,7 @@ export function AgentTitlebar({
       data-tauri-drag-region="deep"
     >
       <Group className="agent-titlebar-rail" gap={4} wrap="nowrap">
+        {sidebarVisible && <span className="agent-wordmark"><UyaBrandMark size={29} />Uya</span>}
         <HintTooltip label="Боковая панель" shortcut={formatShortcut("toggle-explorer")}>
           <ActionIcon
             variant="subtle"
@@ -201,23 +78,27 @@ export function AgentTitlebar({
             aria-pressed={sidebarVisible}
             onClick={toggleLeftSidebar}
           >
-            <SidebarSimple size={16} weight="regular" aria-hidden="true" />
+            <SidebarSimple size={18} aria-hidden="true" />
           </ActionIcon>
         </HintTooltip>
       </Group>
       <div className="agent-titlebar-context">
+        {!browserOnly && <>
         <Menu position="bottom-start" width={280}>
           <Menu.Target>
-            <Button
-              className="agent-project-trigger"
-              variant="subtle" color="gray" size="compact-sm"
-              disabled={blocked}
-              title={workspace?.path ?? "Выбрать проект"}
-            >
-              <Text component="span" size="sm" truncate="end">
-                {workspace?.name ?? "Без проекта"}
-              </Text>
-            </Button>
+            <HintTooltip label={workspace?.path ?? "Выбрать проект"} shortcut={formatShortcut("open-project")}>
+              <Button
+                className="agent-project-trigger"
+                variant="subtle" color="gray" size="compact-sm"
+                disabled={blocked}
+                leftSection={<FolderOpen size={16} />}
+                rightSection={<CaretDown size={11} />}
+              >
+                <Text component="span" size="sm" truncate="end">
+                  {workspace?.name ?? "Выбрать проект"}
+                </Text>
+              </Button>
+            </HintTooltip>
           </Menu.Target>
           <Menu.Dropdown>
             <Menu.Item
@@ -253,7 +134,8 @@ export function AgentTitlebar({
           </Menu.Dropdown>
         </Menu>
 
-        <span className="agent-context-separator" aria-hidden="true">/</span>
+        <CaretRight className="agent-context-separator" size={12} aria-hidden="true" />
+        </>}
 
         <Text className="agent-thread-title" size="sm" fw={550} truncate="end" title={threadTitle}>
           {threadTitle}
@@ -266,10 +148,39 @@ export function AgentTitlebar({
             Обновить Uya
           </Button>
         )}
-        <StudioTrigger />
-        <QuietVerifyTrigger />
+        {hasMessages && !browserOnly && <ThreadFindButton />}
+        <HintTooltip label="Палитра команд" shortcut={formatShortcut("palette")}>
+          <button className="agent-command-trigger" type="button" aria-label="Палитра команд"
+            onClick={onOpenPalette}>
+            <Command size={16} aria-hidden="true" /><span>Команды</span><kbd>{formatShortcut("palette")}</kbd>
+          </button>
+        </HintTooltip>
+        {browserOnly ? <BrowserGuide /> : <StudioTrigger />}
+        {workspace && <VerifyButton key={workspace.path} compact />}
 
-        {!sidePaneOpen && (
+        {workspace && !browserOnly && (
+          <div className="project-tools">
+            {gitBranch && (
+              <HintTooltip label={`Git · ${gitBranch} · изменений ${gitChangeCount}`} shortcut={formatShortcut("toggle-git")}>
+                <button type="button" className="project-branch" onClick={() => toggleRightPanel("git")}
+                  aria-label={`Открыть Git, ветка ${gitBranch}, изменений ${gitChangeCount}`}
+                  aria-pressed={activePanel === "git"}>
+                  <GitBranch size={16} aria-hidden />
+                  <span dir="auto">{gitBranch}</span>
+                  {gitChangeCount > 0 && <b>{gitChangeCount}</b>}
+                </button>
+              </HintTooltip>
+            )}
+            <HintTooltip label="Файлы проекта" shortcut={formatShortcut("project-files")}>
+              <ActionIcon size={28} className="quiet-icon-btn" color="gray" variant="subtle"
+                aria-label="Файлы проекта" aria-pressed={activePanel === "files"} onClick={() => toggleRightPanel("files")}>
+                <FolderSimple size={18} aria-hidden />
+              </ActionIcon>
+            </HintTooltip>
+          </div>
+        )}
+
+        {!sidePaneOpen && !browserOnly && (
           <>
             <HintTooltip label="Терминал" shortcut={formatShortcut("open-terminal")}>
               <ActionIcon
@@ -281,21 +192,21 @@ export function AgentTitlebar({
                 aria-pressed={false}
                 onClick={toggleTerminalDrawer}
               >
-                <TerminalWindow size={16} weight="regular" aria-hidden="true" />
+                <TerminalWindow size={18} aria-hidden="true" />
               </ActionIcon>
             </HintTooltip>
 
-            <HintTooltip label={gitChangeCount > 0 ? `Боковая панель · ${gitChangeCount}` : "Боковая панель"} shortcut={formatShortcut("new-split")}>
+            <HintTooltip label={gitChangeCount > 0 ? `Детали · изменений ${gitChangeCount}` : "Детали проекта"} shortcut={formatShortcut("new-split")}>
               <ActionIcon
                 variant="subtle"
                 color="gray"
                 className="quiet-icon-btn"
                 size={28}
-                aria-label="Боковая панель"
+                aria-label="Детали проекта"
                 aria-pressed={false}
                 onClick={() => toggleRightPanel()}
               >
-                <SidebarSimple size={16} weight="regular"
+                <SidebarSimple size={18} weight="regular"
                   style={{ transform: "scaleX(-1)" }} aria-hidden="true" />
               </ActionIcon>
             </HintTooltip>

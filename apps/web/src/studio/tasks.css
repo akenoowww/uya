@@ -39,9 +39,9 @@
 }
 .ut-board svg { flex-shrink: 0; font-size: 16px; vertical-align: middle; }
 .ut-board button:has(> svg:only-child) { padding-inline: 9px; }
-.ut-board button:hover:not(:disabled) { background: var(--uya-bg-hover); border-color: var(--uya-border-strong); }
-.ut-board button.ut-primary { background: var(--uya-action-bg); color: var(--uya-action-fg); border-color: transparent; }
-.ut-board button.ut-primary:hover:not(:disabled) { background: var(--uya-action-bg-hover); }
+.ut-board button:hover:not(:disabled) { color: var(--uya-text-primary); border-color: var(--uya-border-strong); }
+.ut-board button.ut-primary { color: var(--uya-accent-text); border-color: var(--uya-accent-border); }
+.ut-board button.ut-primary:hover:not(:disabled) { color: var(--uya-accent-text); border-color: currentColor; }
 .ut-board button:has(> svg:only-child):not(.ut-primary) { border-color: transparent; background: transparent; }
 .ut-board :disabled { opacity: .5; cursor: default; }
 .ut-board :is(input, textarea, select):focus { border-color: var(--uya-border-strong); }
@@ -170,6 +170,9 @@
 .ut-split label { display: flex; flex-flow: column; gap: 6px; font-size: 12px; font-weight: 550; }
 .ut-split :is(input, textarea, select) { font-size: 13px; font-weight: 400; }
 .ut-split textarea { resize: vertical; min-height: 80px; }
+@media (min-height: 650px) and (min-width: 1000px) {
+  .ut-form .ut-split > section:first-child textarea { min-height: clamp(12rem, 35dvh, 24rem); }
+}
 .ut-options { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; align-items: end; }
 .ut-split label.ut-check { flex-flow: row; align-items: center; cursor: pointer; gap: 8px; min-height: 36px; }
 .ut-check input { flex-shrink: 0; accent-color: var(--uya-accent); width: 15px; height: 15px; padding: 0; }

@@ -65,8 +65,8 @@ function ChangeSection({
             variant="subtle"
             color="gray"
             disabled={busy}
-            aria-label="Unstage all changes"
-            title="Unstage all"
+            aria-label="Убрать все изменения из индекса"
+            title="Убрать всё из индекса"
             onClick={onUnstageAll}
           >
             <Minus size={11} weight="bold" />
@@ -77,8 +77,8 @@ function ChangeSection({
             variant="subtle"
             color="gray"
             disabled={busy}
-            aria-label="Stage all changes"
-            title="Stage all"
+            aria-label="Добавить все изменения в индекс"
+            title="Добавить всё в индекс"
             onClick={onStageAll}
           >
             <Plus size={11} weight="bold" />
@@ -110,8 +110,8 @@ function ChangeSection({
                   variant="subtle"
                   color="gray"
                   disabled={busy}
-                  aria-label={`Unstage ${item.path}`}
-                  title="Unstage"
+                  aria-label={`Убрать ${item.path} из индекса`}
+                  title="Убрать из индекса"
                   onClick={() => onUnstage(item.path)}
                 >
                   <Minus size={11} weight="bold" />
@@ -123,8 +123,8 @@ function ChangeSection({
                     variant="subtle"
                     color="gray"
                     disabled={busy}
-                    aria-label={`Discard changes in ${item.path}`}
-                    title="Discard changes"
+                    aria-label={`Отменить изменения в ${item.path}`}
+                    title="Отменить изменения"
                     onClick={() => onRequestDiscard(item.path)}
                   >
                     <ArrowCounterClockwise size={11} />
@@ -134,8 +134,8 @@ function ChangeSection({
                     variant="subtle"
                     color="teal"
                     disabled={busy}
-                    aria-label={`Stage ${item.path}`}
-                    title="Stage"
+                    aria-label={`Добавить ${item.path} в индекс`}
+                    title="Добавить в индекс"
                     onClick={() => onStage(item.path)}
                   >
                     <Plus size={11} weight="bold" />
@@ -188,7 +188,7 @@ export function GitPanel({
       setBranches(nextBranches);
       setCommits(nextLog);
     }).catch((reason: unknown) => {
-      if (current) setError(reason instanceof Error ? reason.message : "Could not read Git status.");
+      if (current) setError(reason instanceof Error ? reason.message : "Не удалось получить состояние Git.");
     });
     return () => { current = false; };
   }, [api, root, refreshKey, tick]);
@@ -208,7 +208,7 @@ export function GitPanel({
       setTick((value) => value + 1);
       onGitChanged?.();
     } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : "Git operation failed.");
+      setError(reason instanceof Error ? reason.message : "Ошибка Git.");
     } finally {
       setBusy(false);
     }
@@ -219,7 +219,7 @@ export function GitPanel({
     await mutate(async () => {
       const committed = await api("git.commit", { message: commitMessage.trim(), workspacePath: root });
       setCommitMessage("");
-      setNotice(`Committed ${committed.shortHash} on ${committed.branch}`);
+      setNotice(`Создан коммит ${committed.shortHash} в ветке ${committed.branch}`);
     });
   }
 
@@ -231,7 +231,7 @@ export function GitPanel({
       const suggestion = await onGenerateCommitMessage(staged.length > 0);
       if (suggestion) setCommitMessage(suggestion);
     } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : "Could not generate commit message.");
+      setError(reason instanceof Error ? reason.message : "Не удалось составить сообщение коммита.");
     } finally {
       setGenerating(false);
     }
@@ -244,18 +244,18 @@ export function GitPanel({
       setNewBranchName("");
       setNewBranchOpen(false);
       return next;
-    }, `Switched to new branch ${newBranchName.trim()}`);
+    }, `Открыта новая ветка ${newBranchName.trim()}`);
   }
 
   return (
-    <section className="tool-pane" aria-label="Source control">
+    <section className="tool-pane" aria-label="Управление версиями">
       <header className="tool-heading">
         <h2>Git</h2>
         {root && (
           <ActionIcon
             size="sm"
-            aria-label="Refresh Git status"
-            title="Refresh Git status"
+            aria-label="Обновить состояние Git"
+            title="Обновить состояние Git"
             onClick={() => setTick((value) => value + 1)}
           >
             <ArrowClockwise size={13} />
@@ -266,16 +266,16 @@ export function GitPanel({
       {!root ? (
         <Stack align="center" justify="center" gap="xs" flex={1} p="md">
           <GitBranch size={22} weight="duotone" color="var(--muted)" aria-hidden="true" />
-          <Button variant="default" size="compact-xs" onClick={onChooseProject}>Open folder</Button>
+          <Button variant="default" size="compact-xs" onClick={onChooseProject}>Открыть папку</Button>
         </Stack>
       ) : !status && error ? (
         <Alert color="red" variant="light" m="xs">{error}</Alert>
       ) : !status ? (
-        <Text size="xs" c="dimmed" p="sm" role="status">Reading repository…</Text>
+        <Text size="xs" c="dimmed" p="sm" role="status">Проверяю репозиторий…</Text>
       ) : !status.isRepo ? (
         <Stack align="center" justify="center" gap="xs" flex={1} p="md">
           <GitBranch size={20} weight="duotone" color="var(--muted)" aria-hidden="true" />
-          <Text size="xs" c="dimmed" ta="center">This folder is not a Git repository.</Text>
+          <Text size="xs" c="dimmed" ta="center">В этой папке нет репозитория Git.</Text>
         </Stack>
       ) : (
         <ScrollArea className="tool-scroll" type="auto">
@@ -295,7 +295,7 @@ export function GitPanel({
                   </Button>
                 </Menu.Target>
                 <Menu.Dropdown>
-                  <Menu.Label>Local branches</Menu.Label>
+                  <Menu.Label>Локальные ветки</Menu.Label>
                   {branches.map((branch) => (
                     <Menu.Item
                       key={branch.name}
@@ -312,7 +312,7 @@ export function GitPanel({
                   ))}
                   <Menu.Divider />
                   <Menu.Item leftSection={<Plus size={12} />} onClick={() => setNewBranchOpen((v) => !v)}>
-                    Create branch…
+                    Создать ветку…
                   </Menu.Item>
                 </Menu.Dropdown>
               </Menu>
@@ -329,7 +329,7 @@ export function GitPanel({
                 <TextInput
                   size="xs"
                   style={{ flex: 1 }}
-                  aria-label="New branch name"
+                  aria-label="Название новой ветки"
                   placeholder="feat/branch-name"
                   value={newBranchName}
                   onChange={(event) => setNewBranchName(event.currentTarget.value)}
@@ -341,7 +341,7 @@ export function GitPanel({
                   }}
                 />
                 <Button size="compact-xs" color="brand" loading={busy} disabled={!newBranchName.trim()} onClick={() => void submitNewBranch()}>
-                  Create
+                  Создать
                 </Button>
               </Group>
             </Collapse>
@@ -355,8 +355,8 @@ export function GitPanel({
                 minRows={2}
                 maxRows={4}
                 autosize
-                aria-label="Commit message"
-                placeholder={staged.length ? "Commit message…" : "Stage changes to commit…"}
+                aria-label="Сообщение коммита"
+                placeholder={staged.length ? "Сообщение коммита…" : "Сначала добавьте изменения в индекс…"}
                 value={commitMessage}
                 onChange={(event) => setCommitMessage(event.currentTarget.value)}
               />
@@ -364,13 +364,13 @@ export function GitPanel({
                 <Button
                   size="compact-xs"
                   color="brand"
-                  variant="filled"
+                  variant="outline"
                   style={{ flex: 1 }}
                   loading={busy}
                   disabled={!staged.length || !commitMessage.trim()}
                   onClick={() => void submitCommit()}
                 >
-                  Commit ({staged.length})
+                  Создать коммит ({staged.length})
                 </Button>
                 {onGenerateCommitMessage && (
                   <ActionIcon
@@ -379,8 +379,8 @@ export function GitPanel({
                     color="brand"
                     loading={generating}
                     disabled={busy || (!staged.length && !unstaged.length)}
-                    aria-label="Generate commit message with AI"
-                    title="Generate commit message with AI"
+                    aria-label="Составить сообщение с помощью ИИ"
+                    title="Составить сообщение с помощью ИИ"
                     onClick={() => void handleGenerateMessage()}
                   >
                     <Sparkle size={13} weight="duotone" />
@@ -417,11 +417,11 @@ export function GitPanel({
             <Divider color="var(--uya-border-subtle)" />
 
             {!status.changes.length ? (
-              <Text size="xs" c="dimmed" ta="center" py="sm">Working tree clean.</Text>
+              <Text size="xs" c="dimmed" ta="center" py="sm">Нет изменений.</Text>
             ) : (
               <Stack gap="xs">
                 <ChangeSection
-                  title="Staged"
+                  title="В индексе"
                   items={staged}
                   staged
                   busy={busy}
@@ -433,7 +433,7 @@ export function GitPanel({
                   onUnstageAll={() => void mutate(() => api("git.unstage", { all: true, workspacePath: root }))}
                 />
                 <ChangeSection
-                  title="Changes"
+                  title="Изменения"
                   items={unstaged}
                   staged={false}
                   busy={busy}
@@ -461,7 +461,7 @@ export function GitPanel({
                     {commitsOpen ? <CaretDown size={11} weight="bold" /> : <CaretRight size={11} weight="bold" />}
                     <ClockCounterClockwise size={12} color="var(--muted)" aria-hidden="true" />
                     <Text size="10px" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.05em" }}>
-                      Recent commits ({commits.length})
+                      Последние коммиты ({commits.length})
                     </Text>
                   </Group>
                 </UnstyledButton>
@@ -486,14 +486,14 @@ export function GitPanel({
       <Modal
         opened={discardTarget !== null}
         onClose={() => setDiscardTarget(null)}
-        title="Discard local changes?"
+        title="Отменить локальные изменения?"
         size="sm"
       >
         <Text size="xs" c="dimmed" mb="md">
-          This permanently discards uncommitted edits in <strong>{discardTarget}</strong> (untracked files will be deleted).
+          Несохранённые в коммите изменения в <strong>{discardTarget}</strong> будут потеряны. Неотслеживаемые файлы будут удалены.
         </Text>
         <Group justify="flex-end" gap="xs">
-          <Button variant="default" onClick={() => setDiscardTarget(null)}>Cancel</Button>
+          <Button variant="default" onClick={() => setDiscardTarget(null)}>Отмена</Button>
           <Button
             color="red"
             loading={busy}
@@ -504,7 +504,7 @@ export function GitPanel({
               void mutate(() => api("git.discard", { paths: [target], workspacePath: root }));
             }}
           >
-            Discard changes
+            Отменить изменения
           </Button>
         </Group>
       </Modal>

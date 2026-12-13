@@ -9,7 +9,7 @@ import type { DiffTarget } from "./DiffEditorPanel";
 import { EditorPanel } from "./EditorPanel";
 import { PromptLibrary } from "./PromptLibrary";
 import { RunPane, RunStatus, Transcript } from "./RunPane";
-import { TerminalPanel } from "./TerminalPanel";
+import { TerminalPanel } from "./LazyTerminalPanel";
 import type { PaneParams } from "./dockLayout";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
 import {
@@ -20,6 +20,7 @@ import "dockview-react/dist/styles/dockview.css";
 
 const emptyConfig: PaneConfig = {};
 const emptyHistory: string[] = [];
+const dockTheme = { name: "uya", className: "dockview-theme-uya" };
 
 function EditorTool({ id, path, revealLine, revealNonce, workspacePath }: {
   id: string;
@@ -52,7 +53,7 @@ function DiffTool({ target, workspacePath }: { target: DiffTarget | undefined; w
   if (!target || root !== workspacePath) {
     return (
       <Stack align="center" justify="center" flex={1} p="lg">
-        <Text size="xs" c="dimmed">Diff target unavailable.</Text>
+        <Text size="xs" c="dimmed">Файл для сравнения недоступен.</Text>
       </Stack>
     );
   }
@@ -267,7 +268,7 @@ export function WorkbenchDock() {
   useEffect(() => dock.dispose, [dock]);
   return (
     <div className="dock-host">
-      <DockviewReact onReady={dock.ready} components={components} className="dockview-theme-dark uya-dock" disableFloatingGroups />
+      <DockviewReact onReady={dock.ready} components={components} theme={dockTheme} className="uya-dock" disableFloatingGroups />
     </div>
   );
 }

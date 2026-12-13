@@ -1,20 +1,39 @@
 import { expect, test } from "bun:test";
-import type { Provider, RunDetail, RunInput, RunSummary } from "@ide/protocol";
-import { parseAccessModeArg } from "./components/AccessModePicker";
+import type { ArenaSummary, Provider, RunDetail, RunInput, RunSummary } from "@ide/protocol";
+import { parseAccessModeArg } from "./sessionControls";
 import { parseEffortArg, resolveSupportedEfforts } from "./components/EffortPicker";
 import { buildJudgePrompt, extractRunReplyText } from "./components/JudgeModal";
 import { extractMentionQuery } from "./components/MentionMenu";
-import { isEnterSubmit } from "./shortcuts";
+import { isEnterSubmit, shortcutKey } from "./shortcuts";
+import { taskChatText, taskTextFields } from "./studio/taskText";
+import { readConversationMarkdown } from "./conversationMarkdown";
 import { activityAlerts } from "./studio/runtime";
 import type { Bridge } from "./bridge";
 import { createWorkbench } from "./workbench";
 import { matchSlashSuggestions, parseSlashInvocation } from "./slashCommands";
 import { clearTerminalSession, readLatestTerminalOutput, recordTerminalOutput, stripAnsi } from "./terminalBuffer";
 import {
-  estimateContextBudget, formatDurationCompact, isSubagentRunForConversation, paneDisplayTitle,
+  conversationKey, draftTitle, estimateContextBudget, formatDurationCompact, isSubagentRunForConversation, paneDisplayTitle,
+  resolveRaceProviders, switchAgentDraft, visibleSidebarChats,
   resolveAccessMode, resolveLeadProvider, resolveModel, routingTargets, sortSidebarProjects, workspaceLabel,
 } from "./workbenchStore";
 import type { DockSnapshot } from "./workbenchStore";
+
+test("collapsed project keeps its active chat in view without reordering other chats", () => {
+  const threads = Array.from({ length: 9 }, (_, i) => ({ id: String(i) }));
+  expect(visibleSidebarChats(threads, false, "8").map(({ id }) => id)).toEqual(["0", "1", "2", "3", "4", "8"]);
+  expect(visibleSidebarChats(threads, false, "3")).toEqual(threads.slice(0, 6));
+  expect(visibleSidebarChats(threads, false)).toEqual(threads.slice(0, 6));
+  expect(visibleSidebarChats(threads, true, "8")).toHaveLength(9);
+});
+
+test("opening chat search reveals the sidebar even when it was already visible", () => {
+  const workbench = createWorkbench();
+  workbench.store.setState({ leftSidebarOpen: false });
+  workbench.openChatSearch();
+  workbench.openChatSearch();
+  expect(workbench.store.getState()).toMatchObject({ leftSidebarOpen: true, chatSearchRequested: true });
+});
 
 test("project labels use only the folder name on Windows and Unix", () => {
   expect(workspaceLabel("C:\\Users\\example\\uya")).toBe("uya");
@@ -70,7 +89,7 @@ function workbenchWithRunRecorder() {
         requests.push(params);
         const run: RunSummary = {
           id: `run-${runs.length + 1}`, providerId: params.providerId, prompt: params.prompt,
-          conversationId: params.conversationId, broadcastGroupId: params.broadcastGroupId,
+          conversationId: params.conversationId, broadcastGroupId: params.broadcastGroupId, model: params.model,
           status: "succeeded", startedAt: 1,
         };
         runs.push(run);
@@ -86,6 +105,298 @@ function workbenchWithRunRecorder() {
   workbench.store.setState({ bridge, workspace: null });
   return { workbench, requests, runs };
 }
+
+test("agent drafts round-trip locally without forwarding contextual attachments or creating runs", async () => {
+  const w = createWorkbench();
+  w.store.setState({
+    uiMode: "agent", activeConversationId: "initial", composer: "  first\n", attachments: [{ path: "a", text: "private" }],
+    contextPaths: ["a"], contextSizes: { a: 8 }, template: { text: "first", revision: "rev" },
+  });
+  w.startNewThread();
+  const second = w.store.getState().activeConversationId;
+  const firstKey = conversationKey(null, "initial");
+  expect(w.store.getState()).toMatchObject({ composer: "", attachments: [], contextPaths: [], contextSizes: {}, template: null });
+  expect(w.store.getState().agentDrafts[firstKey].text).toBe("  first\n");
+  expect(JSON.stringify(w.store.getState().agentDrafts)).not.toContain("private");
+  w.store.setState({ composer: "second" });
+  await w.openThread({ workspacePath: null, id: "initial" });
+  expect(w.store.getState().composer).toBe("  first\n");
+  expect(w.store.getState().agentDrafts[firstKey]).toBeUndefined();
+  expect(w.store.getState().agentDrafts[conversationKey(null, second)].text).toBe("second");
+  w.store.setState({ composer: "   " });
+  await w.openThread({ workspacePath: null, id: second });
+  expect(w.store.getState()).toMatchObject({ composer: "second", agentDrafts: {} });
+});
+
+test("draft identity includes the project even when conversation IDs match", () => {
+  const { store } = createWorkbench();
+  const a = { path: "/a", name: "a" }, b = { path: "/b", name: "b" };
+  store.setState({ workspace: a, activeConversationId: "same", composer: "in A" });
+  store.setState((s) => ({ ...switchAgentDraft(s, b.path, "same"), workspace: b }));
+  expect(store.getState().composer).toBe("");
+  store.setState({ composer: "in B" });
+  store.setState((s) => ({ ...switchAgentDraft(s, a.path, "same"), workspace: a }));
+  expect(store.getState().composer).toBe("in A");
+  expect(store.getState().agentDrafts[conversationKey("/b", "same")].text).toBe("in B");
+  expect(draftTitle("\n  ## Report\nsecond line")).toBe("Report");
+  expect(draftTitle("  ")).toBe("Новый черновик");
+});
+
+test("deleting or overwriting text waits for confirmation and ignores stale requests", async () => {
+  const w = createWorkbench();
+  let confirm: (() => void) | undefined;
+  w.projectConfirm.current = (request) => { confirm = request.onConfirm; };
+  w.store.setState({ activeConversationId: "a", composer: "original" });
+  w.editPromptInComposer("replacement");
+  expect(w.store.getState().composer).toBe("original");
+  w.store.setState({ composer: "newer" });
+  confirm!();
+  expect(w.store.getState().composer).toBe("newer");
+  w.startNewThread();
+  const key = conversationKey(null, "a");
+  const draft = w.store.getState().agentDrafts[key];
+  w.discardDraft(draft);
+  expect(w.store.getState().agentDrafts[key]).toBe(draft);
+  await w.openThread(draft);
+  w.store.setState({ composer: "revised" });
+  w.startNewThread();
+  confirm!();
+  expect(w.store.getState().agentDrafts[key].text).toBe("revised");
+  w.discardDraft(draft);
+  confirm!();
+  expect(w.store.getState().agentDrafts[key]).toBeUndefined();
+});
+
+test("templates append once in agent mode without silently changing models or permissions", () => {
+  const { workbench: w, requests } = workbenchWithRunRecorder();
+  w.store.setState({ composer: "my draft", permissionMode: "read-only", leadProviderId: codex.id, workMode: "single" });
+  w.openPromptLibrary();
+  expect(w.store.getState()).toMatchObject({ uiMode: "agent", promptLibraryOpen: true });
+  const template = { text: "additional instructions", revision: "r1", providerId: claude.id };
+  w.applyPrompt(template);
+  w.applyPrompt(template);
+  expect(w.store.getState()).toMatchObject({
+    composer: "my draft\n\nadditional instructions", leadProviderId: codex.id, permissionMode: "read-only",
+    workMode: "single", template: null, promptLibraryOpen: false,
+  });
+  w.store.setState({ composer: "" });
+  w.applyPrompt(template);
+  expect(w.store.getState().template).toEqual(template);
+  expect(requests).toHaveLength(0);
+});
+
+test("creating a task is scoped, reversible and preserves the full original chat text", () => {
+  const { workbench: w, requests } = workbenchWithRunRecorder();
+  const text = "## Новая задача\n\nОписание\n1. Проверить\n2. Сравнить";
+  w.createTaskFromText(text);
+  expect(w.store.getState().taskSeed).toBeNull();
+  w.store.setState({ workspace: { path: "/p", name: "p" }, composer: text });
+  w.createTaskFromText(text);
+  expect(w.store.getState()).toMatchObject({ studioPage: "tasks", taskSeed: { workspacePath: "/p", text } });
+  w.closeStudio();
+  expect(w.store.getState().taskSeed).toBeNull();
+  expect(taskTextFields(text).title).toBe("Новая задача");
+  for (const source of [text, "Короткая задача", "Нужна проверка. Сначала покажи план.", "a".repeat(94) + "😀".repeat(4100)]) {
+    const fields = taskTextFields(source);
+    expect(fields.title.length).toBeLessThanOrEqual(96);
+    expect(fields.title).not.toMatch(/[\uD800-\uDBFF]…$/);
+    expect(taskChatText(fields)).toBe(source);
+  }
+  w.insertInComposer(taskChatText(taskTextFields(text)));
+  expect(w.store.getState().composer).toBe(text);
+  expect(requests).toHaveLength(0);
+});
+
+test("shortcuts use physical keys on Cyrillic layouts and respect Latin layouts", () => {
+  expect(shortcutKey({ key: "Л", code: "KeyK" })).toBe("k");
+  expect(shortcutKey({ key: "б", code: "Comma" })).toBe(",");
+  expect(shortcutKey({ key: ".", code: "Slash" })).toBe("/");
+  expect(shortcutKey({ key: "ю", code: "Period" })).toBe(".");
+  expect(shortcutKey({ key: "z", code: "KeyY" })).toBe("z");
+});
+
+test("a missing comparison participant or incompatible media never silently changes recipients", async () => {
+  const { workbench: w, requests } = workbenchWithRunRecorder();
+  const providers = [{ ...codex, supportsImageInput: true }, { ...claude, supportsImageInput: true }, ollama];
+  expect(resolveRaceProviders(providers, ["gone", "claude"])).toEqual([providers[1]]);
+  w.store.setState({ providers, workMode: "race", raceProviderIds: ["codex", "gone", "claude"], composer: "Compare" });
+  await w.sendAgentMessage();
+  expect(w.store.getState().error).toContain("недоступна");
+  w.store.setState({
+    raceProviderIds: ["codex", "ollama", "claude"],
+    mediaAttachments: [{ kind: "image", name: "a.png", mimeType: "image/png", bytes: 1, dataBase64: "AA==" }],
+  });
+  await w.sendAgentMessage();
+  expect(requests).toHaveLength(0);
+  expect(w.store.getState().error).toContain("Ollama");
+  expect(w.store.getState().composer).toBe("Compare");
+  expect(w.store.getState().mediaAttachments).toHaveLength(1);
+});
+
+test("team lead changes and comparison selection are independent; continuing reuses the exact conversation", async () => {
+  const { workbench: w, requests, runs } = workbenchWithRunRecorder();
+  w.store.setState({ providers: [codex, claude, ollama], leadProviderId: null, teamProviderIds: [], composer: "Compare", workMode: "race" });
+  w.toggleTeamProvider(claude.id);
+  w.setRaceProviders([ollama.id, codex.id]);
+  expect(w.store.getState()).toMatchObject({ leadProviderId: codex.id, teamProviderIds: [codex.id, ollama.id] });
+  await w.sendAgentMessage();
+  expect(requests.map((r) => r.providerId)).toEqual([ollama.id, codex.id]);
+  w.continueComparison(runs[0]);
+  expect(w.store.getState()).toMatchObject({ workMode: "single", leadProviderId: ollama.id, activeConversationId: runs[0].conversationId });
+  expect(requests).toHaveLength(2);
+});
+
+test("explicit comparison models survive reordered provider lists, and stale models block the entire send", async () => {
+  const { workbench: w, requests } = workbenchWithRunRecorder();
+  w.store.setState({ providers: [codex, ollama, claude], composer: "Compare", workMode: "race" });
+  w.setRaceProviders(["ollama", "codex"], { ollama: "qwen2.5-coder:7b", codex: "gpt-6.2-astra", claude: "unused" });
+  expect(w.store.getState().raceModels).toEqual({ ollama: "qwen2.5-coder:7b", codex: "gpt-6.2-astra" });
+  w.store.setState({ providers: [claude, codex, { ...ollama, models: ["other"] }] });
+  await w.sendAgentMessage();
+  expect(w.store.getState().error).toContain("недоступна");
+  expect(w.store.getState().composer).toBe("Compare");
+  expect(requests).toHaveLength(0);
+  w.store.setState({ providers: [claude, ollama, codex] });
+  await w.sendAgentMessage();
+  expect(requests.map((r) => [r.providerId, r.model])).toEqual([["ollama", "qwen2.5-coder:7b"], ["codex", "gpt-6.2-astra"]]);
+  const opened: string[] = [];
+  w.teamDialog.current = (target) => opened.push(target);
+  w.openRaceModal();
+  w.executeSlashCommand("/team config");
+  expect(opened).toEqual(["race", "team"]);
+  w.setRaceProviders(["ollama", "codex"]);
+  expect(w.store.getState().raceModels).toEqual({});
+});
+
+test("review is a separate read-only conversation that leaves the user's draft and files untouched", async () => {
+  const { workbench: w, requests, runs } = workbenchWithRunRecorder();
+  w.store.setState({ uiMode: "agent", workMode: "race", providers: [codex, { ...claude, supportedModes: ["read-only", "agent"] }],
+    composer: "Compare approaches", activeConversationId: "original" });
+  await w.sendAgentMessage();
+  w.store.setState({ composer: "unrelated", contextPaths: ["private.md"], includeWorkspaceMap: true });
+  await w.runJudge({ providerId: claude.id, model: "claude-opus-4-6", preset: "synthesize" });
+  expect(requests).toHaveLength(3);
+  expect(requests[2]).toMatchObject({ providerId: claude.id, model: "claude-opus-4-6", accessMode: "read-only",
+    orchestratorMode: "direct", includeWorkspaceMap: false, includeProjectRules: false });
+  expect(requests[2].contextPaths).toBeUndefined();
+  expect(requests[2].prompt).toContain("Compare approaches");
+  expect(requests[2].prompt).not.toContain("unrelated");
+  expect(new Set(["original", ...requests.map((request) => request.conversationId)]).size).toBe(4);
+  expect(w.store.getState()).toMatchObject({ raceReviewId: runs[2].id, activeConversationId: "original",
+    composer: "unrelated", contextPaths: ["private.md"], workMode: "race" });
+  w.continueComparison(runs[2]);
+  expect(w.store.getState()).toMatchObject({ raceReviewId: null, workMode: "single", leadProviderId: claude.id,
+    activeConversationId: runs[2].conversationId, leadModel: "claude-opus-4-6" });
+  expect(w.store.getState().agentDrafts[conversationKey(null, "original")].text).toBe("unrelated");
+});
+
+test("discard requires confirmation, ignores stale confirmations and cannot clear a different comparison", async () => {
+  const w = createWorkbench();
+  const workspace = { name: "app", path: "/app" };
+  const arena: ArenaSummary = {
+    id: "a", workspacePath: workspace.path, status: "active", baseCommit: "abc", baseBranch: "main", createdAt: 1, prompt: "Example", slots: [],
+  };
+  const calls: string[] = [];
+  const bridge = { rpc: async (method: string) => { calls.push(method); return null; } } as unknown as Bridge;
+  w.store.setState({ workspace, activeArena: arena, bridge, raceRunIds: ["a1", "a2"] });
+  let confirm: (() => void) | undefined;
+  w.projectConfirm.current = (request) => { confirm = request.onConfirm; };
+  expect(w.executeSlashCommand("/arena discard")).toBe(true);
+  expect(confirm).toBeFunction();
+  expect(calls).toEqual([]);
+  w.store.setState({ activeArena: { ...arena, id: "b" } });
+  confirm?.();
+  expect(calls).toEqual([]);
+  const first = w.core.discardArena("b");
+  const duplicate = w.core.discardArena("b");
+  w.store.setState({ activeArena: arena });
+  await Promise.all([first, duplicate]);
+  expect(calls).toEqual(["arena.discard"]);
+  expect(w.store.getState().activeArena?.id).toBe("a");
+  w.confirmDiscardArena("a");
+  confirm?.();
+  await Promise.resolve();
+  expect(w.store.getState()).toMatchObject({ activeArena: null, raceRunIds: [] });
+  expect(calls).toEqual(["arena.discard", "arena.discard"]);
+});
+
+test("refreshing history respects server order on time ties and deduplicates an acknowledged optimistic turn", async () => {
+  const w = createWorkbench();
+  const key = conversationKey(null, "c");
+  const detail = (id: string): RunDetail => ({ run: {
+    id, providerId: "local", prompt: id, status: "succeeded", startedAt: 1, conversationId: "c",
+  }, events: [] });
+  const bridge = { rpc: async (method: string) => {
+    if (method === "runs.conversation") return [detail("new")];
+    if (method === "runs.get") return detail("new");
+    return [];
+  } } as unknown as Bridge;
+  w.store.setState({ bridge, paneRuns: { [key]: ["old", "pending-p"] }, details: { old: detail("old"), "pending-p": detail("pending-p") } });
+  const stop = w.core.hydrate(bridge, null, ["c"]);
+  await Promise.resolve();
+  expect(w.store.getState().paneRuns[key]).toEqual(["new", "pending-p"]);
+  w.core.addRun(bridge, null, "c", detail("new").run, "pending-p");
+  expect(w.store.getState().paneRuns[key]).toEqual(["new"]);
+  expect(w.store.getState().details["pending-p"]).toBeUndefined();
+  stop();
+});
+
+test("Markdown export loads all pages in order and omits internal events", async () => {
+  const calls: string[] = [];
+  const turns = Array.from({ length: 26 }, (_, n) => ({
+    run: { id: String(n), providerId: "local", prompt: "turn " + n },
+    events: [{ type: "thinking", text: "internal" }, { type: "text", text: "reply " + n }],
+  }));
+  const bridge = { rpc: async (method: string, params: { id: string; workspacePath: string; beforeRunId?: string }) => {
+    expect(method).toBe("runs.conversation");
+    expect(params).toMatchObject({ id: "chat", workspacePath: "/repo" });
+    calls.push(params.beforeRunId ?? "latest");
+    const end = Number(params.beforeRunId ?? turns.length);
+    return turns.slice(Math.max(0, end - 12), end);
+  } } as unknown as Bridge;
+  const md = await readConversationMarkdown(bridge, { id: "chat", workspacePath: "/repo" });
+  expect(calls).toEqual(["latest", "14", "2"]);
+  expect(md).not.toContain("internal");
+  expect(md.match(/reply \d+/g)).toEqual(turns.map((_, n) => "reply " + n));
+});
+
+test("workspace verification and each comparison slot are polled independently", async () => {
+  const w = createWorkbench();
+  const started: string[] = [], polled: string[] = [];
+  const workspace = { path: "/project", name: "project" };
+  const bridge = { rpc: async (method: string, params: { id: string; arenaSlotId?: string }) => {
+    if (method === "verify.start") {
+      const id = params.arenaSlotId ?? "main";
+      started.push(id);
+      return { id, status: "running", workspacePath: workspace.path };
+    }
+    if (method === "arena.get") return { id: "arena", status: "active", workspacePath: workspace.path, slots: [] };
+    if (method === "verify.get") {
+      polled.push(params.id);
+      return { id: params.id, status: "passed", workspacePath: workspace.path };
+    }
+    throw Error(method);
+  } } as unknown as Bridge;
+  w.store.setState({ bridge, workspace });
+  await w.core.startVerify("test");
+  for (const arenaSlotId of ["one", "two", "one"]) {
+    await w.core.startVerify("test", { arenaId: "arena", arenaSlotId });
+  }
+  expect(started).toEqual(["main", "one", "two"]);
+  for (let n = 0; n < 50 && polled.length < 3; n++) await Bun.sleep(25);
+  expect(polled.sort()).toEqual(["main", "one", "two"]);
+  expect(w.store.getState().activeVerify).toMatchObject({ id: "main", status: "passed" });
+});
+
+test("late verification responses cannot replace results in a different workspace", async () => {
+  const w = createWorkbench();
+  const bridge = { rpc: async () => ({ id: "stale", status: "passed", workspacePath: "/a" }) } as unknown as Bridge;
+  w.store.setState({ bridge, workspace: { path: "/a", name: "a" } });
+  const pending = w.core.startVerify("first");
+  w.store.setState({ workspace: { path: "/b", name: "b" } });
+  await pending;
+  expect(w.store.getState().activeVerify).toBeNull();
+});
 
 test("patch previews keep a single creation and never fall back to the open file for a broken diff", () => {
   const workbench = createWorkbench();
@@ -262,6 +573,9 @@ test("routingTargets remembers lastChatPaneId and respects broadcast target subs
 
 test("slash command matching and parsing handles aliases and arguments", () => {
   expect(matchSlashSuggestions("/mo").map((c) => c.name)).toEqual(["mode", "model"]);
+  expect(matchSlashSuggestions("/model ")).toEqual([]);
+  expect(matchSlashSuggestions("/search foo")).toEqual([]);
+  expect(matchSlashSuggestions("/task @src")).toEqual([]);
   expect(parseSlashInvocation("/clear")).toEqual({
     command: expect.objectContaining({ name: "new" }),
     arg: "",

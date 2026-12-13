@@ -6,7 +6,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Play, Stop, TerminalWindow } from "@phosphor-icons/react";
 import { errorMessage } from "./bridge";
 import type { Bridge } from "./bridge";
-import { clearTerminalSession, recordTerminalOutput } from "./terminalBuffer";
+import { clearTerminalSession, recordTerminalOutput, terminalInput } from "./terminalBuffer";
 import { paletteForScheme, resolveColorScheme, subscribeColorScheme, themeTokens } from "./theme";
 import type { ResolvedColorScheme } from "./theme";
 import "@xterm/xterm/css/xterm.css";
@@ -103,7 +103,7 @@ export function TerminalPanel({
 
   function stopSession() {
     setSession(null);
-    setStatus("Session stopped");
+    setStatus("Сеанс остановлен");
   }
 
   useImperativeHandle(controlsRef, () => ({
@@ -168,20 +168,17 @@ export function TerminalPanel({
     let id: string | undefined;
     let disposed = false;
     let finished = false;
-    let writes = Promise.resolve();
+    const outgoing = terminalInput(
+      (sessionId, data) => activeBridge.typeTerminal(sessionId, data),
+      (error) => setStatus(errorMessage(error)),
+    );
     const textDecoder = new TextDecoder();
     const observer = new ResizeObserver(fitViewport);
     observer.observe(element);
     const resize = terminal.onResize(({ cols, rows }) => {
       if (id) void activeBridge.resizeTerminal(id, cols, rows).catch(() => {});
     });
-    const input = terminal.onData((data) => {
-      if (!id) return;
-      const sessionId = id;
-      writes = writes.then(() => activeBridge.typeTerminal(sessionId, data)).catch((error) => {
-        if (!disposed && !finished) setStatus(errorMessage(error));
-      });
-    });
+    const input = terminal.onData(outgoing.write);
 
     void activeBridge.openTerminal({
       ...options, cols: terminal.cols, rows: terminal.rows,
@@ -193,6 +190,7 @@ export function TerminalPanel({
         recordTerminalOutput(bufferKey, title, textDecoder.decode(bytes, { stream: true }), options.cwd ?? null);
       } else {
         finished = true;
+        outgoing.end();
         if (activeSessionIdRef.current === id) {
           activeSessionIdRef.current = null;
           activeBridgeRef.current = null;
@@ -205,6 +203,7 @@ export function TerminalPanel({
         void activeBridge.closeTerminal(sessionId).catch(() => {});
       } else if (!finished) {
         id = sessionId;
+        outgoing.start(sessionId);
         activeSessionIdRef.current = sessionId;
         activeBridgeRef.current = activeBridge;
         void activeBridge.resizeTerminal(id, terminal.cols, terminal.rows).catch(() => {});
@@ -213,18 +212,20 @@ export function TerminalPanel({
           queuedCommandRef.current = null;
           setTimeout(() => {
             if (!disposed && activeSessionIdRef.current === sessionId) {
-              void activeBridge.typeTerminal(sessionId, pending).catch(() => {});
+              outgoing.write(pending);
             }
           }, 150);
         }
         if (element.clientWidth && element.clientHeight) terminal.focus();
       }
     }).catch((error) => {
+      outgoing.end();
       if (!disposed) setStatus(errorMessage(error));
     });
 
     return () => {
       disposed = true;
+      outgoing.end();
       if (activeSessionIdRef.current === id) {
         activeSessionIdRef.current = null;
         activeBridgeRef.current = null;
@@ -255,7 +256,7 @@ export function TerminalPanel({
               leftSection={<Stop size={12} weight="fill" aria-hidden="true" />}
               onClick={stopSession}
             >
-              Stop
+              Остановить
             </Button>
           )}
           {!running && (
@@ -267,7 +268,7 @@ export function TerminalPanel({
               leftSection={<Play size={13} weight="fill" aria-hidden="true" />}
               onClick={startSession}
             >
-              {hasStarted ? "Restart" : "Start"}
+              {hasStarted ? "Перезапустить" : "Запустить"}
             </Button>
           )}
         </div>
@@ -283,9 +284,9 @@ export function TerminalPanel({
       {session ? <div className="terminal-viewport" ref={viewport} /> : (
         <Stack align="center" justify="center" gap="xs" flex={1} p="lg" ta="center">
           <TerminalWindow size={24} weight="duotone" color="var(--muted)" aria-hidden="true" />
-          <Text size="sm" fw={600}>Start an interactive session</Text>
+          <Text size="sm" fw={600}>Интерактивный терминал</Text>
           <Text id={directoryHint} size="xs" c="dimmed">
-            {cwd ? "Starts in the project folder with write access." : "Starts in your home folder."}
+            {cwd ? "Запуск в папке проекта с правом записи." : "Запуск в домашней папке."}
           </Text>
           <Button
             size="compact-xs"
@@ -295,7 +296,7 @@ export function TerminalPanel({
             leftSection={<Play size={12} weight="fill" aria-hidden="true" />}
             onClick={startSession}
           >
-            {hasStarted ? "Restart" : "Start"}
+            {hasStarted ? "Перезапустить" : "Запустить"}
           </Button>
         </Stack>
       )}

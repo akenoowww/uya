@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Button, Group, Text, UnstyledButton } from "@mantine/core";
-import { ArrowCounterClockwise, CaretDown, CaretUp, GitDiff } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, CaretDown, CaretRight, CaretUp, FileCode, GitDiff } from "@phosphor-icons/react";
 import type { RunFileChange } from "@ide/protocol";
+import { HintTooltip } from "./Tooltip";
 
 function filePluralRu(count: number): string {
   const mod10 = count % 10;
@@ -11,29 +12,32 @@ function filePluralRu(count: number): string {
   return `${count} файлов`;
 }
 
-function statusTag(status: RunFileChange["status"]): { label: string; color: string } {
+function statusTag(status: RunFileChange["status"]) {
   switch (status) {
     case "added":
-      return { label: "A", color: "var(--uya-positive)" };
+      return { label: "A", title: "Добавлен", color: "var(--uya-positive)" };
     case "deleted":
-      return { label: "D", color: "var(--uya-danger)" };
+      return { label: "D", title: "Удалён", color: "var(--uya-danger)" };
     default:
-      return { label: "M", color: "var(--uya-warning)" };
+      return { label: "M", title: "Изменён", color: "var(--uya-warning)" };
   }
 }
 
 export function ChangedFilesCard({
   files,
   checkpointId,
+  hasGitChanges,
   onReviewFile,
   onRestoreCheckpoint,
 }: {
   files: readonly RunFileChange[];
   checkpointId?: string;
-  onReviewFile: (file: RunFileChange) => void;
+  hasGitChanges: boolean;
+  onReviewFile: (file?: RunFileChange) => void;
   onRestoreCheckpoint?: (checkpointId: string) => Promise<void> | void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [folded, setFolded] = useState(false);
   const [confirmUndo, setConfirmUndo] = useState(false);
   const [restoring, setRestoring] = useState(false);
 
@@ -45,21 +49,13 @@ export function ChangedFilesCard({
   return (
     <div className="changed-files-card">
       <div className="changed-files-head">
-        <Group gap={10} wrap="nowrap" style={{ minWidth: 0 }}>
-          <span className="changed-files-icon" aria-hidden="true">
-            <GitDiff size={14} weight="regular" />
-          </span>
-          <div style={{ minWidth: 0 }}>
-            <Text size="12px" fw={560} c="var(--uya-text-primary)">
-              Изменено {filePluralRu(files.length)}
-            </Text>
-            <Text size="11px" c="dimmed">
-              За время этого запуска
-            </Text>
-          </div>
-        </Group>
+        <UnstyledButton type="button" className="changed-files-toggle" aria-expanded={!folded} onClick={() => setFolded(!folded)}>
+          <GitDiff size={16} aria-hidden />
+          Изменено {filePluralRu(files.length)}
+          {folded ? <CaretRight size={12} /> : <CaretDown size={12} />}
+        </UnstyledButton>
 
-        <Group gap={6} wrap="nowrap">
+        <Group gap={6}>
           {checkpointId && onRestoreCheckpoint && (
             confirmUndo ? (
               <Group gap={4} wrap="nowrap">
@@ -97,35 +93,29 @@ export function ChangedFilesCard({
             )
           )}
 
-          <Button
-            size="compact-xs"
-            variant="default"
-            className="changed-files-review-btn"
-            title="Открыть текущие изменения Git или файл"
-            onClick={() => onReviewFile(files[0])}
-          >
-            Просмотреть изменения
-          </Button>
+          {hasGitChanges && <HintTooltip side="top" label="Текущие изменения Git в файлах этого ответа">
+            <Button size="compact-xs" variant="default" className="changed-files-review-btn" onClick={() => onReviewFile()}>
+              Просмотреть изменения
+            </Button>
+          </HintTooltip>}
         </Group>
       </div>
 
-      {files.length > 0 && (
+      {!folded && (
         <div className="changed-files-list">
           {visible.map((file) => {
             const tag = statusTag(file.status);
+            const split = Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\"));
             return (
-              <UnstyledButton
-                key={file.path}
-                className="changed-file-row"
-                onClick={() => onReviewFile(file)}
-              >
-                <Text size="12px" ff="monospace" c="dimmed" truncate="end" style={{ flex: 1, minWidth: 0 }}>
-                  {file.path}
-                </Text>
-                <Text size="11px" ff="monospace" fw={600} style={{ color: tag.color, flexShrink: 0 }}>
-                  {tag.label}
-                </Text>
-              </UnstyledButton>
+              <HintTooltip key={file.path} side="top" label={tag.title + " · " + file.path}>
+                <UnstyledButton type="button" className="changed-file-row" aria-label={tag.title + " · " + file.path}
+                  onClick={() => onReviewFile(file)}>
+                  <FileCode size={15} aria-hidden />
+                  <span>{file.path.slice(split + 1)}</span>
+                  {split > 0 && <small>{file.path.slice(0, split)}</small>}
+                  <b style={{ color: tag.color }}>{tag.label}</b>
+                </UnstyledButton>
+              </HintTooltip>
             );
           })}
           {hiddenCount > 0 && (

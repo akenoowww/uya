@@ -1,3 +1,8 @@
+import { HintTooltip } from "./Tooltip";
+import { pendingApprovalsFor, pendingInputsFor } from "../approvals";
+import { nativeCatalog, nativeCommandList } from "../agentActivity";
+import { attachmentCount } from "../followUps";
+import { SessionTools } from "./SessionTools";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MemoryIndicator } from "../studio/MemoryIndicator";
 import { VoiceInput } from "../studio/VoiceInput";
@@ -6,25 +11,27 @@ import {
   ActionIcon, Alert, Button, Code, Group, Menu, Text, UnstyledButton,
 } from "@mantine/core";
 import {
-  ArrowUp, At, CaretDown, ChatCircle, Check, Eye, GitDiff, GitFork, Lock, Paperclip,
-  PencilSimple, PlugsConnected, Plus, Scroll, ShieldCheck, Stop, TerminalWindow, TreeStructure,
-  UploadSimple, UsersThree,
+  ArrowUp, At, BookOpen, CaretDown, ChatCircle, Check, GitDiff, GitFork, Kanban, Paperclip,
+  ListPlus, PencilSimple, PlugsConnected, Plus, Scroll, ShieldCheck, Stop, TerminalWindow, TreeStructure,
+  UploadSimple, UsersThree, X,
 } from "@phosphor-icons/react";
-import type { EffortLevel, ExecutionMode, SynapseCallInfo } from "@ide/protocol";
+import type { EffortLevel, SynapseCallInfo } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
-import { AGENT_ACCESS_META } from "./AccessModePicker";
+import { browserOnly } from "../bridge";
+import { formatShortcut } from "../shortcuts";
+import { BrowserDraftBar } from "./BrowserDraft";
+import { ProviderIcon } from "./ProviderIcon";
+import { PermissionMenu } from "./AccessModePicker";
+import { chatAccess } from "../sessionControls";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ComposerModelPicker } from "./ComposerModelPicker";
 import { EFFORT_META, resolveSupportedEfforts } from "./EffortPicker";
-import { MentionMenu } from "./MentionMenu";
-import { SlashMenu } from "./SlashMenu";
-import { useMentionInput } from "../hooks/useMentionInput";
-import { useSlashInput } from "../hooks/useSlashInput";
+import { useComposerInput } from "../hooks/useComposerInput";
 import { parseSlashInvocation } from "../slashCommands";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
   conversationKey, estimateContextBudget, resolveAccessMode, resolveLeadProvider, resolveModel,
-  resolveRaceProviders,
+  raceModelAvailable, resolveRaceProviders,
 } from "../workbenchStore";
 import type { WorkMode } from "../workbenchStore";
 
@@ -41,31 +48,27 @@ const WORK_MODES = [
   { id: "race", label: "Сравнить", Icon: GitFork, description: "Параллельные ответы на одну задачу" },
 ] as const satisfies ReadonlyArray<{ id: WorkMode; label: string; Icon: typeof UsersThree; description: string }>;
 
-const SLASH_LISTBOX_ID = "unified-slash-listbox";
-const MENTION_LISTBOX_ID = "unified-mention-listbox";
-
 export function UnifiedComposer() {
   const {
-    store, core, filePickerFallback, openProviders, sendAgentMessage, cancelActiveAgentRuns,
+    store, core, followUps, filePickerFallback, openProviders, refreshCliCatalog, sendAgentMessage, cancelActiveAgentRuns,
     retryConnection, toggleContext, attachFile, attachGitDiff, attachTerminal, removeAttachment,
     attachNativeFiles, attachBrowserFiles, attachDroppedPaths, removeMediaAttachment, removeFileAttachment,
-    toggleProjectRules, toggleWorkspaceMap, setWorkMode, setPermissionMode,
-    setLeadProvider, openTeamModal, openFileInApp,
+    toggleProjectRules, toggleWorkspaceMap, setWorkMode,
+    setLeadProvider, openTeamModal, openRaceModal, openFileInApp, createTaskFromText, openPromptLibrary, startNewThread,
   } = useWorkbench();
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
-  const [cursor, setCursor] = useState(0);
   const [dragActive, setDragActive] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const {
     bridge, workspace, providers, providersReady, composer, workMode, activeConversationId,
-    leadProviderId, leadModel, leadEffort, raceProviderIds, permissionMode,
-    permissionModeExplicit, contextPaths, contextSizes, attachments, mediaAttachments,
+    leadProviderId, leadModel, leadEffort, raceProviderIds, raceModels, permissionMode,
+    contextPaths, contextSizes, attachments, mediaAttachments,
     fileAttachments, selection, projectRules, includeProjectRules, includeWorkspaceMap, template,
-    choosing, submitting, connectionError, error, details, paneRuns, raceRunIds, agentPromptHistory,
+    choosing, submitting, connectionError, error, details, paneRuns, raceRunIds, raceReviewId, agentPromptHistory,
   } = useWorkbenchState(useShallow((state) => ({
     bridge: state.bridge,
     workspace: state.workspace,
@@ -78,8 +81,8 @@ export function UnifiedComposer() {
     leadModel: state.leadModel,
     leadEffort: state.leadEffort,
     raceProviderIds: state.raceProviderIds,
-    permissionMode: state.permissionMode,
-    permissionModeExplicit: state.permissionModeExplicit,
+    raceModels: state.raceModels,
+    permissionMode: chatAccess(state),
     contextPaths: state.contextPaths,
     contextSizes: state.contextSizes,
     attachments: state.attachments,
@@ -97,6 +100,7 @@ export function UnifiedComposer() {
     details: state.details,
     paneRuns: state.paneRuns,
     raceRunIds: state.raceRunIds,
+    raceReviewId: state.raceReviewId,
     agentPromptHistory: state.agentPromptHistory,
   })));
 
@@ -139,14 +143,17 @@ export function UnifiedComposer() {
     : undefined;
 
   const root = workspace?.path ?? null;
+  const queue = useWorkbenchState((state) => state.workMode !== "race"
+    ? state.followUps[conversationKey(state.workspace?.path ?? null, state.activeConversationId)] : undefined);
   const activeConvRuns = useMemo(() => {
     const ids = paneRuns[conversationKey(root, activeConversationId)] ?? [];
     return ids.map((id) => details[id]).filter((d): d is NonNullable<typeof d> => Boolean(d));
   }, [paneRuns, root, activeConversationId, details]);
 
   const activeRaceRuns = useMemo(
-    () => raceRunIds.map((id) => details[id]).filter((d): d is NonNullable<typeof d> => Boolean(d)),
-    [raceRunIds, details],
+    () => (raceReviewId ? [...raceRunIds, raceReviewId] : raceRunIds)
+      .map((id) => details[id]).filter((d): d is NonNullable<typeof d> => Boolean(d)),
+    [raceRunIds, raceReviewId, details],
   );
 
   const runningRun = useMemo(() => {
@@ -163,8 +170,12 @@ export function UnifiedComposer() {
     return () => window.clearInterval(timer);
   }, [runningRun?.run.id]);
 
+  const waiting = useMemo(() => (workMode === "race" ? activeRaceRuns : activeConvRuns)
+    .flatMap((item) => [...pendingApprovalsFor(item), ...pendingInputsFor(item)])[0], [activeRaceRuns, activeConvRuns, workMode]);
+
   const dockedStatus = useMemo(() => {
     if (!runningRun) return null;
+    if (waiting) return { title: "questions" in waiting ? "Агент ждёт ответа" : "Нужно подтверждение", detail: "", startedAt: waiting.createdAt };
     if (workMode === "race") {
       const running = activeRaceRuns.filter(({ run }) => run.status === "running");
       return {
@@ -187,27 +198,30 @@ export function UnifiedComposer() {
       detail: activeCall?.task,
       startedAt: runningRun.run.startedAt,
     };
-  }, [runningRun, workMode, activeRaceRuns]);
+  }, [runningRun, workMode, activeRaceRuns, waiting]);
 
-  const slashInput = useSlashInput({
-    value: composer,
+  const cachedCatalog = useWorkbenchState((state) => state.cliCatalog);
+  const catalog = useMemo(() => workMode !== "race" && lead && root && resolveAccessMode(lead, permissionMode, true) !== "isolated"
+    ? nativeCatalog(activeConvRuns, lead.id, root, cachedCatalog) : undefined,
+  [activeConvRuns, workMode, lead, root, permissionMode, cachedCatalog]);
+  const nativeCommands = useMemo(() => nativeCommandList(catalog), [catalog]);
+  const input = useComposerInput({
+    id: "unified", inputRef, value: composer, root, rpc: bridge?.rpc,
     onChange: (next) => store.setState({ composer: next }),
-    onRunCommand: (commandText) => { void sendAgentMessage(commandText); },
-    onFocusInput: () => inputRef.current?.focus(),
-    history: agentPromptHistory,
+    onRunCommand: (text) => { void sendAgentMessage(text); },
+    onAttachFile: attachFile, onAttachGitDiff: attachGitDiff, onAttachTerminal: attachTerminal,
+    agentLayout: true, nativeCommands, history: agentPromptHistory, plainEnter: browserOnly,
   });
-
-  const mentionInput = useMentionInput({
-    value: composer,
-    cursor,
-    root,
-    rpc: bridge?.rpc,
-    onChange: (next) => store.setState({ composer: next }),
-    onAttachFile: attachFile,
-    onAttachGitDiff: attachGitDiff,
-    onAttachTerminal: attachTerminal,
-    onFocusInput: () => inputRef.current?.focus(),
-  });
+  const discoverCommands = input.editing && /^\/\S*$/.test(composer) && !catalog && !isRunning && workMode !== "race"
+    && !!root && !!lead && ["codex", "claude"].includes(lead.id) && resolveAccessMode(lead, permissionMode, true) !== "isolated";
+  useEffect(() => {
+    if (!discoverCommands) return;
+    const timer = window.setTimeout(() => {
+      // Discovery sends no draft. Explicit /commands exposes any provider errors.
+      void refreshCliCatalog().catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [discoverCommands, root, lead?.id, refreshCliCatalog]);
 
   const budget = useMemo(
     () => estimateContextBudget({ contextPaths, contextSizes, attachments, selection, projectRules, includeProjectRules }),
@@ -221,21 +235,19 @@ export function UnifiedComposer() {
     || Boolean(selection);
   const trimmedComposer = composer.trim();
   const isSlashDraft = Boolean(parseSlashInvocation(trimmedComposer));
-  const hasProviderToSend = workMode === "race" ? availableStructured.length > 0 : Boolean(lead);
+  const incompleteRace = workMode === "race" && (raceContenders.length < 2 || raceContenders.length < raceProviderIds.length
+    || raceContenders.some((p) => !raceModelAvailable(p, raceModels[p.id])));
+  const hasProviderToSend = workMode === "race" ? !incompleteRace : Boolean(lead);
+  const canQueue = !!runningRun && !submitting && !choosing && !!lead && !!bridge && workMode !== "race"
+    && !queue?.paused && !queue?.sending && !isSlashDraft;
+  const queueReady = canQueue && Boolean(trimmedComposer || hasSendableAttachments);
   const canSend = Boolean(
     isSlashDraft
     || ((trimmedComposer || hasSendableAttachments) && bridge && !choosing && !isRunning && hasProviderToSend),
   );
 
-  const requestedPerm = !workspace && !permissionModeExplicit ? "isolated" : permissionMode;
   const executionProviders = workMode === "race" ? raceContenders : lead ? [lead] : [];
-  const permissions = executionProviders.map((provider) => resolveAccessMode(provider, requestedPerm, Boolean(workspace)));
-  const mixedPermissions = new Set(permissions).size > 1;
-  const effectivePerm = permissions[0] ?? requestedPerm;
-  const permissionLabel = mixedPermissions ? "По моделям" : AGENT_ACCESS_META[effectivePerm].label;
-  const permissionDescription = mixedPermissions
-    ? executionProviders.map((provider, i) => `${provider.name} — ${AGENT_ACCESS_META[permissions[i]].label}`).join(", ")
-    : AGENT_ACCESS_META[effectivePerm].desc;
+  const permissions = executionProviders.map((provider) => resolveAccessMode(provider, permissionMode, Boolean(workspace)));
   const effectiveLeadModel = resolveModel(lead, lead?.id === leadProviderId ? leadModel : undefined);
   const displayLeadModel = effectiveLeadModel ?? lead?.defaultModel ?? lead?.models?.[0];
   const leadSupportedEfforts = useMemo(
@@ -253,49 +265,7 @@ export function UnifiedComposer() {
   }
 
   const selectedMode = WORK_MODES.find((mode) => mode.id === workMode)!;
-  const permissionChoice = permissionModeExplicit ? requestedPerm : "auto";
-  const accessChoices = [
-    { value: "auto", label: permissionChoice === "auto" ? `Авто · ${permissionLabel}` : "Автоматически" },
-    ...(["agent", "read-only", "isolated"] as const).map((mode) => ({
-      value: mode,
-      label: permissionChoice === mode && (mixedPermissions || effectivePerm !== mode)
-        ? `${AGENT_ACCESS_META[mode].label} → ${permissionLabel}`
-        : AGENT_ACCESS_META[mode].label,
-    })),
-  ] as const;
-  const PermissionIcon = mixedPermissions ? ShieldCheck : effectivePerm === "agent" ? PencilSimple : effectivePerm === "read-only" ? Eye : Lock;
-
   const selectedEffortLabel = activeLeadEffort ? EFFORT_META[activeLeadEffort].label : "Авто";
-  const selectedPermissionLabel = accessChoices.find((choice) => choice.value === permissionChoice)?.label ?? permissionLabel;
-  const activeListboxId = slashInput.slashMatches.length > 0
-    ? SLASH_LISTBOX_ID
-    : mentionInput.mentionItems.length > 0
-      ? MENTION_LISTBOX_ID
-      : undefined;
-  const activeDescendantId = slashInput.slashMatches.length > 0
-    ? `${SLASH_LISTBOX_ID}-option-${slashInput.activeSlashIndex}`
-    : mentionInput.mentionItems.length > 0
-      ? `${MENTION_LISTBOX_ID}-option-${mentionInput.activeMentionIndex}`
-      : undefined;
-
-  function triggerWorkspaceMention() {
-    const el = inputRef.current;
-    const current = store.getState().composer;
-    const start = el?.selectionStart ?? current.length;
-    const end = el?.selectionEnd ?? start;
-    const before = current.slice(0, start);
-    const after = current.slice(end);
-    const prefix = before && !/\s$/.test(before) ? `${before} @` : `${before}@`;
-    const next = `${prefix}${after}`;
-    store.setState({ composer: next });
-    setCursor(prefix.length);
-    requestAnimationFrame(() => {
-      if (!inputRef.current) return;
-      inputRef.current.focus();
-      inputRef.current.setSelectionRange(prefix.length, prefix.length);
-    });
-  }
-
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     const items = event.clipboardData?.items;
     const files: File[] = [];
@@ -348,10 +318,11 @@ export function UnifiedComposer() {
     }
   }
 
-  const sendTitle = unavailableLeadName ? "Выбранный провайдер недоступен"
+  const sendTitle = incompleteRace ? "Выберите от двух до четырёх доступных моделей"
+    : unavailableLeadName ? "Выбранный провайдер недоступен"
     : availableStructured.length === 0
     ? "Нет подключённых провайдеров — откройте настройки"
-    : "Отправить (↵)";
+    : canSend ? "Отправить" : "Введите сообщение";
 
   return (
     <div className="unified-composer-wrap">
@@ -409,43 +380,64 @@ export function UnifiedComposer() {
           </Alert>
         )}
 
-        {bridge && providersReady && !unavailableLeadName && availableStructured.length === 0 && (
+        {bridge && providersReady && !unavailableLeadName && (availableStructured.length === 0 || incompleteRace) && (
           <div className="composer-setup">
             <div>
-              <strong>Подключите инструмент для чата</strong>
-              <p>Выберите установленный CLI или запустите локальный сервер с моделью.</p>
+              <strong>{incompleteRace ? "Для сравнения нужны 2–4 модели" : "Подключите первую модель"}</strong>
+              <p>{incompleteRace && availableStructured.length > 1
+                ? "Часть выбранных моделей недоступна. Уточните состав перед отправкой."
+                : "Выберите установленный CLI или запустите локальный сервер с моделью."}</p>
             </div>
-            <Button size="xs" variant="default" leftSection={<PlugsConnected size={15} />} onClick={openProviders}>
-              Открыть подключения
+            <Button size="xs" variant="default" leftSection={<PlugsConnected size={15} />}
+              onClick={availableStructured.length > 1 ? openRaceModal : openProviders}>
+              {availableStructured.length > 1 ? "Выбрать модели" : "Открыть подключения"}
             </Button>
           </div>
         )}
 
+        {queue && <section className="follow-ups" aria-label="Очередь сообщений">
+          <header aria-live="polite">
+            <ListPlus size={15} />
+            {queue.paused ? "Очередь на паузе · " + queue.paused : queue.sending ? "Отправляю…" : "После успешного ответа"}
+          </header>
+          {queue.items.map(({ id, draft }, index) => (
+            <div key={id}>
+              <span>{index + 1}.</span>
+              <span title={draft.composer}>{draft.composer.trim() || "Вложения"}</span>
+              {attachmentCount(draft) > 0 && <small><Paperclip size={12} /> {attachmentCount(draft)}</small>}
+              <ActionIcon size={25} disabled={queue.sending} color="gray" variant="subtle"
+                aria-label={`Вернуть сообщение ${index + 1} в поле ввода`} title="Вернуть в поле ввода"
+                onClick={() => { followUps.take(id, true); inputRef.current?.focus(); }}>
+                <PencilSimple size={14} />
+              </ActionIcon>
+              <ActionIcon size={25} disabled={queue.sending} color="gray" variant="subtle"
+                aria-label={`Убрать сообщение ${index + 1} из очереди`} title="Убрать из очереди"
+                onClick={() => followUps.take(id, false)}>
+                <X size={14} />
+              </ActionIcon>
+            </div>
+          ))}
+        </section>}
+
         {dockedStatus && (
           <div className="composer-docked-status">
-            <span className="mini-dot running" aria-hidden="true" />
-            <Text size="xs" c="var(--uya-text-primary)" truncate="end">{dockedStatus.title}</Text>
+            {waiting ? <button type="button" className="approval-jump" title="Перейти к запросу" onClick={() => {
+              const card = document.querySelector<HTMLElement>(`.uya-approval[data-request="${CSS.escape(waiting.requestId)}"]`);
+              card?.scrollIntoView({ block: "nearest" });
+              card?.querySelector<HTMLElement>("input, textarea, pre, button")?.focus({ preventScroll: true });
+            }}><ShieldCheck size={15} weight="duotone" />{dockedStatus.title}</button> : <>
+              <span className="mini-dot running" aria-hidden="true" />
+              <Text size="xs" c="var(--uya-text-primary)" truncate="end">{dockedStatus.title}</Text>
+            </>}
             {dockedStatus.detail && <Text size="xs" c="dimmed" truncate="end">{dockedStatus.detail}</Text>}
             <time>{formatElapsedClock(nowTick - dockedStatus.startedAt)}</time>
+            {queueReady && <button className="queue-add" type="button" title="В очередь после успешного ответа (Enter)"
+              onClick={() => { followUps.enqueue(); inputRef.current?.focus(); }}><ListPlus size={15} />В очередь</button>}
           </div>
         )}
 
         <div className="unified-composer-shell">
-          <SlashMenu
-            commands={slashInput.slashMatches}
-            selectedIndex={slashInput.activeSlashIndex}
-            onSelect={slashInput.applySlashCommand}
-            listboxId={SLASH_LISTBOX_ID}
-          />
-          {!slashInput.slashMatches.length && (
-            <MentionMenu
-              items={mentionInput.mentionItems}
-              selectedIndex={mentionInput.activeMentionIndex}
-              onSelect={mentionInput.applyMention}
-              listboxId={MENTION_LISTBOX_ID}
-            />
-          )}
-
+          {input.suggestions}
           <form
             className={`unified-composer-card${dragActive ? " is-drag-over" : ""}`}
             onDragEnter={handleDragEnter}
@@ -454,13 +446,19 @@ export function UnifiedComposer() {
             onDrop={handleDrop}
             onSubmit={(event) => {
               event.preventDefault();
-              if (canSend) void sendAgentMessage();
+              if (browserOnly && !isSlashDraft) {
+                if (trimmedComposer) startNewThread();
+              } else if (queueReady) followUps.enqueue();
+              else if (canSend) void sendAgentMessage();
+              else if (isRunning && (trimmedComposer || hasSendableAttachments)) {
+                core.reportError("Сейчас отправка недоступна. Текст и вложения остались в поле ввода.");
+              }
             }}
           >
             {dragActive && (
               <div className="composer-drop-overlay" aria-hidden="true">
                 <UploadSimple size={18} weight="bold" />
-                <span>Отпустите файлы или изображения, чтобы прикрепить</span>
+                <span>{browserOnly ? "Вставить текст из файлов" : "Отпустите файлы или изображения, чтобы прикрепить"}</span>
               </div>
             )}
 
@@ -484,42 +482,33 @@ export function UnifiedComposer() {
 
             <div className="growable-textarea unified-growable" data-replicated-value={composer}>
               <textarea
-                ref={inputRef}
+                {...input.bindings}
                 id="prompt-input"
                 rows={1}
-                aria-label="Задача для моделей"
-                aria-controls={activeListboxId}
-                aria-activedescendant={activeDescendantId}
-                value={composer}
+                aria-label={browserOnly ? "Текст черновика" : "Задача для моделей"}
                 onPaste={handlePaste}
-                onChange={(event) => {
-                  setCursor(event.target.selectionStart ?? event.target.value.length);
-                  slashInput.handleChange(event.target.value);
-                }}
-                onClick={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
-                onKeyUp={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
-                onKeyDown={(event) => {
-                  if (mentionInput.handleMentionKeyDown(event)) return;
-                  slashInput.handleKeyDown(event);
-                }}
-                placeholder={workMode === "race" ? "Задайте один вопрос нескольким моделям…" : "Опишите задачу…"}
+                placeholder={browserOnly ? "Опишите задачу или выберите шаблон…" : workMode === "race"
+                  ? "Задайте один вопрос нескольким моделям…" : canQueue
+                  ? "Следующее сообщение… Enter добавит его в очередь"
+                  : "Опишите задачу, добавьте файлы или введите / для команд…"}
               />
             </div>
 
-            <div className="unified-composer-bar">
+            {browserOnly ? <BrowserDraftBar /> : <div className="unified-composer-bar">
               <div className="composer-choices">
                 <Menu position="top-start" width={300}>
                   <Menu.Target>
-                    <ActionIcon
-                      size="sm"
-                      variant="subtle"
-                      color="gray"
-                      className="quiet-icon-btn"
-                      aria-label="Прикрепить файлы или контекст"
-                      title="Прикрепить файлы, изображения, diff или терминал"
-                    >
-                      <Plus size={18} />
-                    </ActionIcon>
+                    <HintTooltip side="top" label="Прикрепить файлы и контекст" shortcut="/attach">
+                      <ActionIcon
+                        size={30}
+                        variant="subtle"
+                        color="gray"
+                        className="quiet-icon-btn"
+                        aria-label="Прикрепить файлы или контекст"
+                      >
+                        <Plus size={18} weight="bold" />
+                      </ActionIcon>
+                    </HintTooltip>
                   </Menu.Target>
                   <Menu.Dropdown>
                     <Menu.Label>Файлы и вложения</Menu.Label>
@@ -534,10 +523,13 @@ export function UnifiedComposer() {
                       leftSection={<At size={13} />}
                       rightSection={<Code fz="10px">@</Code>}
                       disabled={!workspace}
-                      onClick={triggerWorkspaceMention}
+                      onClick={input.insertMention}
                     >
                       Выбрать файл из проекта…
                     </Menu.Item>
+                    <Menu.Item leftSection={<BookOpen size={14} />} onClick={openPromptLibrary}>Библиотека промптов</Menu.Item>
+                    {workspace && <Menu.Item leftSection={<Kanban size={14} />} disabled={!trimmedComposer}
+                      onClick={() => createTaskFromText(composer)}>Создать задачу из текста</Menu.Item>}
 
                     <Menu.Divider />
                     <Menu.Label>Контекст IDE</Menu.Label>
@@ -588,29 +580,30 @@ export function UnifiedComposer() {
                   </Menu.Dropdown>
                 </Menu>
 
-                <Menu position="top-start" width={236} withinPortal>
+                <Menu position="top-start" width={292} withinPortal>
                   <Menu.Target>
-                    <UnstyledButton
-                      type="button"
-                      className="composer-select-trigger"
-                      aria-label="Режим работы"
-                      title={selectedMode.description}
-                    >
-                      <selectedMode.Icon size={14} aria-hidden="true" />
-                      <span className="composer-trigger-label">{selectedMode.label}</span>
-                      <CaretDown size={11} aria-hidden="true" className="composer-trigger-caret" />
-                    </UnstyledButton>
+                    <HintTooltip side="top" label={selectedMode.description}>
+                      <UnstyledButton
+                        type="button"
+                        className="composer-select-trigger mode-trigger"
+                        aria-label="Режим работы"
+                      >
+                        <selectedMode.Icon size={14} aria-hidden="true" />
+                        <span className="composer-trigger-label">{selectedMode.label}</span>
+                        <CaretDown size={11} aria-hidden="true" className="composer-trigger-caret" />
+                      </UnstyledButton>
+                    </HintTooltip>
                   </Menu.Target>
                   <Menu.Dropdown>
                     {WORK_MODES.map(({ id, label, Icon, description }) => (
                       <Menu.Item
                         key={id}
-                        leftSection={<Icon size={14} aria-hidden="true" />}
+                        leftSection={<Icon size={17} weight="duotone" aria-hidden="true" />}
                         rightSection={workMode === id ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
-                        title={description}
                         onClick={() => setWorkMode(id)}
                       >
-                        {label}
+                        <Text size="sm" fw={550}>{label}</Text>
+                        <Text size="xs" c="dimmed">{description}</Text>
                       </Menu.Item>
                     ))}
                   </Menu.Dropdown>
@@ -630,18 +623,19 @@ export function UnifiedComposer() {
                 {workMode !== "race" && lead && leadSupportedEfforts.length > 0 && (
                   <Menu position="top-start" width={176} withinPortal>
                     <Menu.Target>
-                      <UnstyledButton
-                        type="button"
-                        data-agent-effort-trigger="true"
-                        className="composer-select-trigger"
-                        aria-label="Глубина рассуждений"
-                        title={lead.defaultEffort
-                          ? `Глубина рассуждений. По умолчанию: ${EFFORT_META[lead.defaultEffort].label.toLowerCase()}`
-                          : "Глубина рассуждений"}
-                      >
-                        <span className="composer-trigger-label">{selectedEffortLabel}</span>
-                        <CaretDown size={11} aria-hidden="true" className="composer-trigger-caret" />
-                      </UnstyledButton>
+                      <HintTooltip side="top" label={lead.defaultEffort
+                        ? `Глубина рассуждений · по умолчанию ${EFFORT_META[lead.defaultEffort].label.toLowerCase()}`
+                        : "Глубина рассуждений"}>
+                        <UnstyledButton
+                          type="button"
+                          data-agent-effort-trigger="true"
+                          className="composer-select-trigger"
+                          aria-label="Глубина рассуждений"
+                        >
+                          <span className="composer-trigger-label">{selectedEffortLabel}</span>
+                          <CaretDown size={11} aria-hidden="true" className="composer-trigger-caret" />
+                        </UnstyledButton>
+                      </HintTooltip>
                     </Menu.Target>
                     <Menu.Dropdown>
                       <Menu.Item
@@ -662,79 +656,68 @@ export function UnifiedComposer() {
                     </Menu.Dropdown>
                   </Menu>
                 )}
-                {workMode !== "single" && (
-                  <ActionIcon
-                    size={26}
-                    variant="subtle"
-                    color="gray"
-                    className="quiet-icon-btn"
-                    aria-label="Настроить команду"
-                    title="Настроить команду моделей"
-                    onClick={openTeamModal}
-                  >
-                    <UsersThree size={15} />
-                  </ActionIcon>
+                {workMode === "race" ? (
+                  <HintTooltip side="top" label={raceContenders.map((p) => `${p.name} · ${raceModels[p.id] || "Авто"}`).join("\n") || "Выбрать модели"}>
+                    <UnstyledButton className="composer-select-trigger matchup-trigger" type="button"
+                      aria-label="Участники сравнения" onClick={openRaceModal}>
+                      {raceContenders.map((p) => <ProviderIcon key={p.id} providerId={p.id} size={16} framed={false} />)}
+                      {raceContenders.length < 2 && "Участники"}
+                      <CaretDown size={11} />
+                    </UnstyledButton>
+                  </HintTooltip>
+                ) : workMode === "team" && (
+                  <HintTooltip side="top" label="Настроить команду моделей">
+                    <ActionIcon
+                      size={26}
+                      variant="subtle"
+                      color="gray"
+                      className="quiet-icon-btn"
+                      aria-label="Настроить команду"
+                      onClick={openTeamModal}
+                    >
+                      <PlugsConnected size={16} />
+                    </ActionIcon>
+                  </HintTooltip>
                 )}
               </div>
 
               <div className="composer-actions">
+                <SessionTools lead={lead} runs={workMode === "race" ? activeRaceRuns : activeConvRuns}
+                  compare={workMode === "race"} budget={budget} />
                 <VoiceInput />
-                <Menu position="top-end" width={236} withinPortal>
-                  <Menu.Target>
-                    <UnstyledButton
-                      type="button"
-                      data-agent-perm-trigger="true"
-                      className="composer-select-trigger"
-                      aria-label="Разрешённый доступ"
-                      title={`Фактический доступ: ${permissionLabel}. ${permissionDescription}`}
-                    >
-                      <PermissionIcon size={13} aria-hidden="true" />
-                      <span className="composer-trigger-label">{selectedPermissionLabel}</span>
-                      <CaretDown size={11} aria-hidden="true" className="composer-trigger-caret" />
-                    </UnstyledButton>
-                  </Menu.Target>
-                  <Menu.Dropdown>
-                    {accessChoices.map((choice) => (
-                      <Menu.Item
-                        key={choice.value}
-                        rightSection={permissionChoice === choice.value ? <Check size={12} color="var(--uya-accent-text)" /> : undefined}
-                        onClick={() => setPermissionMode(choice.value === "auto" ? undefined : choice.value as ExecutionMode)}
-                      >
-                        {choice.label}
-                      </Menu.Item>
-                    ))}
-                  </Menu.Dropdown>
-                </Menu>
+                <PermissionMenu />
 
                 {isRunning ? (
-                  <ActionIcon
-                    size={30}
-                    radius="xl"
-                    variant="light"
-                    color="red"
-                    aria-label="Остановить"
-                    title="Остановить (⌘.)"
-                    onClick={cancelActiveAgentRuns}
-                  >
-                    <Stop size={12} weight="fill" />
-                  </ActionIcon>
+                  <HintTooltip side="top" label="Остановить" shortcut={formatShortcut("cancel-run")}>
+                    <ActionIcon
+                      size={30}
+                      radius="xl"
+                      variant="light"
+                      color="red"
+                      aria-label="Остановить"
+                      onClick={cancelActiveAgentRuns}
+                    >
+                      <Stop size={16} weight="fill" />
+                    </ActionIcon>
+                  </HintTooltip>
                 ) : (
-                  <ActionIcon
-                    type="submit"
-                    size={30}
-                    radius="xl"
-                    variant="filled"
-                    color="ink"
-                    className="composer-send-circle"
-                    aria-label="Отправить"
-                    title={sendTitle}
-                    disabled={!canSend}
-                  >
-                    <ArrowUp size={16} weight="bold" />
-                  </ActionIcon>
+                  <HintTooltip side="top" label={sendTitle} shortcut={canSend ? "Enter" : undefined}>
+                    <ActionIcon
+                      type="submit"
+                      size={30}
+                      radius="xl"
+                      variant="transparent"
+                      color="ink"
+                      className="composer-send-circle"
+                      aria-label="Отправить"
+                      disabled={!canSend}
+                    >
+                      <ArrowUp size={20} weight="bold" />
+                    </ActionIcon>
+                  </HintTooltip>
                 )}
               </div>
-            </div>
+            </div>}
           </form>
         </div>
       </div>

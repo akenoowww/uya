@@ -3,6 +3,7 @@ import type { RunDetail } from "@ide/protocol";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TaskRunOutput } from "./TaskLive";
+import { RunProgress } from "../components/RunProgress";
 
 const request = {
   requestId: "pending", runId: "id", toolName: "test", toolKind: "shell" as const,
@@ -32,6 +33,31 @@ test("shows only pending approvals and escapes command content in the task panel
   expect(html).not.toContain("old");
   expect(html).not.toContain("internal");
   expect(html).not.toContain("<script>");
+  expect(html).not.toContain("Запомнить выбор в CLI");
+});
+
+test("remembered rules show the actual CLI labels, require selection, and remain distinct in history", () => {
+  const saved = { ...request, options: [
+    { id: "global", kind: "allow_always" as const, label: "Remember everywhere" },
+    { id: "local", kind: "allow_always" as const, label: "Remember in <project>" },
+    { id: "deny", kind: "reject_always" as const, label: "Never" },
+  ] };
+  const data: RunDetail = { ...detail, events: [{ runId: "id", seq: 1, type: "approval_request", request: saved }] };
+  const html = render(data);
+  expect(html).toContain("Запомнить выбор в CLI");
+  expect(html).not.toContain("Разрешить на сеанс");
+  expect(html).not.toContain("Разрешить один раз");
+  expect(html).toContain("Remember in &lt;project&gt;");
+  expect(html).toContain("Remember everywhere");
+  expect(html).toContain("Never");
+  expect(html).not.toContain("checked=");
+  expect(html).toMatch(/disabled="">Подтвердить и запомнить/);
+  data.events.push({ runId: "id", seq: 2, type: "approval_resolved", requestId: "pending", source: "user",
+    decision: { kind: "reject_always", optionId: "deny" } });
+  const progress = renderToStaticMarkup(createElement(RunProgress, { detail: data }));
+  expect(progress).toContain("Вы отклонили и сохранили выбор");
+  expect(progress).toContain("Never");
+  expect(progress).not.toContain("Remember everywhere");
 });
 
 test("shows a compact approval hint on active cards without exposing command output", () => {

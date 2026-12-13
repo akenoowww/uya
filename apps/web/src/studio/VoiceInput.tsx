@@ -1,3 +1,4 @@
+import { HintTooltip } from "../components/Tooltip";
 import { useEffect, useRef, useState } from "react";
 import { ActionIcon, Button, Popover, Text } from "@mantine/core";
 import { Microphone, Stop } from "@phosphor-icons/react";
@@ -75,11 +76,13 @@ export function VoiceInput() {
 
   return <Popover opened={opened} onChange={setOpened} position="top" shadow="md" width={280}>
     <Popover.Target>
-      <ActionIcon type="button" variant={active ? "light" : "subtle"} color={active ? "red" : "gray"}
-        title={active ? "Остановить диктовку" : "Диктовка"} aria-label={active ? "Остановить диктовку" : "Диктовка"}
-        onClick={() => active ? listening.current?.stop() : setOpened(!opened)}>
-        {active ? <Stop size={15} weight="fill" /> : <Microphone size={17} />}
-      </ActionIcon>
+      <HintTooltip side="top" label={active ? "Остановить диктовку" : "Диктовка"}>
+        <ActionIcon type="button" variant={active ? "light" : "subtle"} color={active ? "red" : "gray"}
+          aria-label={active ? "Остановить диктовку" : "Диктовка"}
+          onClick={() => active ? listening.current?.stop() : setOpened(!opened)}>
+          {active ? <Stop size={15} weight="fill" /> : <Microphone size={17} />}
+        </ActionIcon>
+      </HintTooltip>
     </Popover.Target>
     <Popover.Dropdown>
       {error && <Text size="xs" c="red" role="alert" mb="xs">{error}</Text>}

@@ -61,7 +61,7 @@ export function StudioHost() {
 
   const section = studioSections.find((item) => item.id === page);
   const View = page && page in pages ? pages[page as keyof typeof pages] : null;
-  const pending = feed.rows?.reduce((sum, row) => sum + row.approvals.length, 0) ?? 0;
+  const pending = feed.rows?.reduce((sum, row) => sum + row.approvals.length + (row.inputs?.length ?? 0), 0) ?? 0;
   return <>
     {toast && <aside role="status" className="uya-studio-toast">
       <button type="button" onClick={() => { setToast(undefined); navigate("activity"); }}><Bell size={17} />{toast.message}</button>

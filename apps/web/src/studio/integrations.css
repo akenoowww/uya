@@ -83,17 +83,15 @@
     color: var(--uya-text-primary);
   }
   .ui-integration button.ui-primary {
-    background: var(--uya-action-bg);
-    border-color: transparent;
-    color: var(--uya-action-fg);
+    border-color: var(--uya-accent-border);
+    color: var(--uya-accent-text);
   }
   .ui-integration button.ui-primary:enabled:hover {
-    background: var(--uya-action-bg-hover);
-    color: var(--uya-action-fg);
+    border-color: var(--uya-accent-text);
+    color: var(--uya-accent-text);
   }
   .ui-integration button.ui-danger { color: var(--uya-danger); }
   .ui-integration button.ui-danger:enabled:hover {
-    background: color-mix(in srgb, var(--uya-danger) 9%, transparent);
     color: var(--uya-danger);
     border-color: var(--uya-danger);
   }

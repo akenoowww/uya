@@ -13,20 +13,16 @@ import type { RoutingMode } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
 import { ArenaBar } from "./components/ArenaBar";
 import { AttachmentStrip } from "./components/AttachmentStrip";
-import { MentionMenu } from "./components/MentionMenu";
 import { ProviderIcon } from "./components/ProviderIcon";
-import { SlashMenu } from "./components/SlashMenu";
-import { useMentionInput } from "./hooks/useMentionInput";
-import { useSlashInput } from "./hooks/useSlashInput";
-import { formatShortcut } from "./shortcuts";
+import { useComposerInput } from "./hooks/useComposerInput";
+import { formatShortcut, isMac } from "./shortcuts";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
 import {
   estimateContextBudget, formatDurationCompact, hasBusyDestination, resolveModel, routingTargets,
   shortModelName,
 } from "./workbenchStore";
 
-const CLASSIC_SLASH_LISTBOX_ID = "classic-slash-listbox";
-const CLASSIC_MENTION_LISTBOX_ID = "classic-mention-listbox";
+const pasteShortcut = isMac ? "⌘V" : "Ctrl+V";
 
 export function Composer() {
   const workbench = useWorkbench();
@@ -40,7 +36,6 @@ export function Composer() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
-  const [cursor, setCursor] = useState(0);
   const [dragActive, setDragActive] = useState(false);
 
   const {
@@ -120,23 +115,11 @@ export function Composer() {
   const structured = useMemo(() => providers.filter((provider) => provider.available && provider.structured), [providers]);
   const destinationBusy = useWorkbenchState((state) => hasBusyDestination(state, destinations));
 
-  const slashInput = useSlashInput({
-    value: composer,
+  const input = useComposerInput({
+    id: "classic", inputRef, value: composer, root: workspace?.path ?? null, rpc: bridge?.rpc,
     onChange: (next) => store.setState({ composer: next }),
-    onRunCommand: (commandText) => { workbench.executeSlashCommand(commandText); },
-    onFocusInput: () => inputRef.current?.focus(),
-  });
-
-  const mentionInput = useMentionInput({
-    value: composer,
-    cursor,
-    root: workspace?.path ?? null,
-    rpc: bridge?.rpc,
-    onChange: (next) => store.setState({ composer: next }),
-    onAttachFile: attachFile,
-    onAttachGitDiff: attachGitDiff,
-    onAttachTerminal: attachTerminal,
-    onFocusInput: () => inputRef.current?.focus(),
+    onRunCommand: (text) => { workbench.executeSlashCommand(text); },
+    onAttachFile: attachFile, onAttachGitDiff: attachGitDiff, onAttachTerminal: attachTerminal,
   });
 
   const budget = useMemo(
@@ -164,15 +147,7 @@ export function Composer() {
 
   function triggerWorkspaceMention() {
     if (broadcastCollapsed) toggleBroadcastCollapsed();
-    const current = store.getState().composer;
-    const prefix = current && !/\s$/.test(current) ? `${current} @` : `${current}@`;
-    store.setState({ composer: prefix });
-    setCursor(prefix.length);
-    requestAnimationFrame(() => {
-      if (!inputRef.current) return;
-      inputRef.current.focus();
-      inputRef.current.setSelectionRange(prefix.length, prefix.length);
-    });
+    input.insertMention();
   }
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
@@ -385,6 +360,7 @@ export function Composer() {
 
       {activeArena && activeArena.status === "active" && (
         <ArenaBar
+          key={activeArena.id}
           arena={activeArena}
           verifyPresets={verifyPresets}
           onInspectFile={(arenaId, slotId, path, label) => {
@@ -394,7 +370,7 @@ export function Composer() {
             void core.startVerify(command, { arenaId, arenaSlotId: slotId });
           }}
           onApplySlot={core.applyArenaSlot}
-          onDiscard={core.discardArena}
+          onDiscard={workbench.confirmDiscardArena}
           onJudgePatches={() => judgeDialog.current?.()}
         />
       )}
@@ -456,20 +432,7 @@ export function Composer() {
         </Paper>
       ) : (
         <div className="composer-shell">
-          <SlashMenu
-            commands={slashInput.slashMatches}
-            selectedIndex={slashInput.activeSlashIndex}
-            onSelect={slashInput.applySlashCommand}
-            listboxId={CLASSIC_SLASH_LISTBOX_ID}
-          />
-          {!slashInput.slashMatches.length && (
-            <MentionMenu
-              items={mentionInput.mentionItems}
-              selectedIndex={mentionInput.activeMentionIndex}
-              onSelect={mentionInput.applyMention}
-              listboxId={CLASSIC_MENTION_LISTBOX_ID}
-            />
-          )}
+          {input.suggestions}
           <Paper withBorder radius="md" p="7px 8px" bg="var(--uya-bg-elevated)" className={`composer${dragActive ? " is-drag-over" : ""}`} style={{ position: "relative" }}>
             {dragActive && (
               <div className="composer-drop-overlay" aria-hidden="true">
@@ -554,29 +517,18 @@ export function Composer() {
 
               <div className="growable-textarea composer-growable" data-replicated-value={composer}>
                 <textarea
-                  ref={inputRef}
+                  {...input.bindings}
                   id="prompt-input"
                   rows={2}
                   aria-label="Мультимодельный запрос"
-                  value={composer}
                   onPaste={handlePaste}
-                  onChange={(event) => {
-                    setCursor(event.target.selectionStart ?? event.target.value.length);
-                    slashInput.handleChange(event.target.value);
-                  }}
-                  onClick={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
-                  onKeyUp={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
                   placeholder={
                     useBroadcast && arenaEnabled && workspace && gitBranch && destinations.length >= 2
-                      ? `Запустить Арену в ${destinations.length} изолированных ветках… (@ файлы, ⌘V скриншот)`
+                      ? `Задача для Арены… (@ файлы, ${pasteShortcut} скриншот)`
                       : useBroadcast
-                        ? `Отправить в ${destinations.length} сплитов… (@ файлы, / команды, ⌘V скриншот)`
-                        : `Отправить в ${selected?.provider.name ?? "выбранный сплит"}… (@ файлы, ⌘V скриншот)`
+                        ? `Сообщение для выбранных моделей… (@ файлы, / команды, ${pasteShortcut} скриншот)`
+                        : `Сообщение для ${selected?.provider.name ?? "выбранной модели"}… (@ файлы, ${pasteShortcut} скриншот)`
                   }
-                  onKeyDown={(event) => {
-                    if (mentionInput.handleMentionKeyDown(event)) return;
-                    slashInput.handleKeyDown(event);
-                  }}
                 />
               </div>
 
@@ -636,9 +588,9 @@ export function Composer() {
                   {destinationBusy
                     ? "Ожидание текущего хода"
                     : useBroadcast && arenaEnabled && workspace && gitBranch && destinations.length >= 2
-                      ? `${destinations.length} изолированных git worktree`
+                      ? `Рабочих деревьев Git · ${destinations.length}`
                       : useBroadcast
-                        ? `${destinations.length} активных сплитов`
+                        ? `Выбрано панелей · ${destinations.length}`
                         : selected?.provider.name ?? "Нет структурированного провайдера"}
                 </Text>
                 <VoiceInput />
@@ -646,7 +598,7 @@ export function Composer() {
                   type="submit"
                   size="compact-xs"
                   color={useBroadcast && arenaEnabled && workspace && gitBranch && destinations.length >= 2 ? "teal" : "brand"}
-                  variant="filled"
+                  variant="outline"
                   className="send-primary-btn"
                   leftSection={<ArrowUp size={13} weight="bold" />}
                   disabled={!canSend}

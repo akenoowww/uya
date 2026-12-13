@@ -1,8 +1,12 @@
 import { ActionIcon, Alert, Badge, Button, Group } from "@mantine/core";
-import { ArrowClockwise, Check, Columns, FloppyDisk, GitDiff, Rows } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretDown, CaretUp, Check, Columns, FloppyDisk, GitDiff, Rows } from "@phosphor-icons/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
-import type { RpcCall } from "@ide/protocol";
+import type { RpcCall, RunFileChange } from "@ide/protocol";
+import { HintTooltip } from "./components/Tooltip";
+import { diffSummary } from "./editorTabs";
+import { ensureDraftSaved } from "./editorDrafts";
+import { useWorkbench } from "./workbenchContext";
 import { applyUnifiedDiff, isUnifiedDiff, parseUnifiedDiff, readPatchSource } from "./patchApply";
 import type { MultiFilePatchEntry } from "./patchApply";
 import { monacoThemeName, resolveColorScheme, themeTokens } from "./theme";
@@ -12,6 +16,8 @@ export interface DiffTarget {
   mode: "git" | "apply" | "arena";
   path: string;
   staged?: boolean;
+  /** Current Git changes in the files reported by one agent turn. */
+  review?: { runId: string; files: readonly RunFileChange[] };
   proposedCode?: string;
   language?: string;
   multiFiles?: MultiFilePatchEntry[];
@@ -29,12 +35,16 @@ interface Props {
 }
 
 export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }: Props) {
+  const { readEditorDrafts } = useWorkbench();
   const modelId = useId();
   const host = useRef<HTMLDivElement>(null);
   const diffEditorRef = useRef<editor.IStandaloneDiffEditor | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [inlineMode, setInlineMode] = useState(false);
+  const [narrow, setNarrow] = useState(false);
+  const [inlineChoice, setInlineChoice] = useState<boolean>();
+  const inlineMode = inlineChoice ?? narrow;
   const inlineModeRef = useRef(inlineMode);
+  const [summary, setSummary] = useState<ReturnType<typeof diffSummary>>();
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
   const [error, setError] = useState("");
@@ -56,12 +66,14 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
   const activeLanguage = activeEntry ? "diff" : target.language;
 
   const isApply = target.mode === "apply";
+  const replaceFile = isApply && !isNewFile && activeCode !== undefined && !isUnifiedDiff(activeLanguage, activeCode);
   const hunks = useMemo(() => isApply && activeCode && isUnifiedDiff(activeLanguage, activeCode)
     ? parseUnifiedDiff(activeCode)?.hunks : undefined, [activeCode, activeLanguage, isApply]);
   const selected = selectedByPath.current.get(activePath);
   const skipped = selected?.size === 0;
   const hasSelection = multiFiles?.some(({ path }) => !appliedPaths.current.has(path) && selectedByPath.current.get(path)?.size !== 0);
-  const filename = activePath.split("/").at(-1) ?? activePath;
+  const filename = activePath.split(/[\\/]/).at(-1) ?? activePath;
+  const viewLabel = inlineMode ? "Рядом" : "В одном столбце";
 
   useEffect(() => {
     appliedPaths.current = new Set();
@@ -69,6 +81,16 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
     edits.current.clear();
     setActiveFileIndex(0);
   }, [root, target.path, target.proposedCode]);
+
+  useEffect(() => {
+    const container = host.current;
+    if (!container) return;
+    const update = () => setNarrow(container.clientWidth < 700);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     inlineModeRef.current = inlineMode;
@@ -80,10 +102,12 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
     if (!container || !root) return;
     let active = true;
     let diffEditor: editor.IStandaloneDiffEditor | undefined;
+    let diffListener: { dispose(): void } | undefined;
     let originalModel: editor.ITextModel | undefined;
     let modifiedModel: editor.ITextModel | undefined;
 
     setLoaded(false);
+    setSummary(undefined);
     setError("");
     setWarning("");
     const alreadyApplied = appliedPaths.current.has(activePath);
@@ -140,7 +164,7 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
           modified: fileText,
           rev: fileRevision,
           createNew,
-          note: `${applied.error} You can edit the right side manually before applying.`,
+          note: `${applied.error} Перед применением можно исправить текст в редакторе.`,
         };
       }
       return { original: fileText, modified: proposed, rev: fileRevision, createNew };
@@ -160,6 +184,9 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
         theme: monacoThemeName(resolveColorScheme()),
         automaticLayout: true,
         renderSideBySide: !inlineModeRef.current,
+        useInlineViewWhenSpaceIsLimited: false,
+        lineNumbersMinChars: 3,
+        scrollbar: { verticalScrollbarSize: 9, horizontalScrollbarSize: 9 },
         originalEditable: false,
         readOnly: !isApply || selectedByPath.current.get(activePath)?.size === 0,
         minimap: { enabled: false },
@@ -169,7 +196,12 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
         scrollBeyondLastLine: false,
         ignoreTrimWhitespace: false,
       });
+      diffListener = diffEditor.onDidUpdateDiff(() => {
+        const changes = diffEditor?.getLineChanges();
+        if (active && changes) setSummary(diffSummary(changes));
+      });
       diffEditor.setModel({ original: originalModel, modified: modifiedModel });
+      diffEditor.revealFirstDiff();
       if (isApply) {
         setManual(edits.current.has(activePath));
         modifiedModel.onDidChangeContent(() => {
@@ -182,12 +214,13 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
       diffEditorRef.current = diffEditor;
       setLoaded(true);
     }).catch((reason: unknown) => {
-      if (active) setError(reason instanceof Error ? reason.message : "Could not open diff view.");
+      if (active) setError(reason instanceof Error ? reason.message : "Не удалось открыть сравнение.");
     });
 
     return () => {
       active = false;
       diffEditorRef.current = null;
+      diffListener?.dispose();
       diffEditor?.dispose();
       originalModel?.dispose();
       modifiedModel?.dispose();
@@ -206,6 +239,7 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
     setSaving(true);
     setError("");
     try {
+      ensureDraftSaved(readEditorDrafts(), root, activePath);
       if (isNewFile) {
         await api("workspace.create", { path: activePath, kind: "file", text: modifiedText, workspacePath: root });
         const created = await api("workspace.read", { path: activePath, workspacePath: root });
@@ -227,7 +261,7 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
       setSavedBanner(true);
       onApplied?.(activePath);
     } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : "Could not apply changes.");
+      setError(reason instanceof Error ? reason.message : "Не удалось применить изменения.");
     } finally {
       setSaving(false);
     }
@@ -245,7 +279,7 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
         if (completed.has(entry.path) || selection?.size === 0) continue;
         const file = await readPatchSource(api, root, entry.path, entry.isNewFile);
         if (entry.path === activePath && (file?.revision ?? null) !== revision) {
-          throw new Error(`${entry.path} changed. Reload the diff before applying.`);
+          throw new Error(`Файл ${entry.path} изменился. Обновите сравнение перед применением.`);
         }
         const draft = edits.current.get(entry.path);
         if (draft && draft.rev !== (file?.revision ?? null)) throw new Error(entry.path + " изменился. Перезагрузите патч.");
@@ -254,7 +288,10 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
         const edited = draft?.text;
         planned.push({ path: entry.path, createNew: !file, text: edited ?? applied.text, revision: file?.revision });
       }
+      // Check the whole selection before writing anything, then each file again after async writes.
+      for (const item of planned) ensureDraftSaved(readEditorDrafts(), root, item.path);
       for (const item of planned) {
+        ensureDraftSaved(readEditorDrafts(), root, item.path);
         if (item.createNew) {
           await api("workspace.create", { path: item.path, kind: "file", text: item.text, workspacePath: root });
         } else {
@@ -267,55 +304,66 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
       setReloadTick((value) => value + 1);
       onApplied?.(activePath);
     } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : "Could not apply multi-file patch.");
+      setError(reason instanceof Error ? reason.message : "Не удалось применить патч к нескольким файлам.");
     } finally {
       setSaving(false);
     }
   }
 
   const badgeLabel = target.mode === "arena"
-    ? `Arena · ${target.arenaLabel ?? target.arenaSlotId}`
+    ? `Сравнение · ${target.arenaLabel ?? target.arenaSlotId}`
     : isApply
-      ? "Apply Preview"
+      ? replaceFile ? "Весь файл" : "Предпросмотр правок"
       : target.staged
-        ? "Staged Diff"
-        : "Working Diff";
+        ? "В индексе"
+        : "Рабочие";
 
   return (
-    <section className="tool-pane editor-pane" aria-label="Diff viewer">
-      <header className="tool-heading">
-        <div className="editor-filename" title={activePath}>
+    <section className="tool-pane editor-pane" aria-label="Просмотр изменений">
+      <header className="tool-heading diff-heading">
+        <div className="editor-filename">
           <GitDiff size={14} weight="duotone" />
-          <span>{filename}</span>
+          <HintTooltip label={activePath}><span>{filename}</span></HintTooltip>
           <Badge size="xs" variant="light" color={target.mode === "arena" ? "teal" : isApply ? "brand" : target.staged ? "teal" : "gray"} radius="sm">
             {badgeLabel}
           </Badge>
         </div>
-        <Group gap={4} wrap="nowrap" className="tool-actions">
-          <ActionIcon
-            size="sm"
-            variant="subtle"
-            color="gray"
-            aria-label={inlineMode ? "Side-by-side diff" : "Inline diff"}
-            title={inlineMode ? "Side-by-side diff" : "Inline diff"}
-            onClick={() => setInlineMode((current) => !current)}
-          >
-            {inlineMode ? <Columns size={14} /> : <Rows size={14} />}
-          </ActionIcon>
-          <ActionIcon
-            size="sm"
-            variant="subtle"
-            color="gray"
-            aria-label="Reload diff"
-            title="Reload diff"
-            disabled={saving}
-            onClick={() => {
-              edits.current.delete(activePath);
-              setReloadTick((value) => value + 1);
-            }}
-          >
-            <ArrowClockwise size={13} />
-          </ActionIcon>
+        <Group gap={3} className="tool-actions">
+          {summary && summary.count > 0 && (
+            <HintTooltip label={`Добавлено строк: ${summary.added}. Удалено: ${summary.removed}. Фрагментов: ${summary.count}.`}>
+              <span className="diff-summary">
+                <span>+{summary.added}</span><span>−{summary.removed}</span>
+              </span>
+            </HintTooltip>
+          )}
+          {summary && summary.count > 1 && (
+            <>
+              <HintTooltip label="Предыдущий фрагмент">
+                <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Предыдущий фрагмент"
+                  onClick={() => diffEditorRef.current?.goToDiff("previous")}><CaretUp size={14} /></ActionIcon>
+              </HintTooltip>
+              <HintTooltip label="Следующий фрагмент">
+                <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Следующий фрагмент"
+                  onClick={() => diffEditorRef.current?.goToDiff("next")}><CaretDown size={14} /></ActionIcon>
+              </HintTooltip>
+            </>
+          )}
+          <HintTooltip label={viewLabel}>
+            <ActionIcon size="sm" variant="subtle" color="gray" aria-label={viewLabel}
+              onClick={() => setInlineChoice(!inlineMode)}>
+              {inlineMode ? <Columns size={14} /> : <Rows size={14} />}
+            </ActionIcon>
+          </HintTooltip>
+          <HintTooltip label="Обновить сравнение">
+            <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Обновить сравнение"
+              disabled={saving}
+              onClick={() => {
+                edits.current.delete(activePath);
+                setReloadTick((value) => value + 1);
+              }}>
+              <ArrowClockwise size={13} />
+            </ActionIcon>
+          </HintTooltip>
           {multiFiles && (
             <Button
               size="compact-xs"
@@ -333,13 +381,13 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
             <Button
               size="compact-xs"
               color={savedBanner ? "teal" : "ink"}
-              variant="filled"
+              variant="outline"
               loading={saving}
               disabled={!loaded || savedBanner || skipped || (!!warning && !manual) || (!revision && !isNewFile)}
               leftSection={savedBanner ? <Check size={12} weight="bold" /> : <FloppyDisk size={13} weight="duotone" />}
               onClick={() => void applyChanges()}
             >
-              {savedBanner ? "Applied" : isNewFile ? "Create file" : "Apply to file"}
+              {savedBanner ? "Применено" : isNewFile ? "Создать файл" : replaceFile ? "Заменить файл" : "Применить к файлу"}
             </Button>
           )}
         </Group>
@@ -379,9 +427,12 @@ export function DiffEditorPanel({ root, api, target, refreshKey = 0, onApplied }
           </label>)}
         </div>
       )}
+      {replaceFile && loaded && !savedBanner && (
+        <p className="editor-note">При замене предложенный код станет полным содержимым файла {activePath}.</p>
+      )}
       {warning && <Alert color="yellow" variant="light" py={5} px={10} radius={0}>{warning}</Alert>}
       {error && <p className="editor-inline-error" role="alert">{error}</p>}
-      {!loaded && !error && <p className="editor-note" role="status">Loading diff…</p>}
+      {!loaded && !error && <p className="editor-note" role="status">Загружаю изменения…</p>}
       <div ref={host} className={`editor-host${loaded ? " editor-host-ready" : ""}`} aria-hidden={!loaded} />
     </section>
   );

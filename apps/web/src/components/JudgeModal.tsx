@@ -3,6 +3,7 @@ import { Badge, Button, Group, Modal, SegmentedControl, Select, Stack, Text } fr
 import { GitBranch, Scales } from "@phosphor-icons/react";
 import type { ArenaSummary, EffortLevel, Provider, RunDetail } from "@ide/protocol";
 import { EFFORT_META, resolveSupportedEfforts } from "./EffortPicker";
+import { raceModelAvailable } from "../workbenchStore";
 
 export type JudgePreset = "review" | "synthesize" | "pick-winner";
 
@@ -111,27 +112,29 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
     : undefined;
   const models = activeProvider?.models ?? [];
   const resolvedModel = model || (activeProvider?.kind === "runtime" ? models[0] : undefined);
+  const missingModel = activeProvider && !raceModelAvailable(activeProvider, resolvedModel);
   const efforts = resolveSupportedEfforts(activeProvider, resolvedModel);
 
   return (
     <Modal
       opened={opened}
       onClose={onClose}
-      title={useArenaPatches ? "Сравнение патчей Арены" : "Судья и синтез ответов"}
+      title={useArenaPatches ? "Сравнение изменений" : "Оценка ответов"}
+      closeButtonProps={{ "aria-label": "Закрыть оценку" }}
       size={480}
     >
       <Stack gap="sm">
         <Text size="xs" c="dimmed">
           {useArenaPatches
-            ? `Отправить ${arenaPatchSlots.length} патчей из изолированных веток и результаты тестов модели-арбитру для проверки, рейтинга или объединения.`
-            : `Отправить ${candidates.length} ответов модели-арбитру, чтобы найти ошибки, сравнить качество или собрать единый лучший ответ.`}
+            ? "Выбранная модель получит исходную задачу, изменения из отмеченных веток, комментарии и результаты проверок."
+            : "Выбранная модель получит исходную задачу и готовые ответы. Укажите, что нужно сделать с этими вариантами."}
         </Text>
 
         <Group gap={6} wrap="wrap">
           {useArenaPatches
             ? arenaPatchSlots.map((slot) => (
               <Badge key={slot.id} size="xs" variant="light" color="teal" leftSection={<GitBranch size={10} />}>
-                {slot.providerName} · {slot.filesChanged}ф (+{slot.additions}/-{slot.deletions})
+                {slot.providerName} · +{slot.additions}/−{slot.deletions}
                 {slot.verify?.status === "passed" ? " · ✓" : slot.verify?.status === "failed" ? " · ✗" : ""}
               </Badge>
             ))
@@ -159,7 +162,7 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
         </div>
 
         <Select
-          label="Модель-арбитр"
+          label="Подключение для оценки"
           size="xs"
           value={activeProvider?.id ?? null}
           placeholder="Выберите провайдера"
@@ -175,17 +178,19 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
           }}
         />
 
-        {models.length > 0 && (
+        {(models.length > 0 || missingModel) && (
           <Select
             label="Модель"
             size="xs"
             placeholder={activeProvider?.defaultModel ? `По умолчанию (${activeProvider.defaultModel})` : "По умолчанию"}
-            clearable={activeProvider?.kind === "cli"}
+            clearable={activeProvider?.kind === "cli" || missingModel}
+            error={missingModel && "Эта модель недоступна. Выберите другую."}
             value={model || null}
             data={models.map((item) => ({ value: item, label: item }))}
             onChange={(value) => {
               if (activeProvider) setProviderId(activeProvider.id);
               setModel(value ?? "");
+              setEffort("auto");
             }}
           />
         )}
@@ -210,7 +215,7 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
           <Button variant="default" onClick={onClose}>Отмена</Button>
           <Button
             color="brand"
-            disabled={!activeProvider || candidateCount < 2}
+            disabled={!activeProvider || missingModel || candidateCount < 2}
             leftSection={<Scales size={14} weight="duotone" />}
             onClick={() => {
               if (!activeProvider) return;

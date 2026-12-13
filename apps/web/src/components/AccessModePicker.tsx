@@ -63,7 +63,7 @@ export function PermissionMenu({ paneId }: { paneId?: string }) {
         </UnstyledButton>
       </HintTooltip>
     </Menu.Target>
-    <Menu.Dropdown className="permission-dropdown" aria-label="Режим чата" data-compact={compact || undefined}
+    <Menu.Dropdown className="permission-dropdown" aria-label="Режим чата"
       onMouseLeave={() => setPreview(undefined)}>
       <Menu.Label>Режим чата</Menu.Label>
       {choices.map((id) => {

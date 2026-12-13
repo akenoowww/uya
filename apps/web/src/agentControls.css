@@ -314,7 +314,9 @@
   }
   .permission-dropdown .mantine-Menu-label { font: inherit; font-size: 11.5px; font-weight: 550; color: var(--uya-text-secondary); padding: 5px 10px; }
   .permission-dropdown .mantine-Menu-item { padding: 6px 10px; border-radius: 7px; gap: 2px; }
-  .permission-dropdown[data-compact] [data-chat-mode] { padding-block: 5px; min-height: 0; }
+  @media (max-height: 680px) {
+    .permission-dropdown [data-chat-mode] { padding-block: 5px; min-height: 0; }
+  }
   .permission-dropdown .mantine-Menu-itemLabel { font-size: 13px; line-height: 1.3; font-weight: 500; white-space: normal; }
   .permission-dropdown [data-chat-mode] .mantine-Menu-itemLabel { display: grid; grid-template-columns: 17px 1fr; column-gap: 10px; }
   .permission-dropdown [data-chat-mode] small { grid-column: 2; }

@@ -1,4 +1,5 @@
-import { Code, Group, Paper, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
+import { UnstyledButton } from "@mantine/core";
+import { ComposerSuggestions } from "./ComposerSuggestions";
 import type { SlashCommand } from "../slashCommands";
 
 interface Props {
@@ -11,29 +12,22 @@ interface Props {
 export function SlashMenu({ commands, selectedIndex, onSelect, listboxId = "slash-menu-listbox" }: Props) {
   if (!commands.length) return null;
   return (
-    <Paper id={listboxId} className="slash-menu" role="listbox" aria-label="Команды чата" shadow="lg" radius="md" withBorder p={4}>
-      <ScrollArea.Autosize mah={220} type="auto">
-        <Stack gap={1}>
-          {commands.map((command, index) => (
-            <UnstyledButton
-              key={command.name}
-              id={`${listboxId}-option-${index}`}
-              role="option"
-              aria-selected={index === selectedIndex}
-              className={`slash-item${index === selectedIndex ? " selected" : ""}`}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                onSelect(command);
-              }}
-            >
-              <Group justify="space-between" gap="xs" wrap="nowrap" w="100%">
-                <Code fz="xs">{command.usage}</Code>
-                <Text size="xs" c="dimmed" truncate="end">{command.description}</Text>
-              </Group>
-            </UnstyledButton>
-          ))}
-        </Stack>
-      </ScrollArea.Autosize>
-    </Paper>
+    <ComposerSuggestions id={listboxId} label="Команды чата" selectedIndex={selectedIndex}>
+      {commands.map((command, index) => (
+        <UnstyledButton
+          key={command.name}
+          id={`${listboxId}-option-${index}`}
+          role="option"
+          aria-selected={index === selectedIndex}
+          className={`slash-item slash-command${index === selectedIndex ? " selected" : ""}`}
+          tabIndex={-1}
+          onClick={() => onSelect(command)}
+        >
+          <code>/{command.name}<span>{command.usage.slice(command.name.length + 1)}</span></code>
+          <span>{command.description}</span>
+          {command.native && <small>CLI</small>}
+        </UnstyledButton>
+      ))}
+    </ComposerSuggestions>
   );
 }

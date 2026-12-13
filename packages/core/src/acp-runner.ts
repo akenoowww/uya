@@ -1,5 +1,6 @@
 import type { ApprovalDecision, ApprovalOption, EffortLevel, ToolKind, ToolMeta, ToolStatus } from "@ide/protocol";
 import { spawn } from "node:child_process";
+import { commandUpdate, planUpdate, usageUpdate } from "./agent-updates";
 import { chmodSync, copyFileSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -10,6 +11,7 @@ import { mcpServersForMode } from "./claude";
 import { classifyCliDiagnostic, drainCliDiagnostics } from "./cli-diagnostics";
 import { isSafeCliModelName } from "./cli-models";
 import { promptForCli } from "./conversation";
+import { nativePrompt } from "./interactive-tools";
 import {
   AdapterError, normalizeEffortLevel, normalizeExecutionMode,
   type AdapterApprovalPrompt, type AdapterRequest, type McpStdioServerSpec, type Usage,
@@ -122,15 +124,9 @@ function resolveAcpEffortValue(requested: EffortLevel, allowed: readonly string[
 }
 
 function selectPermissionRejection(params: JsonObject | undefined): JsonObject {
-  for (const item of asArray(params?.options)) {
-    const entry = asObject(item);
-    const kind = typeof entry?.kind === "string" ? entry.kind : "";
-    const optionId = typeof entry?.optionId === "string" ? entry.optionId : undefined;
-    if (optionId && (kind === "reject_once" || kind === "reject_always")) {
-      return permissionOutcome(optionId);
-    }
-  }
-  return cancelledPermission;
+  // A cancellation or a one-time rejection must never change CLI preferences.
+  const once = approvalOptions(params).find((o) => o.kind === "reject_once");
+  return once ? permissionOutcome(once.id) : cancelledPermission;
 }
 
 function extractErrorText(error: unknown): string | undefined {
@@ -261,7 +257,8 @@ function describeTool(call: JsonObject, id: string | undefined, previous?: AcpTo
   const reportedKind = firstText(call.kind, previous?.reportedKind);
   const rawText = firstText(call.rawInput);
   const command = uyaTool ? undefined : [
-    call.command, input?.command, input?.cmd, input?.commands, input?.argv, input?.script, raw?.command, raw?.cmd,
+    call.command, call.commandLine, input?.command, input?.cmd, input?.command_line, input?.commandLine,
+    input?.CommandLine, input?.commands, input?.argv, input?.script, raw?.command, raw?.cmd,
   ].map(commandText).find(Boolean) ?? previous?.command;
   const kinds = uyaTool ? ["other" as const] : [
     ...[reportedKind, name, title].map(namedToolKind),
@@ -283,12 +280,17 @@ function describeTool(call: JsonObject, id: string | undefined, previous?: AcpTo
 
 function approvalOptions(params: JsonObject | undefined): ApprovalOption[] {
   const parsed: ApprovalOption[] = [];
+  const ids = new Set<string>();
   for (const item of asArray(params?.options)) {
     const option = asObject(item);
     const id = firstText(option?.optionId);
-    if (!id) continue;
-    const kind = option?.kind === "allow_always" ? "allow_session" : option?.kind;
-    if (kind === "allow_once" || kind === "allow_session" || kind === "reject_once" || kind === "reject_always") {
+    if (!id || id.length > 512 || id.includes("\0")) continue;
+    // The ACP response identifies the selection by ID alone.
+    if (ids.has(id)) return [];
+    ids.add(id);
+    const kind = option?.kind;
+    if (kind === "allow_once" || kind === "allow_session" || kind === "allow_always"
+      || kind === "reject_once" || kind === "reject_always") {
       parsed.push({ id, kind, label: firstText(option?.name, option?.label) ?? id });
     }
   }
@@ -464,6 +466,8 @@ class AcpConnection {
     if (!pending || pending.id !== message.id) return;
     this.pending = undefined;
     if (pending.method === "session/prompt") this.turn = undefined;
+    // session/update can share a single transport chunk with the session/new reply.
+    if (pending.method === "session/new" && !message.error) this.session.sessionId = firstText(asObject(message.result)?.sessionId);
     if (message.error) pending.reject(new AcpRpcError(message.error));
     else pending.resolve({ result: asObject(message.result), line });
   }
@@ -519,6 +523,12 @@ class AcpTurn {
   update(line: string, update: JsonObject): void {
     if (this.request.signal.aborted) return;
     const kind = update.sessionUpdate;
+    if (kind === "plan" || kind === "available_commands_update" || kind === "usage_update") {
+      const event = kind === "plan" ? planUpdate(update.entries)
+        : kind === "usage_update" ? usageUpdate(update) : commandUpdate(update.availableCommands);
+      if (event) this.request.output.update?.(event);
+      return;
+    }
     if (kind === "tool_call" || kind === "tool_call_update") {
       const { title, detail, name, reportedKind, ...meta } = this.rememberTool(update);
       const text = title ?? name ?? reportedKind?.replaceAll("_", " ") ?? "tool call";
@@ -543,21 +553,21 @@ class AcpTurn {
     }
     const tool = this.rememberTool(asObject(params?.toolCall) ?? {});
     const options = approvalOptions(params);
+    if (!options.some((o) => o.kind !== "reject_once")) {
+      this.reply(id, params);
+      return;
+    }
     const once = options.find((option) => option.kind === "allow_once")?.id;
-    const sessionOption = options.find((option) => option.kind === "allow_session")?.id;
     const toolName = tool.name?.trim() ?? tool.title ?? tool.kind;
-    if (this.hasUyaMcp && extractUyaMcpToolName(tool.name, tool.title)) {
-      // The Uya bridge authorizes each tool call using the current run's policy.
-      this.reply(id, params, once ?? sessionOption);
+    // ACP's *_always can outlive this conversation. Even a read or a bridged
+    // tool must not silently remember a grant when the CLI omits allow_once.
+    if (once && (isReadTool(tool.kind) || (this.hasUyaMcp && extractUyaMcpToolName(tool.name, tool.title)))) {
+      this.reply(id, params, once);
       return;
     }
-    if (isReadTool(tool.kind)) {
-      this.reply(id, params, once ?? sessionOption);
-      return;
-    }
-    const grantKey = JSON.stringify([tool.kind, normalizeToolName(toolName)]);
+    const grantKey = JSON.stringify([tool.kind, normalizeToolName(toolName), tool.command, tool.path]);
     if (this.session.accessMode === "read-only") this.reply(id, params);
-    else if (this.session.sessionAllowTools.has(grantKey)) this.reply(id, params, once ?? sessionOption);
+    else if (once && this.session.sessionAllowTools.has(grantKey)) this.reply(id, params, once);
     else if (this.request.requestApproval) this.requestInteractivePermission(id, params, tool, options, grantKey);
     else this.reply(id, params);
   }
@@ -595,9 +605,9 @@ class AcpTurn {
       approval.complete = undefined;
       this.pendingApprovals.delete(id);
       if (!this.session.busy) return;
-      const selected = decision === "allow_once" || decision === "allow_session"
-        ? options.find((option) => option.kind === decision)?.id
-        : undefined;
+      const selected = typeof decision === "object"
+        ? options.find((o) => o.kind === decision.kind && o.id === decision.optionId)?.id
+        : options.find((o) => o.kind === decision)?.id;
       if (selected && decision === "allow_session" && (tool.name || tool.title || tool.kind !== "other")) {
         this.session.sessionAllowTools.add(grantKey);
       }
@@ -631,6 +641,12 @@ async function initializeSession(
   const sessionId = firstText(result?.sessionId);
   if (!sessionId) throw new AcpRpcError("ACP session missing sessionId.");
   session.sessionId = sessionId;
+  const modes = asObject(result?.modes);
+  session.currentMode = firstText(modes?.currentModeId);
+  session.availableModes = asArray(modes?.availableModes).flatMap((mode) => {
+    const id = firstText(asObject(mode)?.id);
+    return id ? [id] : [];
+  });
   const models = asObject(result?.models);
   session.availableModelIds = new Set(asArray(models?.availableModels).flatMap((entry) => {
     const model = asObject(entry);
@@ -641,6 +657,32 @@ async function initializeSession(
   if (currentModel && isSafeCliModelName(currentModel)) session.model = currentModel;
   updateConfigOptions(session, result?.configOptions);
   return sessionId;
+}
+
+async function configureMode(session: AcpSession, connection: AcpConnection, sessionId: string, request: AdapterRequest) {
+  const agentMode = request.approvalPolicy === "accept-edits" || request.approvalPolicy === "auto"
+    ? request.approvalPolicy : "default";
+  const value = request.planMode && session.accessMode === "read-only" ? "plan"
+    : session.accessMode === "agent" ? agentMode : undefined;
+  if (!value) return;
+  const option = session.configOptions.find((opt) =>
+    (opt.category === "mode" || ["mode", "permission_mode", "approval_mode"].includes(opt.id))
+    && opt.values.includes(value));
+  if (option) {
+    if (option.currentValue === value) return;
+    const { result } = await connection.request("session/set_config_option", { sessionId, configId: option.id, value });
+    option.currentValue = value;
+    updateConfigOptions(session, result?.configOptions);
+    const current = session.configOptions.find((entry) => entry.id === option.id)?.currentValue;
+    if (current && current !== value) {
+      throw new AdapterError("CLI не применил выбранный режим. Проверьте настройки доступа перед повторным запуском.");
+    }
+  } else if (session.availableModes?.includes(value) && session.currentMode !== value) {
+    await connection.request("session/set_mode", { sessionId, modeId: value });
+    session.currentMode = value;
+  } else if (value === "accept-edits" && session.currentMode !== value) {
+    throw new AdapterError("Установленный CLI не предлагает автоматическое принятие правок. Выберите «Спрашивать меня».");
+  }
 }
 
 async function configureModel(
@@ -704,12 +746,14 @@ async function promptSession(
   }
   await configureModel(session, connection, sessionId, request.model);
   await configureEffort(session, connection, sessionId, normalizeEffortLevel(request.effort));
+  await configureMode(session, connection, sessionId, request);
   request.signal.throwIfAborted();
   const prompt = priorSessionId ? request.prompt : promptForCli(request.prompt, request.messages);
+  request.output.submitted?.();
   const reply = await connection.request("session/prompt", {
     sessionId,
     prompt: [
-      { type: "text", text: encode ? encode(prompt) : prompt },
+      { type: "text", text: nativePrompt(request, prompt, encode) },
       ...media.map(({ mimeType, base64 }) => ({ type: "image", mimeType, data: base64 })),
     ],
   });
@@ -788,7 +832,8 @@ export async function runAcpCli(request: AdapterRequest, options: AcpRunOptions)
   const activeMcpServers = mcpServersForMode(accessMode, request.mcpServers);
   const mcpKey = request.conversationKey !== undefined ? mcpSessionKey(activeMcpServers) : undefined;
   const pool = options.pool ?? sharedPool;
-  const scope = { providerId: provider.id, conversationKey: request.conversationKey, cwd, accessMode };
+  const scope = { providerId: provider.id, conversationKey: request.conversationKey, cwd, accessMode,
+    cliAgent: request.cliAgent, approvalPolicy: request.approvalPolicy, planMode: request.planMode };
   const spawnChild = (sessionCwd: string) => {
     const target = spawnTarget(executable, options.args);
     return spawn(target.command, target.args, {

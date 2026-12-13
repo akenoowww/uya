@@ -77,8 +77,10 @@ export type StudioAlert = { key: string; message: string };
 
 export function activityAlerts(rows: AgentActivity[]): StudioAlert[] {
   return rows.flatMap<StudioAlert>((row) => {
-    if (row.status === "running") return row.approvals.map(({ requestId }) =>
-      ({ key: row.id + "/" + requestId, message: row.provider + " ждёт подтверждения" }));
+    if (row.status === "running") return [
+      ...row.approvals.map(({ requestId }) => ({ key: row.id + "/" + requestId, message: row.provider + " ждёт подтверждения" })),
+      ...(row.inputs ?? []).map(({ requestId }) => ({ key: row.id + "/" + requestId, message: row.provider + " ждёт ответа" })),
+    ];
     const status = { failed: "завершил работу с ошибкой", cancelled: "остановлен", succeeded: "завершил работу" };
     return [{ key: row.id, message: row.provider + " " + status[row.status] }];
   });

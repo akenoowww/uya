@@ -1,3 +1,8 @@
+import { terminalArgsFor } from "./nativeCli";
+import { ApprovalCard } from "./components/ApprovalCard";
+import { RunProgress } from "./components/RunProgress";
+import { AgentQuestions } from "./components/AgentQuestions";
+import { pendingApprovalsFor, pendingInputsFor } from "./approvals";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActionIcon, Badge, Button, Collapse, Group, Kbd, Loader, Menu, Paper, Stack, Text, UnstyledButton,
@@ -6,41 +11,41 @@ import { useClipboard } from "@mantine/hooks";
 import {
   ArrowBendUpRight, ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, CaretDown, CaretRight, Check,
   ColumnsPlusRight, Copy, Files, FileText, FolderOpen, GitFork, Globe, Lightning, MagnifyingGlass, NotePencil,
-  PencilSimple, Play, ShieldCheck, Stop, StopCircle, Terminal, TerminalWindow, Wrench, X,
+  PencilSimple, Play, Stop, StopCircle, Terminal, TerminalWindow, Wrench,
 } from "@phosphor-icons/react";
 import type {
-  ApprovalDecision, ApprovalRequest, ArtifactItem, EffortLevel, MissionPlan, Provider, RpcCall, RpcParams,
+  ApprovalDecision, ArtifactItem, EffortLevel, MissionPlan, Provider, RpcCall, RpcParams,
   RunDetail, RunEvent, RunSummary, SynapseCallInfo, ToolKind, ToolMeta,
 } from "@ide/protocol";
 import type { Bridge } from "./bridge";
 import { modelFailureText } from "./modelRecovery";
-import { ACCESS_MODE_META, AccessModePicker } from "./components/AccessModePicker";
+import { CHAT_MODE_META, PermissionMenu } from "./components/AccessModePicker";
+import { currentChatMode, modeForRun } from "./sessionControls";
+import { useWorkbenchState } from "./workbenchContext";
 import { ArtifactCard } from "./components/ArtifactCard";
 import { EFFORT_META, EffortPicker } from "./components/EffortPicker";
 import { MarkdownView } from "./components/MarkdownView";
 import type { ApplyPreviewRequest } from "./components/MarkdownView";
-import { MentionMenu } from "./components/MentionMenu";
 import { MissionCard } from "./components/MissionCard";
 import { ModelPicker } from "./components/ModelPicker";
 import { ProviderIcon } from "./components/ProviderIcon";
 import { ProviderPicker } from "./components/ProviderPicker";
-import { SlashMenu } from "./components/SlashMenu";
 import { SynapseCallCard } from "./components/SynapseCallCard";
 import { HintTooltip } from "./components/Tooltip";
-import { useMentionInput } from "./hooks/useMentionInput";
-import { useSlashInput } from "./hooks/useSlashInput";
+import { ThreadFind, ThreadFindButton } from "./components/ThreadFind";
+import { useComposerInput } from "./hooks/useComposerInput";
 import { formatShortcut } from "./shortcuts";
-import { TerminalPanel } from "./TerminalPanel";
+import { TerminalPanel } from "./LazyTerminalPanel";
 import type { TerminalControls, TerminalStateSnapshot } from "./TerminalPanel";
 import {
-  formatDurationCompact, resolveAccessMode, resolveModel, shortModelName, workspaceLabel,
+  formatDurationCompact, resolveModel, shortModelName, workspaceLabel,
 } from "./workbenchStore";
 import type { PaneConfig } from "./workbenchStore";
 
 export type { PaneConfig };
 
 export function RunStatus({ run }: { run: RunSummary | undefined }) {
-  if (!run) return <span className="run-state"><span className="state-dot" /> Ready</span>;
+  if (!run) return <span className="run-state"><span className="state-dot" /> Готово</span>;
   const label = { running: "Идёт ответ", succeeded: "Завершено", failed: "Ошибка", cancelled: "Отменено" }[run.status];
   return <span className={`run-state ${run.status}`}><span className="state-dot" />{label}</span>;
 }
@@ -212,103 +217,6 @@ function ToolCard({
   );
 }
 
-function ApprovalCard({
-  request,
-  onRespond,
-}: {
-  request: ApprovalRequest;
-  onRespond: (requestId: string, decision: ApprovalDecision) => Promise<void> | void;
-}) {
-  const [submitting, setSubmitting] = useState<ApprovalDecision | null>(null);
-
-  async function decide(decision: ApprovalDecision) {
-    if (submitting) return;
-    setSubmitting(decision);
-    try {
-      await onRespond(request.requestId, decision);
-    } finally {
-      setSubmitting(null);
-    }
-  }
-
-  return (
-    <Paper withBorder radius="sm" p="8px 10px" my={8} className="approval-card" role="alert">
-      <Group justify="space-between" gap={8} wrap="nowrap" mb={4}>
-        <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-          <ShieldCheck size={15} weight="duotone" color="var(--warning)" aria-hidden="true" />
-          <Text size="xs" fw={650} truncate="end">{request.title || `Разрешить ${request.toolName}`}</Text>
-        </Group>
-        <Badge size="xs" variant="light" color="yellow">{request.toolKind}</Badge>
-      </Group>
-      {(request.command || request.path || request.detail) && (
-        <pre className="approval-detail">
-          {request.command ?? request.path ?? request.detail}
-        </pre>
-      )}
-      <Group gap={6} mt={7} wrap="wrap">
-        <Button
-          size="compact-xs"
-          color="teal"
-          variant="light"
-          loading={submitting === "allow_once"}
-          disabled={submitting !== null}
-          leftSection={<Check size={12} weight="bold" />}
-          onClick={() => void decide("allow_once")}
-        >
-          Разрешить один раз
-        </Button>
-        <Button
-          size="compact-xs"
-          color="brand"
-          variant="light"
-          loading={submitting === "allow_session"}
-          disabled={submitting !== null}
-          onClick={() => void decide("allow_session")}
-        >
-          Разрешить на сеанс
-        </Button>
-        <Button
-          size="compact-xs"
-          color="red"
-          variant="subtle"
-          loading={submitting === "reject"}
-          disabled={submitting !== null}
-          leftSection={<X size={12} weight="bold" />}
-          onClick={() => void decide("reject")}
-        >
-          Отклонить
-        </Button>
-      </Group>
-    </Paper>
-  );
-}
-
-function terminalArgsFor(provider: Provider | undefined, model: string | undefined, effort: EffortLevel | undefined): string[] | undefined {
-  if (!provider) return undefined;
-  if (provider.id === "ollama" && model) return ["run", model];
-  if (provider.kind === "cli") {
-    const args = [...(provider.terminalArgs ?? [])];
-    if (provider.id === "codex" && effort) {
-      const mapped = effort === "minimal" ? "low" : effort;
-      const quote = /\.(?:cmd|bat)$/i.test(provider.command ?? "") ? "'" : '"';
-      args.push("-c", `model_reasoning_effort=${quote}${mapped}${quote}`);
-    }
-    if (provider.id === "claude" && effort) {
-      const mapped = effort === "minimal" ? "low" : effort === "xhigh" ? "high" : effort;
-      args.push("--effort", mapped);
-    }
-    if (provider.id === "antigravity" && effort) {
-      const mapped = effort === "minimal" ? "low" : effort;
-      args.push("--effort", mapped);
-    }
-    if (model && ["codex", "claude", "antigravity", "gemini", "qwen", "opencode", "kimi"].includes(provider.id)) {
-      args.push("--model", model);
-    }
-    return args.length ? args : provider.terminalArgs;
-  }
-  return provider.terminalArgs;
-}
-
 export interface PeerSplitTarget {
   id: string;
   title: string;
@@ -373,20 +281,8 @@ export function Transcript({
     }
   }
 
-  const pendingApprovals = useMemo(() => {
-    if (run.status !== "running") return [];
-    const resolved = new Set<string>();
-    const pending: ApprovalRequest[] = [];
-    for (const event of events) {
-      if (event.type === "approval_resolved") resolved.add(event.requestId);
-    }
-    for (const event of events) {
-      if (event.type === "approval_request" && !resolved.has(event.request.requestId)) {
-        pending.push(event.request);
-      }
-    }
-    return pending;
-  }, [events, run.status]);
+  const pendingApprovals = pendingApprovalsFor(detail);
+  const pendingInputs = pendingInputsFor(detail);
 
   const fullReplyText = useMemo(() => {
     const lastAttempt = attempts.at(-1);
@@ -426,12 +322,13 @@ export function Transcript({
           </Group>
         )}
         {run.prompt && (
-          <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.55 }}>
+          <Text data-chat-prompt size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.55 }}>
             {run.prompt}
           </Text>
         )}
       </Paper>
       <div className="response-turn">
+        <RunProgress detail={detail} />
         {attempts.map(({ run: attempt, events: output }, index) => {
           const providerName = attempt.providerName ?? providers.find((item) => item.id === attempt.providerId)?.name ?? attempt.providerId;
           const displayModel = (index === attempts.length - 1 ? run.model : undefined) ?? attempt.model;
@@ -454,9 +351,9 @@ export function Transcript({
                     {EFFORT_META[displayEffort].short}
                   </Badge>
                 )}
-                {displayMode && displayMode !== "isolated" && (
+                {displayMode && (displayMode !== "isolated" || run.planMode) && (
                   <Badge size="xs" variant="outline" color={displayMode === "agent" ? "teal" : "gray"}>
-                    {ACCESS_MODE_META[displayMode].short}
+                    {CHAT_MODE_META[modeForRun(displayMode, run.approvalPolicy, run.planMode)].short}
                   </Badge>
                 )}
               </Group>
@@ -502,7 +399,10 @@ export function Transcript({
                   />
                 ))
               )}
-              {!hasText && pendingApprovals.length === 0 && run.status === "running" && (
+              {index === attempts.length - 1 && pendingInputs.map((request) => (
+                <AgentQuestions key={request.requestId} request={request} />
+              ))}
+              {!hasText && pendingApprovals.length === 0 && !pendingInputs.length && run.status === "running" && (
                 <Group gap={8} mt={10} mb={4}>
                   <Loader size="xs" type="dots" color="brand" />
                   <Text size="xs" c="dimmed">{groups.length ? "В работе…" : "Ожидание ответа…"}</Text>
@@ -704,7 +604,6 @@ export function RunPane({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const terminalControls = useRef<TerminalControls | null>(null);
   const stickToEnd = useRef(true);
-  const [cursor, setCursor] = useState(0);
   const [showJump, setShowJump] = useState(false);
   const [cancelPending, setCancelPending] = useState(false);
   const [terminalState, setTerminalState] = useState<TerminalStateSnapshot>({ running: false, hasStarted: false, status: "" });
@@ -714,28 +613,14 @@ export function RunPane({
   const isRunning = lastRun?.status === "running";
   const mode = provider && !provider.structured && provider.terminal ? "terminal" : config.mode ?? "structured";
   const model = resolveModel(provider, config.model);
-  const effectiveAccessMode = resolveAccessMode(provider, config.accessMode, Boolean(cwd));
+  const chatMode = useWorkbenchState((state) => currentChatMode(state, id));
   const terminalArgs = terminalArgsFor(provider, model, config.effort);
   const availableProviders = useMemo(() => providers.filter((item) => item.available), [providers]);
 
-  const slashInput = useSlashInput({
-    value: draft,
-    onChange: onDraftChange,
-    onRunCommand: (commandText) => onSend(commandText),
-    onFocusInput: () => inputRef.current?.focus(),
-    history: promptHistory,
-  });
-
-  const mentionInput = useMentionInput({
-    value: draft,
-    cursor,
-    root: cwd,
-    rpc,
-    onChange: onDraftChange,
-    onAttachFile,
-    onAttachGitDiff,
-    onAttachTerminal,
-    onFocusInput: () => inputRef.current?.focus(),
+  const input = useComposerInput({
+    id: "pane-" + id, inputRef, value: draft, root: cwd, rpc,
+    onChange: onDraftChange, onRunCommand: (text) => onSend(text), history: promptHistory,
+    onAttachFile, onAttachGitDiff, onAttachTerminal,
   });
 
   const handleTerminalState = useCallback((next: TerminalStateSnapshot) => {
@@ -787,15 +672,7 @@ export function RunPane({
           effort={config.effort}
           onChange={(effort) => onConfig({ effort })}
         />
-        {mode === "structured" && (
-          <AccessModePicker
-            paneId={id}
-            provider={provider}
-            accessMode={config.accessMode}
-            hasWorkspace={Boolean(cwd)}
-            onChange={(accessMode) => onConfig({ accessMode })}
-          />
-        )}
+        {mode === "structured" && provider?.structured && <PermissionMenu paneId={id} />}
         {mode === "structured" && provider?.supportsPersistentSession && details.length > 0 && (
           <Badge
             size="xs"
@@ -837,6 +714,7 @@ export function RunPane({
           </Group>
         )}
 
+        {mode === "structured" && details.length > 0 && <ThreadFindButton pane={id} />}
         {mode === "structured" && details.length > 0 && !isRunning && (
           <HintTooltip label="Новый чат" shortcut={formatShortcut("new-conversation")}>
             <ActionIcon aria-label="Новый чат" onClick={onNewConversation}>
@@ -882,6 +760,7 @@ export function RunPane({
       {(mode === "structured" || !provider?.terminal) && (
         <>
           <div className="transcript-wrap">
+            {details.length > 0 && <ThreadFind key={JSON.stringify([cwd, id, config.conversationId])} pane={id} scroll={transcript} />}
             <div
               className="transcript-scroll"
               ref={transcript}
@@ -957,7 +836,7 @@ export function RunPane({
                       )}
                       <Group gap="sm" mt={6} justify="center">
                         <Badge size="xs" variant="light" color="gray">
-                          {availableProviders.length} {availableProviders.length === 1 ? "provider" : "providers"} ready
+                          Подключено · {availableProviders.length}
                         </Badge>
                         {!provider && (
                           <Button variant="subtle" color="brand" size="compact-xs" onClick={onOpenProviders}>
@@ -978,7 +857,7 @@ export function RunPane({
                   </Text>
                   <Text size="xs" c="dimmed" maw={360}>
                     {provider?.structured
-                      ? `${ACCESS_MODE_META[effectiveAccessMode].label} · ${ACCESS_MODE_META[effectiveAccessMode].hint}.`
+                      ? `${CHAT_MODE_META[chatMode].label} · ${CHAT_MODE_META[chatMode].hint}`
                       : "Выберите установленный CLI или локальную модель в настройках провайдеров."}
                   </Text>
                   {provider?.structured && (
@@ -1012,49 +891,27 @@ export function RunPane({
           </div>
 
           <div className="pane-composer-wrap">
-            <SlashMenu
-              commands={slashInput.slashMatches}
-              selectedIndex={slashInput.activeSlashIndex}
-              onSelect={slashInput.applySlashCommand}
-            />
-            {!slashInput.slashMatches.length && (
-              <MentionMenu
-                items={mentionInput.mentionItems}
-                selectedIndex={mentionInput.activeMentionIndex}
-                onSelect={mentionInput.applyMention}
-              />
-            )}
+            {input.suggestions}
             <Paper withBorder radius="md" bg="var(--uya-bg-sidebar)" className="pane-composer-card">
               <form
                 className="pane-composer"
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (!canSend) return;
-                  slashInput.resetHistory();
+                  input.resetHistory();
                   onSend();
                 }}
               >
                 <div className="growable-textarea" data-replicated-value={draft}>
                   <textarea
-                    ref={inputRef}
+                    {...input.bindings}
                     rows={1}
                     className="pane-input"
                     data-pane-input={id}
                     aria-label={provider ? `Сообщение для ${provider.name}` : "Сообщение в панель"}
-                    value={draft}
-                    onChange={(event) => {
-                      setCursor(event.target.selectionStart ?? event.target.value.length);
-                      slashInput.handleChange(event.target.value);
-                    }}
-                    onClick={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
-                    onKeyUp={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
-                    onKeyDown={(event) => {
-                      if (mentionInput.handleMentionKeyDown(event)) return;
-                      slashInput.handleKeyDown(event);
-                    }}
                     placeholder={
                       provider?.structured
-                        ? `Сообщение для ${provider.name} (${ACCESS_MODE_META[effectiveAccessMode].short})… (@ контекст, / команды)`
+                        ? `Сообщение для ${provider.name} (${CHAT_MODE_META[chatMode].short})… (@ контекст, / команды)`
                         : "Выберите провайдера для чата…"
                     }
                   />
@@ -1095,7 +952,7 @@ export function RunPane({
                     <ActionIcon
                       type="submit"
                       size="sm"
-                      variant="filled"
+                      variant="transparent"
                       color="ink"
                       aria-label={provider ? `Отправить в ${provider.name}` : "Отправить"}
                       disabled={!canSend}

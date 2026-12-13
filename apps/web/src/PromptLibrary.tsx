@@ -10,6 +10,7 @@ interface PromptLibraryProps {
   api: RpcCall;
   onUse(prompt: RenderedPrompt): void;
   refreshKey?: number;
+  onEditing?(editing: boolean): void;
 }
 
 type SourceDraft = {
@@ -22,9 +23,9 @@ function refKey(ref: PromptRef): string {
   return `${ref.scope}:${ref.path}`;
 }
 
-const blankPrompt = "---\ntitle: New prompt\neffort: medium\nvariables:\n  topic: \"this project\"\n---\n\nSummarize {{topic}}.\n";
+const blankPrompt = "---\ntitle: Новый промпт\neffort: medium\nvariables:\n  topic: \"этот проект\"\n---\n\nКратко опиши {{topic}}.\n";
 
-function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps) {
+function PromptLibraryView({ root, api, onUse, refreshKey, onEditing }: PromptLibraryProps) {
   const [prompts, setPrompts] = useState<PromptSummary[] | null>(null);
   const [choice, setChoice] = useState("");
   const [document, setDocument] = useState<PromptDocument | null>(null);
@@ -36,6 +37,8 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
   const [refresh, setRefresh] = useState(0);
   const [documentRefresh, setDocumentRefresh] = useState(0);
   const active = useRef(false);
+  const editing = Boolean(draft);
+  useEffect(() => { onEditing?.(editing); }, [editing, onEditing]);
   const selectedRef = prompts?.find((prompt) => refKey(prompt.ref) === choice)?.ref;
   const scope = selectedRef?.scope;
   const path = selectedRef?.path;
@@ -53,7 +56,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
       setPrompts(result);
       setChoice((previous) => result.some((prompt) => refKey(prompt.ref) === previous) ? previous : "");
     }).catch((reason: unknown) => {
-      if (current) setListError(reason instanceof Error ? reason.message : "Could not list prompts.");
+      if (current) setListError(reason instanceof Error ? reason.message : "Не удалось загрузить список промптов.");
     });
     return () => { current = false; };
   }, [api, refresh, refreshKey]);
@@ -69,7 +72,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
         setDocument(result);
         setValues(Object.fromEntries(result.variables.flatMap(({ name, defaultValue }) => defaultValue === undefined ? [] : [[name, defaultValue]])));
       }).catch((reason: unknown) => {
-        if (current) setDocumentError(reason instanceof Error ? reason.message : "Could not open this prompt.");
+        if (current) setDocumentError(reason instanceof Error ? reason.message : "Не удалось открыть шаблон.");
       });
     }
     return () => { current = false; };
@@ -84,12 +87,12 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
       const result = await api("prompts.render", { ref: document.ref, values });
       if (!active.current) return;
       if (result.revision !== document.revision) {
-        setDocumentError("This prompt changed on disk. Reload it before using it.");
+        setDocumentError("Шаблон изменился на диске. Обновите его перед вставкой.");
         return;
       }
       onUse(result);
     } catch (reason) {
-      if (active.current) setDocumentError(reason instanceof Error ? reason.message : "Could not render this prompt.");
+      if (active.current) setDocumentError(reason instanceof Error ? reason.message : "Не удалось подставить значения.");
     } finally {
       if (active.current) setBusy(false);
     }
@@ -100,7 +103,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
     if (!draft || busy) return;
     let targetPath = draft.ref.path.trim();
     if (!targetPath) {
-      setDocumentError("Enter a filename for this prompt.");
+      setDocumentError("Укажите имя файла.");
       return;
     }
     if (!targetPath.endsWith(".prompt.md")) targetPath += ".prompt.md";
@@ -115,7 +118,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
       setRefresh((value) => value + 1);
       setDocumentRefresh((value) => value + 1);
     } catch (reason) {
-      if (active.current) setDocumentError(reason instanceof Error ? reason.message : "Could not save this prompt.");
+      if (active.current) setDocumentError(reason instanceof Error ? reason.message : "Не удалось сохранить промпт.");
     } finally {
       if (active.current) setBusy(false);
     }
@@ -130,21 +133,21 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
     const items = (prompts ?? []).filter((prompt) => prompt.ref.scope === groupScope);
     if (!items.length) return [];
     return [{
-      group: groupScope === "project" ? "Project" : "Global",
+      group: groupScope === "project" ? "Проект" : "Общие",
       items: items.map((prompt) => ({ value: refKey(prompt.ref), label: prompt.title })),
     }];
   });
 
   return (
-    <section className="tool-pane" aria-label="Prompt library">
+    <section className="tool-pane" aria-label="Библиотека промптов">
       <header className="tool-heading">
-        <h2>Prompt Library</h2>
+        <h2>Мои промпты</h2>
         <Group gap={2} wrap="nowrap">
           <ActionIcon
             size="sm"
             disabled={Boolean(draft) || busy}
-            aria-label="New prompt"
-            title="New prompt"
+            aria-label="Новый промпт"
+            title="Новый промпт"
             onClick={() => {
               setDocumentError("");
               setDraft({ source: blankPrompt, ref: { scope: root ? "project" : "global", path: "" } });
@@ -152,7 +155,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
           >
             <Plus size={15} weight="bold" />
           </ActionIcon>
-          <ActionIcon size="sm" disabled={Boolean(draft) || busy} onClick={refreshPrompts} aria-label="Reload prompts" title="Reload prompts">
+          <ActionIcon size="sm" disabled={Boolean(draft) || busy} onClick={refreshPrompts} aria-label="Обновить промпты" title="Обновить промпты">
             <ArrowClockwise size={13} />
           </ActionIcon>
         </Group>
@@ -164,9 +167,9 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
             <>
               {prompts?.length ? (
                 <Select
-                  label="Template"
+                  label="Шаблон"
                   size="xs"
-                  placeholder="Select a template"
+                  placeholder="Выберите шаблон"
                   value={choice || null}
                   disabled={busy}
                   data={selectData}
@@ -177,11 +180,11 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
                 prompts ? (
                   <Stack align="center" gap="xs" py="xl">
                     <BookOpen size={22} weight="duotone" color="var(--muted)" />
-                    <Text size="xs" c="dimmed">No prompt templates yet</Text>
+                    <Text size="xs" c="dimmed">Пока нет шаблонов. Нажмите «+», чтобы создать первый.</Text>
                   </Stack>
-                ) : <Text size="xs" c="dimmed" role="status">Loading prompts…</Text>
+                ) : <Text size="xs" c="dimmed" role="status">Загружаем промпты…</Text>
               )}
-              {choice && !document && !documentError && <Text size="xs" c="dimmed" role="status">Loading template…</Text>}
+              {choice && !document && !documentError && <Text size="xs" c="dimmed" role="status">Загружаем шаблон…</Text>}
               {document && refKey(document.ref) === choice && (
                 <form onSubmit={usePrompt}>
                   <Stack gap="xs">
@@ -197,8 +200,8 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
                       <ActionIcon
                         size="sm"
                         disabled={busy}
-                        aria-label="Edit prompt source"
-                        title="Edit prompt source"
+                        aria-label="Изменить шаблон"
+                        title="Изменить шаблон"
                         onClick={() => {
                           setDocumentError("");
                           setDraft({ ref: document.ref, source: document.source, revision: document.revision });
@@ -231,7 +234,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
                             loading={busy}
                             rightSection={<ArrowUpRight size={14} />}
                           >
-                            Use prompt
+                            Вставить в черновик
                           </Button>
                         </Group>
                       </Stack>
@@ -247,18 +250,18 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
                 {draft.revision === undefined ? (
                   <>
                     <Select
-                      label="Library"
+                      label="Библиотека"
                       size="xs"
                       value={draft.ref.scope}
                       disabled={busy}
                       data={[
-                        ...(root ? [{ value: "project", label: "Project" }] : []),
-                        { value: "global", label: "Global" },
+                        ...(root ? [{ value: "project", label: "Проект" }] : []),
+                        { value: "global", label: "Общие" },
                       ]}
                       onChange={(value) => setDraft({ ...draft, ref: { ...draft.ref, scope: value === "global" ? "global" : "project" } })}
                     />
                     <TextInput
-                      label="Filename"
+                      label="Имя файла"
                       size="xs"
                       value={draft.ref.path}
                       placeholder="review.prompt.md"
@@ -269,7 +272,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
                   </>
                 ) : <Text size="11px" ff="monospace" c="dimmed">{draft.ref.path}</Text>}
                 <Textarea
-                  label="Markdown source"
+                  label="Текст в формате Markdown"
                   size="xs"
                   classNames={{ input: "prompt-source" }}
                   rows={9}
@@ -279,9 +282,9 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
                   onChange={(event) => setDraft({ ...draft, source: event.currentTarget.value })}
                 />
                 <Group gap="xs">
-                  <Button type="submit" color="brand" size="compact-xs" loading={busy}>Save prompt</Button>
+                  <Button type="submit" color="brand" size="compact-xs" loading={busy}>Сохранить промпт</Button>
                   <Button variant="default" size="compact-xs" disabled={busy} onClick={() => { setDraft(null); setDocumentError(""); }}>
-                    Cancel
+                    Отмена
                   </Button>
                 </Group>
               </Stack>

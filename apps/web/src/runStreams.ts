@@ -3,6 +3,7 @@ import type { Bridge } from "./bridge";
 
 const BATCH_INTERVAL_MS = 32;
 const WS_WATCHDOG_MS = 900;
+const STREAM_IDLE_MS = 12_000;
 const POLL_INTERVAL_MS = 650;
 const MAX_WS_FAILURES_BEFORE_POLL = 2;
 const MAX_RECOVER_FAILURES = 8;
@@ -10,6 +11,7 @@ const MAX_RECOVER_FAILURES = 8;
 export function createRunStreams(
   onDetail: (detail: RunDetail) => void,
   onError: (message: string) => void,
+  idleMs = STREAM_IDLE_MS,
 ) {
   const active = new Map<string, () => void>();
 
@@ -91,14 +93,18 @@ export function createRunStreams(
       receivedSocketEvent = true;
       wsFailures = 0;
       recoverFailures = 0;
+      clearTimeout(pollTimer);
+      pollTimer = undefined;
       clearTimeout(watchdogTimer);
-      watchdogTimer = undefined;
+      watchdogTimer = setTimeout(() => void recover(false), idleMs);
       cursor = event.seq;
       pending.push(event);
       if (
         event.type === "status"
         || event.type === "approval_request"
         || event.type === "approval_resolved"
+        || event.type === "input_request"
+        || event.type === "input_resolved"
         || event.type === "mission_proposed"
         || event.type === "ui_command"
         || event.type === "artifact"
@@ -121,13 +127,16 @@ export function createRunStreams(
           publish(snapshot);
         }
         if (stopped) return;
-        if (reopenSocket && wsFailures < MAX_WS_FAILURES_BEFORE_POLL) open();
-        else schedulePoll(POLL_INTERVAL_MS, false);
+        if (reopenSocket && !disposeSocket && wsFailures < MAX_WS_FAILURES_BEFORE_POLL) open();
+        else if (disposeSocket && receivedSocketEvent) {
+          clearTimeout(watchdogTimer);
+          watchdogTimer = setTimeout(() => void recover(false), idleMs);
+        } else schedulePoll(POLL_INTERVAL_MS, false);
       } catch {
         if (stopped) return;
         if (++recoverFailures >= MAX_RECOVER_FAILURES) {
           stop();
-          onError("Lost connection to the active run. Open it in Run History to reload output.");
+          onError("Связь с задачей потеряна. Откройте её в истории для повторного подключения.");
           return;
         }
         schedulePoll(Math.min(2_500, POLL_INTERVAL_MS * recoverFailures), false);
@@ -148,7 +157,7 @@ export function createRunStreams(
         });
         if (isCurrent()) {
           disposeSocket = dispose;
-          watchdogTimer = setTimeout(() => {
+          if (!receivedSocketEvent) watchdogTimer = setTimeout(() => {
             if (isCurrent() && !receivedSocketEvent) void recover(false);
           }, WS_WATCHDOG_MS);
         } else {

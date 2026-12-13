@@ -36,15 +36,15 @@ export interface HexPalette {
 
 const PALETTES: Record<ResolvedColorScheme, HexPalette> = {
   dark: {
-    background: "#17181b",
-    panel: "#232429",
-    surface: "#2a2b31",
-    border: "#353740",
-    text: "#ececef",
-    accent: "#4c8bf5",
-    codeLineNumber: "#6d7079",
-    codeSelection: "#264066",
-    codeSelectionInactive: "#202b3d",
+    background: "#15161c",
+    panel: "#21222c",
+    surface: "#292b36",
+    border: "#353744",
+    text: "#f0f1f4",
+    accent: "#8895ff",
+    codeLineNumber: "#9398ad",
+    codeSelection: "#3a4068",
+    codeSelectionInactive: "#2a2e46",
     terminalBackground: "#131416",
     terminalSelection: "#264066",
     terminalBlack: "#1b1c20",
@@ -59,13 +59,13 @@ const PALETTES: Record<ResolvedColorScheme, HexPalette> = {
   light: {
     background: "#ffffff",
     panel: "#ffffff",
-    surface: "#eef0f4",
-    border: "#cfd4df",
-    text: "#14161b",
-    accent: "#2563eb",
-    codeLineNumber: "#8b92a1",
-    codeSelection: "#cce0ff",
-    codeSelectionInactive: "#e4ecf8",
+    surface: "#eff1f7",
+    border: "#d1d5e3",
+    text: "#191c2b",
+    accent: "#414dbb",
+    codeLineNumber: "#687086",
+    codeSelection: "#d6dcfc",
+    codeSelectionInactive: "#e7eaf9",
     terminalBackground: "#f7f8fa",
     terminalSelection: "#cce0ff",
     terminalBlack: "#14161b",
@@ -140,7 +140,7 @@ export function applyColorSchemeToDocument(snapshot: ThemeSnapshot = getThemeSna
   const content = snapshot.preference === "auto" ? "light dark" : snapshot.preference;
   if (meta && meta.content !== content) meta.content = content;
   const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (themeColor) themeColor.content = snapshot.resolved === "dark" ? "#17181b" : "#ffffff";
+  if (themeColor) themeColor.content = paletteForScheme(snapshot.resolved).background;
   syncNativeWindowTheme(snapshot.preference);
 }
 

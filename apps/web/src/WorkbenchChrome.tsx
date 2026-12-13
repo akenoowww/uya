@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
-  ActionIcon, Badge, Box, Button, Group, Indicator, Kbd, Loader, Menu, Modal, Popover, ScrollArea,
-  Stack, Text, TextInput, UnstyledButton,
+  ActionIcon, Badge, Box, Button, Group, Indicator, Kbd, Loader, Menu, Modal,
+  Stack, Text, UnstyledButton,
 } from "@mantine/core";
 import {
-  BookOpen, Brain, Bug, CaretDown, ChartBar, Check, CheckCircle, ClockCounterClockwise, ColumnsPlusRight,
-  Files, FolderOpen, GearSix, GitBranch, Keyboard, MagnifyingGlass, Play, Stop,
-  TerminalWindow, XCircle,
+  BookOpen, Brain, CaretDown, ChartBar, Check, ClockCounterClockwise, ColumnsPlusRight,
+  Files, FolderOpen, GearSix, GitBranch, Keyboard, MagnifyingGlass, TerminalWindow,
 } from "@phosphor-icons/react";
 import { isTauri } from "@tauri-apps/api/core";
 import type { GitBranch as GitBranchInfo } from "@ide/protocol";
@@ -18,7 +17,6 @@ import { SynapseModal } from "./components/SynapseModal";
 import { TeamModal } from "./components/TeamModal";
 import { HintTooltip } from "./components/Tooltip";
 import { GitPanel } from "./GitPanel";
-import { HistoryPanel } from "./HistoryPanel";
 import { ProjectExplorer } from "./ProjectExplorer";
 import { SearchPanel } from "./SearchPanel";
 import { SettingsDialog } from "./SettingsDialog";
@@ -26,9 +24,11 @@ import { StudioTrigger } from "./studio/StudioTrigger";
 import { formatShortcut, isMac } from "./shortcuts";
 import type { ProjectConfirmRequest, SynapseModalTab } from "./workbench";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
-import { formatDurationCompact, unavailable, workspaceLabel } from "./workbenchStore";
+import { VerifyButton } from "./components/VerifyButton";
+import { unavailable, workspaceLabel } from "./workbenchStore";
 
 const SIDEBAR_WIDTH_KEY = "uya:sidebar-width:v1";
+const HistoryPanel = lazy(() => import("./HistoryPanel").then((module) => ({ default: module.HistoryPanel })));
 
 function loadSidebarWidth(): number {
   try {
@@ -38,149 +38,6 @@ function loadSidebarWidth(): number {
     // Ignore storage failures.
   }
   return 236;
-}
-
-function VerifyPopoverButton() {
-  const { core, sendVerifyFailureToAgent } = useWorkbench();
-  const { workspace, verifyPresets, activeVerify } = useWorkbenchState(useShallow((state) => ({
-    workspace: state.workspace,
-    verifyPresets: state.verifyPresets,
-    activeVerify: state.activeVerify,
-  })));
-  const [opened, setOpened] = useState(false);
-  const [command, setCommand] = useState("");
-
-  useEffect(() => {
-    if (!command && verifyPresets.length > 0) {
-      setCommand(verifyPresets[0].command);
-    }
-  }, [command, verifyPresets]);
-
-  if (!workspace) return null;
-
-  const status = activeVerify?.status;
-  const color = status === "passed" ? "teal" : status === "failed" ? "red" : status === "running" ? "brand" : "gray";
-  const icon = status === "running"
-    ? <Loader size={11} color="brand" />
-    : status === "passed"
-      ? <CheckCircle size={13} weight="fill" color="var(--positive)" />
-      : status === "failed"
-        ? <XCircle size={13} weight="fill" color="var(--danger)" />
-        : <Play size={12} weight="fill" />;
-  const elapsed = activeVerify?.finishedAt ? activeVerify.finishedAt - activeVerify.startedAt : undefined;
-
-  return (
-    <Popover opened={opened} onChange={setOpened} position="bottom-end" width={400} shadow="md" withinPortal>
-      <Popover.Target>
-        <Button
-          variant={status && status !== "cancelled" ? "light" : "default"}
-          color={color}
-          size="compact-xs"
-          leftSection={icon}
-          onClick={() => setOpened((v) => !v)}
-          aria-label="Verification runner"
-        >
-          {status === "running" ? "Verifying…" : status === "passed" ? "Passed" : status === "failed" ? "Failed" : "Verify"}
-        </Button>
-      </Popover.Target>
-      <Popover.Dropdown>
-        <Stack gap={8}>
-          <Group justify="space-between" wrap="nowrap">
-            <Text size="xs" fw={650}>Verify workspace</Text>
-            {activeVerify && (
-              <Badge size="xs" variant="light" color={color}>
-                {activeVerify.status}{elapsed ? ` · ${formatDurationCompact(elapsed)}` : ""}
-              </Badge>
-            )}
-          </Group>
-
-          {verifyPresets.length > 0 && (
-            <Group gap={4} wrap="wrap">
-              {verifyPresets.slice(0, 6).map((preset) => (
-                <Button
-                  key={preset.id}
-                  size="compact-xs"
-                  variant={command === preset.command ? "light" : "default"}
-                  color={command === preset.command ? "brand" : "gray"}
-                  onClick={() => {
-                    setCommand(preset.command);
-                    void core.startVerify(preset.command);
-                  }}
-                >
-                  {preset.label}
-                </Button>
-              ))}
-            </Group>
-          )}
-
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (command.trim()) void core.startVerify(command.trim());
-            }}
-          >
-            <Group gap={6} wrap="nowrap">
-              <TextInput
-                size="xs"
-                style={{ flex: 1 }}
-                aria-label="Verification command"
-                placeholder="e.g. bun test, npm run build, cargo check"
-                value={command}
-                onChange={(event) => setCommand(event.currentTarget.value)}
-              />
-              {status === "running" ? (
-                <Button
-                  size="xs"
-                  color="red"
-                  variant="light"
-                  leftSection={<Stop size={12} weight="fill" />}
-                  onClick={() => void core.cancelVerify()}
-                >
-                  Stop
-                </Button>
-              ) : (
-                <Button
-                  type="submit"
-                  size="xs"
-                  color="brand"
-                  disabled={!command.trim()}
-                  leftSection={<Play size={12} weight="fill" />}
-                >
-                  Run
-                </Button>
-              )}
-            </Group>
-          </form>
-
-          {activeVerify && (
-            <>
-              <ScrollArea.Autosize mah={200} type="auto">
-                <pre className="verify-output">
-                  {activeVerify.output || (activeVerify.status === "running" ? "Running…" : "(no output)")}
-                </pre>
-              </ScrollArea.Autosize>
-              {activeVerify.status === "failed" && (
-                <Group justify="flex-end">
-                  <Button
-                    size="compact-xs"
-                    variant="light"
-                    color="brand"
-                    leftSection={<Bug size={12} weight="duotone" />}
-                    onClick={() => {
-                      sendVerifyFailureToAgent();
-                      setOpened(false);
-                    }}
-                  >
-                    Send failure to agent
-                  </Button>
-                </Group>
-              )}
-            </>
-          )}
-        </Stack>
-      </Popover.Dropdown>
-    </Popover>
-  );
 }
 
 export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
@@ -214,7 +71,7 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
               rightSection={<CaretDown size={10} weight="bold" />}
               disabled={blocked}
             >
-              <span className="project-button-text">{workspace?.name ?? "Open project"}</span>
+              <span className="project-button-text">{workspace?.name ?? "Открыть проект"}</span>
             </Button>
           </Menu.Target>
           <Menu.Dropdown>
@@ -223,12 +80,12 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
               rightSection={<Kbd>{formatShortcut("open-project")}</Kbd>}
               onClick={() => void pickProject()}
             >
-              Open folder…
+              Открыть папку…
             </Menu.Item>
             {otherRecents.length > 0 && (
               <>
                 <Menu.Divider />
-                <Menu.Label>Recent projects</Menu.Label>
+                <Menu.Label>Недавние проекты</Menu.Label>
                 {otherRecents.map((path) => (
                   <Menu.Item
                     key={path}
@@ -246,7 +103,7 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
       </Group>
 
       <Group justify="center" wrap="nowrap">
-        <HintTooltip label="Command palette" shortcut={formatShortcut("palette")}>
+        <HintTooltip label="Палитра команд" shortcut={formatShortcut("palette")}>
           <Button
             variant="default"
             size="compact-xs"
@@ -255,29 +112,29 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
             rightSection={<Kbd>{formatShortcut("palette")}</Kbd>}
             onClick={onOpenPalette}
           >
-            <span className="palette-trigger-text">Commands</span>
+            <span className="palette-trigger-text">Команды</span>
           </Button>
         </HintTooltip>
       </Group>
 
       <Group justify="flex-end" gap={6} wrap="nowrap">
         {onRestartToUpdate && (
-          <Button color="brand" size="compact-xs" onClick={onRestartToUpdate}>Restart to Update</Button>
+          <Button color="brand" size="compact-xs" onClick={onRestartToUpdate}>Перезапустить и обновить</Button>
         )}
         <StudioTrigger />
-        <VerifyPopoverButton />
-        <HintTooltip label="New model split" shortcut={formatShortcut("new-split")}>
+        {workspace && <VerifyButton key={workspace.path} />}
+        <HintTooltip label="Добавить панель модели" shortcut={formatShortcut("new-split")}>
           <ActionIcon
             variant="subtle"
             color="gray"
             size="sm"
-            aria-label="New model split"
+            aria-label="Добавить панель модели"
             onClick={() => dock.newSplit()}
           >
             <ColumnsPlusRight size={15} weight="duotone" />
           </ActionIcon>
         </HintTooltip>
-        <HintTooltip label="Uya Synapse — Matrix, Capability Hub & Missions (/synapse)">
+        <HintTooltip label="Матрица моделей, инструменты и миссии · /synapse">
           <Button
             variant="default"
             size="compact-xs"
@@ -312,15 +169,15 @@ export function ActivityRail() {
     gitChangeCount: state.gitChangeCount,
   })));
   return (
-    <Stack component="nav" className="activity-rail" align="center" gap={4} aria-label="Workspace tools">
-      <HintTooltip label="Explorer" shortcut={formatShortcut("toggle-explorer")} side="right">
+    <Stack component="nav" className="activity-rail" align="center" gap={4} aria-label="Инструменты проекта">
+      <HintTooltip label="Проводник" shortcut={formatShortcut("toggle-explorer")} side="right">
         <Indicator disabled={contextCount === 0} label={contextCount} size={14} offset={3} color="brand" fw={700}>
           <ActionIcon
             size="lg"
             variant={sidebar === "explorer" ? "light" : "subtle"}
             color={sidebar === "explorer" ? "brand" : "gray"}
             className="rail-action"
-            aria-label="Explorer"
+            aria-label="Проводник"
             aria-pressed={sidebar === "explorer"}
             onClick={() => toggleSidebar("explorer")}
           >
@@ -328,27 +185,27 @@ export function ActivityRail() {
           </ActionIcon>
         </Indicator>
       </HintTooltip>
-      <HintTooltip label="Search workspace" shortcut={formatShortcut("toggle-search")} side="right">
+      <HintTooltip label="Поиск по проекту" shortcut={formatShortcut("toggle-search")} side="right">
         <ActionIcon
           size="lg"
           variant={sidebar === "search" ? "light" : "subtle"}
           color={sidebar === "search" ? "brand" : "gray"}
           className="rail-action"
-          aria-label="Search workspace"
+          aria-label="Поиск по проекту"
           aria-pressed={sidebar === "search"}
           onClick={() => toggleSidebar("search")}
         >
           <MagnifyingGlass size={18} weight={sidebar === "search" ? "duotone" : "regular"} />
         </ActionIcon>
       </HintTooltip>
-      <HintTooltip label="Git changes" shortcut={formatShortcut("toggle-git")} side="right">
+      <HintTooltip label="Изменения Git" shortcut={formatShortcut("toggle-git")} side="right">
         <Indicator disabled={gitChangeCount === 0} label={gitChangeCount > 99 ? "99" : gitChangeCount} size={14} offset={3} color="brand" fw={700}>
           <ActionIcon
             size="lg"
             variant={sidebar === "git" ? "light" : "subtle"}
             color={sidebar === "git" ? "brand" : "gray"}
             className="rail-action"
-            aria-label="Git changes"
+            aria-label="Изменения Git"
             aria-pressed={sidebar === "git"}
             onClick={() => toggleSidebar("git")}
           >
@@ -356,25 +213,25 @@ export function ActivityRail() {
           </ActionIcon>
         </Indicator>
       </HintTooltip>
-      <HintTooltip label="Prompt Library" shortcut={formatShortcut("open-prompts")} side="right">
+      <HintTooltip label="Библиотека промптов" shortcut={formatShortcut("open-prompts")} side="right">
         <ActionIcon
           size="lg"
           variant="subtle"
           color="gray"
           className="rail-action"
-          aria-label="Prompt Library"
-          onClick={() => dock.openTool("prompts", "Prompt Library")}
+          aria-label="Библиотека промптов"
+          onClick={() => dock.openTool("prompts", "Библиотека промптов")}
         >
           <BookOpen size={18} weight="regular" />
         </ActionIcon>
       </HintTooltip>
-      <HintTooltip label="History & Threads" shortcut={formatShortcut("toggle-history")} side="right">
+      <HintTooltip label="История чатов" shortcut={formatShortcut("toggle-history")} side="right">
         <ActionIcon
           size="lg"
           variant={sidebar === "history" ? "light" : "subtle"}
           color={sidebar === "history" ? "brand" : "gray"}
           className="rail-action"
-          aria-label="History & Threads"
+          aria-label="История чатов"
           aria-pressed={sidebar === "history"}
           onClick={() => toggleSidebar("history")}
         >
@@ -382,20 +239,20 @@ export function ActivityRail() {
         </ActionIcon>
       </HintTooltip>
       <Box style={{ flex: 1 }} />
-      <HintTooltip label="Shell Terminal" shortcut={formatShortcut("open-terminal")} side="right">
+      <HintTooltip label="Терминал" shortcut={formatShortcut("open-terminal")} side="right">
         <ActionIcon
           size="lg"
           variant="subtle"
           color="gray"
           className="rail-action"
-          aria-label="Terminal"
+          aria-label="Терминал"
           aria-pressed={terminalOpen}
           onClick={toggleTerminalDrawer}
         >
           <TerminalWindow size={18} weight="regular" />
         </ActionIcon>
       </HintTooltip>
-      <HintTooltip label="Uya Synapse — Matrix & Capability Hub" side="right">
+      <HintTooltip label="Матрица моделей и инструменты Synapse" side="right">
         <ActionIcon
           size="lg"
           variant="subtle"
@@ -407,25 +264,25 @@ export function ActivityRail() {
           <Brain size={18} weight="regular" />
         </ActionIcon>
       </HintTooltip>
-      <HintTooltip label="Usage & Speed Insights" side="right">
+      <HintTooltip label="Расход токенов и скорость" side="right">
         <ActionIcon
           size="lg"
           variant="subtle"
           color="gray"
           className="rail-action"
-          aria-label="Usage Insights"
+          aria-label="Статистика использования"
           onClick={openUsage}
         >
           <ChartBar size={18} weight="regular" />
         </ActionIcon>
       </HintTooltip>
-      <HintTooltip label="Keyboard Shortcuts" shortcut={formatShortcut("shortcuts")} side="right">
+      <HintTooltip label="Сочетания клавиш" shortcut={formatShortcut("shortcuts")} side="right">
         <ActionIcon
           size="lg"
           variant="subtle"
           color="gray"
           className="rail-action"
-          aria-label="Keyboard Shortcuts"
+          aria-label="Сочетания клавиш"
           onClick={openShortcuts}
         >
           <Keyboard size={18} weight="regular" />
@@ -526,12 +383,12 @@ export function WorkbenchSidebar({ hidden = false }: { hidden?: boolean }) {
 
   if (!sidebar) return null;
   const ariaLabel = sidebar === "explorer"
-    ? "Project explorer"
+    ? "Проводник проекта"
     : sidebar === "search"
-      ? "Workspace search"
+      ? "Поиск по проекту"
       : sidebar === "git"
-        ? "Git changes"
-        : "Run history";
+        ? "Изменения Git"
+        : "История запусков";
   return (
     <aside
       className="sidebar"
@@ -546,13 +403,13 @@ export function WorkbenchSidebar({ hidden = false }: { hidden?: boolean }) {
             ? <WorkspaceSearch />
             : sidebar === "git"
               ? <WorkspaceGit />
-              : <HistoryPanel />}
+              : <Suspense fallback={<Loader size="sm" m="md" aria-label="Загрузка истории" />}><HistoryPanel /></Suspense>}
       </div>
       <div
         className="sidebar-resizer"
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize sidebar"
+        aria-label="Изменить ширину панели"
         onPointerDown={(event) => {
           event.preventDefault();
           dragging.current = true;
@@ -607,13 +464,13 @@ export function WorkbenchStatus({ version }: { version?: string }) {
         <Group gap={6} wrap="nowrap">
           <span className={`state-dot ${connected ? "connected" : ""}`} />
           <Text size="11px" c="dimmed" lh={1}>
-            {connected ? "Core connected" : offline ? "Core offline" : "Connecting…"}
+            {connected ? "Ядро подключено" : offline ? "Ядро недоступно" : "Подключение…"}
           </Text>
         </Group>
         {gitBranch && (
           <Menu position="top-start" width={240} onOpen={() => void loadBranches()}>
             <Menu.Target>
-              <UnstyledButton className="status-branch-btn" title="Switch branch or open Git">
+              <UnstyledButton className="status-branch-btn" title="Переключить ветку или открыть Git">
                 <Group gap={5} wrap="nowrap">
                   <GitBranch size={12} weight="duotone" />
                   <Text size="11px" lh={1}>{gitBranch}</Text>
@@ -622,7 +479,7 @@ export function WorkbenchStatus({ version }: { version?: string }) {
               </UnstyledButton>
             </Menu.Target>
             <Menu.Dropdown>
-              <Menu.Label>Switch branch</Menu.Label>
+              <Menu.Label>Переключить ветку</Menu.Label>
               {branches.slice(0, 12).map((branch) => (
                 <Menu.Item
                   key={branch.name}
@@ -635,7 +492,7 @@ export function WorkbenchStatus({ version }: { version?: string }) {
               ))}
               {branches.length > 0 && <Menu.Divider />}
               <Menu.Item leftSection={<GitBranch size={12} />} onClick={() => toggleSidebar("git")}>
-                Open Git sidebar
+                Открыть панель Git
               </Menu.Item>
             </Menu.Dropdown>
           </Menu>
@@ -645,7 +502,7 @@ export function WorkbenchStatus({ version }: { version?: string }) {
       <Group gap="sm" wrap="nowrap">
         {busyRuns > 0 && (
           <Badge size="xs" variant="light" color="brand" leftSection={<Loader size={9} color="brand" />}>
-            {busyRuns} {busyRuns === 1 ? "run" : "runs"} active
+            В работе · {busyRuns}
           </Badge>
         )}
         {version && <Text size="11px" c="dimmed" ff="monospace">v{version}</Text>}
@@ -660,7 +517,7 @@ export function WorkbenchDialogs() {
   const [judgeOpen, setJudgeOpen] = useState(false);
   const [synapseOpen, setSynapseOpen] = useState(false);
   const [synapseTab, setSynapseTab] = useState<SynapseModalTab>("matrix");
-  const [teamOpen, setTeamOpen] = useState(false);
+  const [roster, setRoster] = useState<"team" | "race" | null>(null);
   const { providers, rules, rpc, workspacePath, lastBroadcastRunIds, details, activeArena } = useWorkbenchState(useShallow((state) => ({
     providers: state.providers,
     rules: state.rules,
@@ -696,14 +553,14 @@ export function WorkbenchDialogs() {
   }, [synapseDialog]);
 
   useEffect(() => {
-    teamDialog.current = () => setTeamOpen(true);
+    teamDialog.current = setRoster;
     return () => { teamDialog.current = null; };
   }, [teamDialog]);
 
   return (
     <>
       <SettingsDialog controls={settings} providers={providers} rules={rules} rpc={rpc} onRefresh={core.refreshProviders} onRules={setRules} />
-      <TeamModal opened={teamOpen} onClose={() => setTeamOpen(false)} />
+      <TeamModal opened={roster !== null} race={roster === "race"} onClose={() => setRoster(null)} />
       <SynapseModal
         opened={synapseOpen}
         initialTab={synapseTab}
@@ -726,13 +583,19 @@ export function WorkbenchDialogs() {
         title={confirmRequest?.title ?? "Переключить проект?"}
         size="sm"
       >
-        <Text size="xs" c="dimmed" mb="md">
+        <Text size="sm" c="dimmed" mb="md" style={{ overflowWrap: "anywhere" }}>
           {confirmRequest?.description ?? "В текущем проекте есть несохранённые правки. При переключении они будут потеряны."}
         </Text>
         <Group justify="flex-end" gap="xs">
-          <Button variant="default" onClick={() => setConfirmRequest(null)} autoFocus>Продолжить правку</Button>
+          <Button variant="default" onClick={() => setConfirmRequest(null)} data-autofocus>Отмена</Button>
+          {confirmRequest?.alternative && (
+            <Button variant="subtle" color="red" onClick={() => {
+              setConfirmRequest(null);
+              confirmRequest.alternative?.action();
+            }}>{confirmRequest.alternative.label}</Button>
+          )}
           <Button
-            color="brand"
+            color={confirmRequest?.destructive ? "red" : "brand"}
             onClick={() => {
               const action = confirmRequest?.onConfirm;
               setConfirmRequest(null);

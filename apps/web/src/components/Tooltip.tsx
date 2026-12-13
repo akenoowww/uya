@@ -1,29 +1,26 @@
-import type { ReactNode } from "react";
-import { Group, Kbd, Tooltip } from "@mantine/core";
-import type { FloatingPosition } from "@mantine/core";
+import { cloneElement, type ReactElement, type ReactNode } from "react";
+import { Kbd, Tooltip, type FloatingPosition } from "@mantine/core";
 
-export function HintTooltip({
-  label,
-  shortcut,
-  side = "bottom",
-  children,
-}: {
-  label: string;
+interface HintProps {
+  label: ReactNode;
   shortcut?: string;
   side?: FloatingPosition;
-  children: ReactNode;
-}) {
+  children: ReactElement<{ className?: string }>;
+  className?: string;
+  "aria-expanded"?: boolean;
+}
+
+// Menu.Target and Popover.Target pass their ref and handlers through to the actual control.
+export function HintTooltip({ label, shortcut, side = "bottom", children, className, ...targetProps }: HintProps) {
+  const child = cloneElement(children, {
+    ...targetProps,
+    className: [children.props.className, className].filter(Boolean).join(" ") || undefined,
+  });
   return (
-    <Tooltip
-      position={side}
-      label={
-        <Group gap={6} wrap="nowrap">
-          <span>{label}</span>
-          {shortcut && <Kbd>{shortcut}</Kbd>}
-        </Group>
-      }
-    >
-      <span className="tooltip-trigger-wrap">{children}</span>
+    <Tooltip position={side} multiline disabled={targetProps["aria-expanded"] === true}
+      events={{ hover: true, focus: true, touch: false }}
+      label={<span className="uya-hint">{label}{shortcut && <Kbd>{shortcut}</Kbd>}</span>}>
+      {child}
     </Tooltip>
   );
 }

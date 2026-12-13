@@ -66,7 +66,7 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
       }).catch((reason: unknown) => {
         if (searchIdRef.current === id) {
           setResponse(null);
-          setError(reason instanceof Error ? reason.message : "Search failed.");
+          setError(reason instanceof Error ? reason.message : "Не удалось выполнить поиск.");
         }
       }).finally(() => {
         if (searchIdRef.current === id) setLoading(false);
@@ -76,9 +76,9 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
   }, [api, caseSensitive, glob, query, regex, root, wholeWord]);
 
   return (
-    <section className="tool-pane" aria-label="Workspace code search">
+    <section className="tool-pane" aria-label="Поиск по коду проекта">
       <header className="tool-heading">
-        <h2>Search</h2>
+        <h2>Поиск</h2>
         {response && (
           <Badge size="xs" variant="outline" color="gray" ff="monospace">
             {response.engine}
@@ -89,7 +89,7 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
       {!root ? (
         <Stack align="center" justify="center" gap="xs" flex={1} p="md">
           <MagnifyingGlass size={22} weight="duotone" color="var(--muted)" aria-hidden="true" />
-          <Button variant="default" size="compact-xs" onClick={onChooseProject}>Open folder</Button>
+          <Button variant="default" size="compact-xs" onClick={onChooseProject}>Открыть папку</Button>
         </Stack>
       ) : (
         <>
@@ -97,8 +97,8 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
             <TextInput
               ref={inputRef}
               size="xs"
-              aria-label="Search workspace code"
-              placeholder="Search in project…"
+              aria-label="Поиск по файлам проекта"
+              placeholder="Найти в проекте…"
               leftSection={<MagnifyingGlass size={13} />}
               value={query}
               onChange={(event) => setQuery(event.currentTarget.value)}
@@ -107,8 +107,8 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
               <TextInput
                 size="xs"
                 style={{ flex: 1 }}
-                aria-label="Filter files by glob"
-                placeholder="Files glob (e.g. *.ts)"
+                aria-label="Маска файлов"
+                placeholder="Маска файлов, например *.ts"
                 value={glob}
                 onChange={(event) => setGlob(event.currentTarget.value)}
               />
@@ -116,9 +116,9 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
                 size="sm"
                 variant={caseSensitive ? "light" : "subtle"}
                 color={caseSensitive ? "brand" : "gray"}
-                aria-label="Match case"
+                aria-label="Учитывать регистр"
                 aria-pressed={caseSensitive}
-                title="Match case"
+                title="Учитывать регистр"
                 onClick={() => setCaseSensitive((v) => !v)}
               >
                 <Text size="10px" fw={700} ff="monospace">Aa</Text>
@@ -127,9 +127,9 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
                 size="sm"
                 variant={wholeWord ? "light" : "subtle"}
                 color={wholeWord ? "brand" : "gray"}
-                aria-label="Match whole word"
+                aria-label="Слова целиком"
                 aria-pressed={wholeWord}
-                title="Match whole word"
+                title="Слова целиком"
                 onClick={() => setWholeWord((v) => !v)}
               >
                 <Text size="10px" fw={700} ff="monospace">ab</Text>
@@ -138,9 +138,9 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
                 size="sm"
                 variant={regex ? "light" : "subtle"}
                 color={regex ? "brand" : "gray"}
-                aria-label="Use regular expression"
+                aria-label="Регулярное выражение"
                 aria-pressed={regex}
-                title="Use regular expression"
+                title="Регулярное выражение"
                 onClick={() => setRegex((v) => !v)}
               >
                 <Text size="10px" fw={700} ff="monospace">.*</Text>
@@ -149,8 +149,8 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
             {response && (
               <Group justify="space-between" gap={6} wrap="nowrap" aria-live="polite">
                 <Text size="11px" c="dimmed">
-                  {response.totalMatches} {response.totalMatches === 1 ? "match" : "matches"} in {response.files.length} {response.files.length === 1 ? "file" : "files"}
-                  {response.truncated ? " (capped)" : ""}
+                  Совпадений {response.totalMatches} · файлов {response.files.length}
+                  {response.truncated ? " · показана часть" : ""}
                 </Text>
                 {response.files.length > 0 && (
                   <Button
@@ -160,7 +160,7 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
                     leftSection={<Paperclip size={11} />}
                     onClick={() => onAttachFiles(response.files.slice(0, 10).map((file) => file.path))}
                   >
-                    Attach
+                    Прикрепить
                   </Button>
                 )}
               </Group>
@@ -171,9 +171,9 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
 
           <ScrollArea className="tool-scroll" type="auto">
             <Stack gap={4} p={6}>
-              {loading && <Text size="xs" c="dimmed" p="xs">Searching…</Text>}
+              {loading && <Text size="xs" c="dimmed" p="xs">Идёт поиск…</Text>}
               {!loading && response && response.files.length === 0 && (
-                <Text size="xs" c="dimmed" ta="center" py="md">No matches found.</Text>
+                <Text size="xs" c="dimmed" ta="center" py="md">Совпадений нет.</Text>
               )}
               {response?.files.map((file) => {
                 const isClosed = Boolean(collapsed[file.path]);
@@ -202,7 +202,7 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
                               key={`${match.line}:${match.column}:${idx}`}
                               className="search-match-row"
                               onClick={() => onOpenMatch(file.path, match.line)}
-                              aria-label={`Open ${file.path} line ${match.line}`}
+                              aria-label={`Открыть ${file.path}, строка ${match.line}`}
                             >
                               <Text size="10px" c="dimmed" ff="monospace" w={32} ta="right" style={{ flexShrink: 0 }}>
                                 {match.line}

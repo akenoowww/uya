@@ -54,7 +54,7 @@ function DirectoryRows(props: RowsProps) {
     void api("workspace.list", { path, workspacePath }).then((result) => {
       if (current) setEntries(result);
     }).catch((reason: unknown) => {
-      if (current) setError(reason instanceof Error ? reason.message : "Could not list this folder.");
+      if (current) setError(reason instanceof Error ? reason.message : "Не удалось прочитать папку.");
     });
     return () => { current = false; };
   }, [api, path, workspacePath, refreshKey, retry]);
@@ -64,13 +64,13 @@ function DirectoryRows(props: RowsProps) {
       <Group gap="xs" p="xs" role="alert">
         <Text size="xs" c="red">{error}</Text>
         <Button size="compact-xs" variant="subtle" color="brand" onClick={() => setRetry((value) => value + 1)}>
-          Retry
+          Повторить
         </Button>
       </Group>
     );
   }
-  if (!entries) return <Text size="xs" c="dimmed" p="xs" role="status">Loading files…</Text>;
-  if (!entries.length) return <Text size="xs" c="dimmed" p="xs">This folder is empty.</Text>;
+  if (!entries) return <Text size="xs" c="dimmed" p="xs" role="status">Загружаю файлы…</Text>;
+  if (!entries.length) return <Text size="xs" c="dimmed" p="xs">В папке пока нет файлов.</Text>;
 
   function toggleDirectory(dirPath: string) {
     setExpanded((current) => {
@@ -117,8 +117,8 @@ function DirectoryRows(props: RowsProps) {
                     size={18}
                     variant="subtle"
                     color="gray"
-                    aria-label={`New file in ${entry.path}`}
-                    title="New file here"
+                    aria-label={`Новый файл в ${entry.path}`}
+                    title="Создать файл здесь"
                     onClick={() => onMutate({ kind: "create-file", parentDir: entry.path })}
                   >
                     <FilePlus size={11} />
@@ -128,8 +128,8 @@ function DirectoryRows(props: RowsProps) {
                   size={18}
                   variant="subtle"
                   color="gray"
-                  aria-label={`Rename ${entry.path}`}
-                  title="Rename"
+                  aria-label={`Переименовать ${entry.path}`}
+                  title="Переименовать"
                   onClick={() => onMutate({ kind: "rename", entry })}
                 >
                   <PencilSimple size={11} />
@@ -138,8 +138,8 @@ function DirectoryRows(props: RowsProps) {
                   size={18}
                   variant="subtle"
                   color="red"
-                  aria-label={`Delete ${entry.path}`}
-                  title="Delete"
+                  aria-label={`Удалить ${entry.path}`}
+                  title="Удалить"
                   onClick={() => onMutate({ kind: "remove", entry })}
                 >
                   <Trash size={11} />
@@ -148,8 +148,8 @@ function DirectoryRows(props: RowsProps) {
               {!directory && (
                 <Checkbox
                   size="xs"
-                  aria-label={`Include ${entry.path} in prompt context`}
-                  title={`Include ${entry.path} in prompt context`}
+                  aria-label={`Прикрепить ${entry.path} к сообщению`}
+                  title={`Прикрепить ${entry.path} к сообщению`}
                   checked={selected}
                   onChange={() => onToggleContext(entry.path)}
                 />
@@ -211,46 +211,46 @@ export function ProjectExplorer({ root, onChooseProject, refreshKey = 0, ...prop
         setRefresh((value) => value + 1);
       }
     } catch (reason: unknown) {
-      setMutationError(reason instanceof Error ? reason.message : "File operation failed.");
+      setMutationError(reason instanceof Error ? reason.message : "Не удалось выполнить операцию с файлом.");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <section className="tool-pane" aria-label="Project explorer">
+    <section className="tool-pane" aria-label="Файлы проекта">
       <header className="tool-heading">
-        <h2>Explorer</h2>
+        <h2>Проводник</h2>
         <Group gap={2} wrap="nowrap">
           {root ? (
             <>
               <ActionIcon
                 size="sm"
                 onClick={() => openMutation({ kind: "create-file", parentDir: "" })}
-                aria-label="New file"
-                title="New file"
+                aria-label="Новый файл"
+                title="Новый файл"
               >
                 <FilePlus size={14} weight="duotone" />
               </ActionIcon>
               <ActionIcon
                 size="sm"
                 onClick={() => openMutation({ kind: "create-dir", parentDir: "" })}
-                aria-label="New folder"
-                title="New folder"
+                aria-label="Новая папка"
+                title="Новая папка"
               >
                 <FolderPlus size={14} weight="duotone" />
               </ActionIcon>
               <ActionIcon
                 size="sm"
                 onClick={() => setRefresh((value) => value + 1)}
-                aria-label="Refresh file tree"
-                title="Refresh file tree"
+                aria-label="Обновить список файлов"
+                title="Обновить список файлов"
               >
                 <ArrowClockwise size={13} />
               </ActionIcon>
             </>
           ) : (
-            <ActionIcon size="sm" onClick={onChooseProject} aria-label="Open project folder" title="Open project folder">
+            <ActionIcon size="sm" onClick={onChooseProject} aria-label="Открыть папку проекта" title="Открыть папку проекта">
               <FolderOpen size={15} weight="duotone" />
             </ActionIcon>
           )}
@@ -272,7 +272,7 @@ export function ProjectExplorer({ root, onChooseProject, refreshKey = 0, ...prop
       ) : (
         <Stack align="center" justify="center" gap="xs" flex={1} p="md">
           <FolderOpen size={22} weight="duotone" color="var(--muted)" />
-          <Button variant="default" size="compact-xs" onClick={onChooseProject}>Open folder</Button>
+          <Button variant="default" size="compact-xs" onClick={onChooseProject}>Открыть папку</Button>
         </Stack>
       )}
 
@@ -280,22 +280,22 @@ export function ProjectExplorer({ root, onChooseProject, refreshKey = 0, ...prop
         opened={Boolean(mutation)}
         onClose={() => !busy && setMutation(null)}
         title={
-          mutation?.kind === "create-file" ? "New file"
-            : mutation?.kind === "create-dir" ? "New folder"
-              : mutation?.kind === "rename" ? "Rename"
-                : mutation ? `Delete ${mutation.entry.name}?` : ""
+          mutation?.kind === "create-file" ? "Новый файл"
+            : mutation?.kind === "create-dir" ? "Новая папка"
+              : mutation?.kind === "rename" ? "Переименовать"
+                : mutation ? `Удалить ${mutation.entry.name}?` : ""
         }
         size="sm"
       >
         {mutation?.kind === "remove" ? (
           <>
             <Text size="xs" c="dimmed" mb="sm">
-              Permanently remove <code>{mutation.entry.path}</code> from disk?
+              Удалить <code>{mutation.entry.path}</code> с диска без возможности восстановления?
             </Text>
             {mutationError && <Text size="xs" c="red" mb="sm">{mutationError}</Text>}
             <Group justify="flex-end" gap="xs">
-              <Button variant="default" disabled={busy} onClick={() => setMutation(null)}>Cancel</Button>
-              <Button color="red" variant="light" loading={busy} onClick={() => void submitMutation()}>Delete</Button>
+              <Button variant="default" disabled={busy} onClick={() => setMutation(null)}>Отмена</Button>
+              <Button color="red" variant="light" loading={busy} onClick={() => void submitMutation()}>Удалить</Button>
             </Group>
           </>
         ) : (
@@ -303,7 +303,7 @@ export function ProjectExplorer({ root, onChooseProject, refreshKey = 0, ...prop
             <TextInput
               autoFocus
               size="xs"
-              label={mutation?.kind === "rename" ? "New relative path" : "Relative path"}
+              label={mutation?.kind === "rename" ? "Новый путь относительно проекта" : "Путь относительно проекта"}
               placeholder={mutation?.kind === "create-dir" ? "src/utils" : "src/example.ts"}
               value={inputValue}
               onChange={(event) => setInputValue(event.currentTarget.value)}
@@ -317,9 +317,9 @@ export function ProjectExplorer({ root, onChooseProject, refreshKey = 0, ...prop
             />
             {mutationError && <Text size="xs" c="red" mb="sm">{mutationError}</Text>}
             <Group justify="flex-end" gap="xs">
-              <Button variant="default" disabled={busy} onClick={() => setMutation(null)}>Cancel</Button>
+              <Button variant="default" disabled={busy} onClick={() => setMutation(null)}>Отмена</Button>
               <Button type="submit" color="brand" loading={busy} disabled={!inputValue.trim()}>
-                {mutation?.kind === "rename" ? "Rename" : "Create"}
+                {mutation?.kind === "rename" ? "Переименовать" : "Создать"}
               </Button>
             </Group>
           </form>

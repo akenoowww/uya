@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowClockwise, ArrowLeft, ArrowSquareOut, Check, CheckCircle, Circle, CircleHalf,
-  ClipboardText, Eye, FloppyDisk, GitBranch, Lightning, Link, LockSimple, MagnifyingGlass,
+  ChatCircle, ClipboardText, Eye, FloppyDisk, GitBranch, Lightning, Link, LockSimple, MagnifyingGlass,
   PencilSimple, Play, Plus, Robot, ShieldCheck, Stop, Trash, Wrench, X,
 } from "@phosphor-icons/react";
 import type {
@@ -10,6 +10,8 @@ import type {
 import { errorMessage, type Bridge } from "../bridge";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import { TaskLive } from "./TaskLive";
+import { RunTranscript } from "./Activity";
+import { taskChatText, taskTextFields } from "./taskText";
 import "./tasks.css";
 
 const lanes = [
@@ -137,7 +139,7 @@ function TaskEditor({ edit, board, actions, onSave, back, onDirty }: Panel & {
     <div className="ut-head">
       <button type="button" aria-label="Назад" disabled={busy} onClick={() => dirty ? setDiscard(true) : back()}><ArrowLeft /></button>
       <h2>{edit.previous ? "Редактирование" : "Новая задача"}</h2>
-      <button className="ut-primary" disabled={busy || !draft.title.trim()}><Check />Сохранить</button>
+      <button className="ut-primary" disabled={busy || !draft.title.trim() || draft.description.length > 8000}><Check />Сохранить</button>
     </div>
     {discard && <div className="ut-row" role="alert">
       Отменить несохранённые правки?
@@ -147,9 +149,11 @@ function TaskEditor({ edit, board, actions, onSave, back, onDirty }: Panel & {
     <div className="ut-split" inert={busy}>
       <section>
         <label>Название<input required maxLength={140} autoFocus placeholder="Что нужно сделать?" value={draft.title}
+          onFocus={(event) => { if (!edit.previous && !dirty) event.currentTarget.select(); }}
           onChange={(e) => change({ title: e.target.value })} /></label>
         <label>Описание<textarea rows={7} maxLength={8000} placeholder="Контекст, ограничения и критерии готовности"
           value={draft.description} onChange={(e) => change({ description: e.target.value })} /></label>
+        {draft.description.length > 8000 && <small className="ut-warn" role="alert">Сократите описание до 8 000 символов. Сейчас их {draft.description.length.toLocaleString("ru")}.</small>}
         {(!!slots.length || draft.arena) && <label>Рабочая папка<select value={selectedSlot} onChange={(e) => {
           change({ arena: arena && e.target.value ? { arenaId: arena.id, arenaSlotId: e.target.value } : undefined });
         }}>
@@ -260,7 +264,8 @@ function TaskDetail({ task, board, actions, edit, back, move, onClose }: {
   task: BoardTask; board: TaskBoardSnapshot; actions: Actions; edit: () => void; back: () => void;
   move: (task: BoardTask, column: TaskColumn) => void; onClose?: () => void;
 }) {
-  const { openHistory } = useWorkbench();
+  const { openHistory, insertInComposer } = useWorkbench();
+  const agentLayout = useWorkbenchState((s) => s.uiMode === "agent");
   const providers = useWorkbenchState((s) => s.providers);
   const arena = useWorkbenchState((s) => s.activeArena);
   const [intent, setIntent] = useState<{ action: "delete" | "start"; revision: number } | null>(null);
@@ -298,6 +303,12 @@ function TaskDetail({ task, board, actions, edit, back, move, onClose }: {
       <section>
         <h2>{task.title}</h2>
         {task.description && <p>{task.description}</p>}
+        {agentLayout && <div className="ut-row">
+          <button type="button" onClick={() => {
+            onClose?.();
+            insertInComposer(taskChatText(task));
+          }}><ChatCircle />Добавить в чат</button>
+        </div>}
         {!!task.dependsOn.length && <div className="ut-links">{task.dependsOn.map((id) => {
           const dependency = board.tasks.find((t) => t.id === id);
           return <div key={id}>{dependency?.column === "done" ? <CheckCircle /> : <LockSimple />}{dependency?.title}</div>;
@@ -348,12 +359,13 @@ function TaskDetail({ task, board, actions, edit, back, move, onClose }: {
           <div className="ut-row">
             <strong>{phases[s.phase]}</strong>
             <small>{s.providerId && names(providers, s.providerId)} {s.finishedAt && " · " + Math.ceil((s.finishedAt - s.startedAt) / 1000) + " с"}</small>
-            {s.runId && <button title="Открыть историю" aria-label="Открыть историю" onClick={() => {
+            {!agentLayout && s.runId && <button title="Открыть историю" aria-label="Открыть историю" onClick={() => {
               void openHistory(s.runId!);
               onClose?.();
             }}><ArrowSquareOut /></button>}
           </div>
           {s.status === "running" && s.runId && <TaskLive id={s.runId} />}
+          {agentLayout && s.runId && <RunTranscript id={s.runId} />}
           {s.summary && <details open={i === task.steps.length - 1 || undefined}><summary>Отчёт</summary><pre>{s.summary}</pre></details>}
         </div>)}
       </section>
@@ -368,6 +380,7 @@ export function TaskBoard({ onClose, onDirty }: Panel) {
 }
 
 function Board({ root, bridge, onClose, onDirty }: Panel & { root: string; bridge: Bridge }) {
+  const { store } = useWorkbench();
   const providers = useWorkbenchState((s) => s.providers);
   const command = useWorkbenchState((s) => s.verifyPresets[0]?.command);
   const [board, setBoard] = useState<TaskBoardSnapshot>({ tasks: [], templates: [], revision: -1 });
@@ -376,7 +389,16 @@ function Board({ root, bridge, onClose, onDirty }: Panel & { root: string; bridg
   const [readError, setReadError] = useState("");
   const pending = useRef(false);
   const generation = useRef(0);
-  const [editing, setEditing] = useState<Edit | null>(null);
+  const [editing, setEditing] = useState<Edit | null>(() => {
+    const seed = store.getState().taskSeed;
+    if (!seed || seed.workspacePath !== root) return null;
+    return { draft: {
+      ...taskTextFields(seed.text), dependsOn: [], workflow: preset("read-only", providers),
+    } };
+  });
+  useEffect(() => {
+    if (store.getState().taskSeed) store.setState({ taskSeed: null });
+  }, [store]);
   const [selected, setSelected] = useState("");
   const [search, setSearch] = useState("");
   const pointer = useRef<{ x: number; y: number; moved: boolean } | null>(null);

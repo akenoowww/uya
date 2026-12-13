@@ -9,11 +9,21 @@ export type * from "./integrations";
 
 export { isProtectedWorkspacePath } from "./workspace-file-policy";
 
+export const CONVERSATION_PAGE_SIZE = 12;
+
 export type EffortLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ExecutionMode = "isolated" | "read-only" | "agent";
 export type ToolKind = "read" | "search" | "edit" | "write" | "shell" | "fetch" | "other";
 export type ToolStatus = "running" | "done" | "error";
-export type ApprovalDecision = "allow_once" | "allow_session" | "reject";
+/** A remembered choice is only valid for the exact option the user picked in this request. */
+export type RememberedDecision = { kind: "allow_always" | "reject_always"; optionId: string };
+export type ApprovalDecision = "allow_once" | "allow_session" | "reject" | RememberedDecision;
+export type ApprovalSource = "user" | "policy" | "agent" | "cancel";
+/** A per-run choice. It never changes the workspace access level. */
+export type ApprovalPolicy = "ask" | "accept-edits" | "auto" | "allow-all";
+export function supportsNativeEditPolicy(providerId: string) {
+  return providerId === "antigravity" || providerId === "claude";
+}
 export type CapabilityDomain = "code" | "webdev" | "text" | "vision" | "search" | "audio" | "image" | "video";
 export type CapabilityOutputKind = "text" | "json" | "audio" | "image" | "video" | "file";
 
@@ -105,8 +115,24 @@ export interface ToolMeta {
 export interface ApprovalOption {
   id: string;
   label: string;
-  kind: "allow_once" | "allow_session" | "reject_once" | "reject_always";
+  kind: "allow_once" | "allow_session" | "reject_once" | RememberedDecision["kind"];
 }
+
+export interface AgentQuestion {
+  header?: string;
+  question: string;
+  options?: { label: string; description?: string }[];
+  allowCustom?: boolean;
+  multiple?: boolean;
+}
+
+export interface AgentInputRequest {
+  requestId: string;
+  runId: string;
+  createdAt: number;
+  questions: AgentQuestion[];
+}
+export type AgentAnswers = string[][] | null;
 
 export interface ApprovalRequest {
   requestId: string;
@@ -202,6 +228,10 @@ export interface RunInput {
   model?: string;
   effort?: EffortLevel;
   accessMode?: ExecutionMode;
+  approvalPolicy?: ApprovalPolicy;
+  cliAgent?: string;
+  planMode?: boolean;
+  nativeCommand?: string;
   includeWorkspaceMap?: boolean;
   activeFilePath?: string;
   arenaId?: string;
@@ -236,6 +266,8 @@ export interface RunFileChange {
 
 export interface RunSummary {
   id: string;
+  /** A snapshot in a fork is neither a new inference nor a resumable provider session. */
+  forkedFromRunId?: string;
   conversationId?: string;
   broadcastGroupId?: string;
   providerId: string;
@@ -243,6 +275,9 @@ export interface RunSummary {
   model?: string;
   effort?: EffortLevel;
   accessMode?: ExecutionMode;
+  approvalPolicy?: ApprovalPolicy;
+  cliAgent?: string;
+  planMode?: boolean;
   prompt: string;
   attachments?: RunAttachmentSummary[];
   status: RunStatus;
@@ -265,17 +300,44 @@ export interface RunSummary {
   promptVersion?: string;
 }
 
-export type RunEvent = { runId: string; seq: number } & (
+export interface PlanEntry {
+  text: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+export interface NativeCommand {
+  name: string;
+  description?: string;
+  hint?: string;
+}
+
+export interface NativeCatalog {
+  commands: NativeCommand[];
+  agents?: string[];
+  skills?: string[];
+}
+
+export type AgentUpdate =
+  | { type: "access_update"; accessMode: ExecutionMode }
+  | { type: "agent_plan"; entries: PlanEntry[] }
+  | ({ type: "native_commands" } & NativeCatalog)
+  | { type: "usage_update"; used: number; size: number; cost?: { amount: number; currency: string } };
+
+export type RunEventPayload =
+  | AgentUpdate
   | { type: "text" | "thinking"; text: string }
   | { type: "tool"; text: string; meta?: ToolMeta }
   | { type: "approval_request"; request: ApprovalRequest }
-  | { type: "approval_resolved"; requestId: string; decision: ApprovalDecision }
+  | { type: "approval_resolved"; requestId: string; decision: ApprovalDecision; source?: ApprovalSource }
+  | { type: "input_request"; request: AgentInputRequest }
+  | { type: "input_resolved"; requestId: string; answered: boolean }
   | { type: "artifact"; artifact: ArtifactItem }
   | { type: "synapse_call"; call: SynapseCallInfo }
   | { type: "mission_proposed"; mission: MissionPlan }
   | { type: "ui_command"; command: UiCommand }
-  | { type: "status"; run: RunSummary }
-);
+  | { type: "status"; run: RunSummary };
+
+export type RunEvent = { runId: string; seq: number } & RunEventPayload;
 
 export interface RunDetail {
   run: RunSummary;
@@ -530,6 +592,17 @@ export interface ConversationSummary {
   lastStatus: RunStatus;
 }
 
+export interface ConversationUsage {
+  runs: number;
+  input: number;
+  cached: number;
+  output: number;
+  measured: number;
+  priced: number;
+  amount: number;
+  total: number;
+}
+
 export interface ProviderUsageStats {
   providerId: string;
   providerName: string;
@@ -711,13 +784,15 @@ type Empty = Record<string, never>;
 
 export interface RpcMethods extends StudioRpc, TaskRpc, InspectorRpc, IntegrationsRpc {
   "providers.list": [{ refresh?: boolean }, Provider[]];
+  "providers.catalog": [{ providerId: string; workspacePath: string }, NativeCatalog];
   "providers.add": [CustomProviderInput, Provider];
   "providers.update": [CustomProviderInput & { id: string }, Provider];
   "providers.remove": [{ id: string }, null];
   "runs.start": [RunInput, RunSummary];
   "runs.get": [{ id: string }, RunDetail];
   "runs.list": [{ limit?: number; query?: string; workspacePath?: string | null }, RunSummary[]];
-  "runs.conversation": [{ id: string; workspacePath: string | null }, RunDetail[]];
+  "runs.conversation": [{ id: string; workspacePath: string | null; beforeRunId?: string }, RunDetail[]];
+  "runs.conversationUsage": [{ id: string; workspacePath: string | null }, ConversationUsage];
   "runs.conversations": [{ limit?: number; query?: string; workspacePath?: string | null }, ConversationSummary[]];
   "runs.fork": [{ conversationId: string; upToRunId?: string; workspacePath: string | null }, { conversationId: string; runs: RunDetail[] }];
   "runs.delete": [{ id: string }, null];
@@ -725,7 +800,8 @@ export interface RpcMethods extends StudioRpc, TaskRpc, InspectorRpc, Integratio
   "runs.renameConversation": [{ id: string; workspacePath: string | null; title: string }, { id: string; title: string }];
   "runs.usage": [{ days?: number }, UsageStats];
   "runs.cancel": [{ id: string }, null];
-  "runs.respondApproval": [{ runId: string; requestId: string; decision: ApprovalDecision }, null];
+  "runs.respondApproval": [{ runId: string; requestId: string; decision: ApprovalDecision }, RunEvent];
+  "runs.respondInput": [{ runId: string; requestId: string; answers: AgentAnswers }, RunEvent];
   "runs.closeSession": [{ conversationId: string; workspacePath: string | null }, null];
   "runs.getRules": [Empty, RoutingRule[]];
   "runs.setRules": [{ rules: RoutingRule[] }, RoutingRule[]];

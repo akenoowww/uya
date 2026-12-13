@@ -3,10 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 import type {
-  ApprovalDecision, ArtifactItem, CapabilityDomain, ConversationMessage, EffortLevel, ExecutionMode, FileAttachment,
+  AgentAnswers, AgentQuestion, ApprovalDecision, ApprovalSource, ArtifactItem, CapabilityDomain, ConversationMessage, EffortLevel, ExecutionMode, FileAttachment,
   MediaAttachment, OriginActor, Provider, RunAttachmentSummary, RunDetail, RunEvent, RunInput, RunSummary, TextContext,
   WorkbenchSnapshot,
 } from "@ide/protocol";
+import { supportsNativeEditPolicy } from "@ide/protocol";
 import type { CapabilityHub } from "./capability-hub";
 import type { CapabilityMatrixEngine } from "./capability-matrix";
 import type { CheckpointManager } from "./checkpoints";
@@ -14,6 +15,8 @@ import { CONVERSATION_HISTORY_LIMIT, conversationMessages } from "./conversation
 import { GEMINI_ISOLATED_MEDIA_ERROR } from "./gemini";
 import { gitDiff } from "./git";
 import { projectMemoryContext } from "./studio";
+import { reviewApproval } from "./approval-review";
+import { AttemptDeadline } from "./attempt-deadline";
 import { estimateRunCostUsd, History, type RunEventPayload } from "./history";
 import { writeMcpBridgeSpec } from "./mcp-stdio";
 import { WorkspaceTurnLock, type MissionCoordinator } from "./missions";
@@ -44,7 +47,6 @@ const MAX_TEAM_ROOM_ENTRIES = 16;
 const MAX_CONTEXT_BYTES = 256 * 1024;
 const MAX_TEXT_CHARS = 1_000_000;
 const MAX_RAW_CHARS = 2_000_000;
-const ATTEMPT_TIMEOUT_MS = 300_000;
 const MAX_ATTACHED_DIFF_CHARS = 48_000;
 const MAX_IMAGE_PATHS = 64;
 const MAX_IMAGE_ARTIFACTS = 16;
@@ -320,6 +322,10 @@ function extractFinalAttemptText(detail: RunDetail | undefined): string {
 }
 
 export interface SynapseRuntimeDeps {
+  board?: {
+    list: (workspace: string) => Promise<Array<{ id: string; title: string; column: string }>>;
+    create: (workspace: string, title: string, description: string) => Promise<{ id: string; title: string; column: string }>;
+  };
   mcpUrl: () => string | undefined;
   broker: SynapseBroker;
   matrix: CapabilityMatrixEngine;
@@ -351,13 +357,17 @@ type ActiveRun = {
 
 type PendingApproval = {
   runId: string;
+  options: AdapterApprovalPrompt["options"];
   resolve: (decision: ApprovalDecision) => void;
 };
 
 type ExecutionContext = {
+  nativeCommand?: { name: string; original: string; providerId: string };
   workspacePath?: string;
   workingDirectory?: string;
   accessMode: ExecutionMode;
+  reviewUsage?: Usage;
+  deadline?: AttemptDeadline;
   arena?: ArenaRunScope;
   createCheckpoint?: boolean;
   synapseEnabled?: boolean;
@@ -383,6 +393,11 @@ type TeamRoomEntry = {
 export class Runs {
   private readonly active = new Map<string, ActiveRun>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
+  private readonly pendingInputs = new Map<string, {
+    runId: string;
+    questions: AgentQuestion[];
+    resolve: (answers: AgentAnswers) => void;
+  }>();
   private readonly teamRooms = new Map<string, TeamRoomEntry[]>();
   private readonly workspaceLock = new WorkspaceTurnLock();
   private closing = false;
@@ -432,7 +447,8 @@ export class Runs {
         ...attachment, path: await canonicalAttachmentPath(attachment.path),
       }))),
     ]);
-    const accessMode = normalizeExecutionMode(input.accessMode) ?? (input.arenaId || internal?.parentArena ? "agent" : "isolated");
+    const requested = normalizeExecutionMode(input.accessMode) ?? (input.arenaId || internal?.parentArena ? "agent" : "isolated");
+    const accessMode = input.planMode && requested === "agent" ? "read-only" : requested;
     const context = [...rules, ...files, ...(input.attachments ?? [])];
     if (selection) context.push(selection);
     if (cwd !== this.workspace.path) {
@@ -469,6 +485,10 @@ export class Runs {
     if (!first) {
       throw new RpcError(-32602, mediaAttachmentError(preferred, media, accessMode) ?? "The route does not support these attachments.");
     }
+    const approvalPolicy = accessMode === "agent" && cwd && !internal?.depth && !input.originActor
+      && (input.approvalPolicy === "allow-all" || input.approvalPolicy === "auto"
+        || (input.approvalPolicy === "accept-edits" && supportsNativeEditPolicy(first.id)))
+      ? input.approvalPolicy : undefined;
     const selectedModel = first.id === primaryId && (input.providerId === undefined || input.providerId === first.id)
       ? input.model : undefined;
     if (first.kind === "runtime" && first.models && selectedModel && !first.models.includes(selectedModel)) {
@@ -535,7 +555,10 @@ export class Runs {
       ...(selection ? [contextAttachmentSummary(selection)] : []),
     ];
     const userPrompt = input.prompt.trim() ? input.prompt : "";
-    const prompt = promptWithContext(userPrompt || "Analyze the attached files.", context, fileAttachments);
+    const taskPrompt = userPrompt || "Analyze the attached files.";
+    const prompt = promptWithContext(input.planMode
+      ? "Plan only. Inspect available context and propose a concise actionable plan in the user's language. Do not edit files, execute changes or delegate mutations.\n\n" + taskPrompt
+      : taskPrompt, context, fileAttachments);
     const earlier = input.conversationId && !arenaScope
       ? this.history.conversation(input.conversationId, cwd, CONVERSATION_HISTORY_LIMIT, true)
       : [];
@@ -549,6 +572,10 @@ export class Runs {
       model: selectedModel ?? automaticModel(first),
       effort: input.effort,
       accessMode,
+      ...(approvalPolicy && { approvalPolicy }),
+      ...(input.planMode && { planMode: true }),
+      ...(input.cliAgent && accessMode !== "isolated" && ["claude", "antigravity"].includes(first.id)
+        ? { cliAgent: input.cliAgent } : {}),
       arenaId: arenaScope?.arenaId,
       arenaSlotId: arenaScope?.arenaSlotId,
       ...(input.originActor ? { originActor: input.originActor } : {}),
@@ -561,6 +588,9 @@ export class Runs {
     this.publish(this.history.create(run, { ...input, arenaId: run.arenaId, arenaSlotId: run.arenaSlotId, prompt, fileAttachments }, cwd));
 
     const execContext: ExecutionContext = {
+      nativeCommand: input.nativeCommand && !internal?.depth && !input.originActor && input.mode === "manual"
+        && accessMode !== "isolated" && userPrompt.split(/\s/, 1)[0] === "/" + input.nativeCommand
+        ? { name: input.nativeCommand, original: userPrompt, providerId: first.id } : undefined,
       workspacePath: cwd,
       workingDirectory,
       accessMode,
@@ -631,17 +661,68 @@ export class Runs {
     this.active.get(id)?.controller.abort();
   }
 
-  respondApproval(runId: string, requestId: string, decision: ApprovalDecision) {
+  respondApproval(runId: string, requestId: string, decision: ApprovalDecision, source: ApprovalSource = "user") {
     const pending = this.pendingApprovals.get(requestId);
     if (!pending || pending.runId !== runId) {
-      throw new RpcError(-32004, "Approval request not found or already resolved.");
+      throw new RpcError(-32004, "Этот запрос уже закрыт или задача остановлена.");
     }
+    const supported = typeof decision === "string"
+      ? decision === "reject" || pending.options.some((option) => option.kind === decision)
+      : source === "user" && pending.options.some((o) => o.kind === decision.kind && o.id === decision.optionId);
+    if (!supported || (source !== "user" && decision !== "reject" && decision !== "allow_once")) {
+      throw new RpcError(-32602, "Такого варианта разрешения у этого инструмента нет.");
+    }
+    const event = this.history.append(runId, { type: "approval_resolved", requestId, decision, source });
     this.pendingApprovals.delete(requestId);
-    this.event(runId, { type: "approval_resolved", requestId, decision });
     pending.resolve(decision);
+    this.publish(event);
+    return event;
+  }
+
+  respondInput(runId: string, requestId: string, answers: AgentAnswers) {
+    const pending = this.pendingInputs.get(requestId);
+    if (!pending || pending.runId !== runId) throw new RpcError(-32004, "Этот вопрос уже закрыт.");
+    if (answers && (answers.length !== pending.questions.length || answers.some((values, i) => {
+      const q = pending.questions[i];
+      return !values.length || (!q.multiple && values.length !== 1) || values.length !== new Set(values).size
+        || values.some((value) => !value.trim() || value.length > 4096 ||
+          (q.options?.length && !q.allowCustom && !q.options.some((o) => o.label === value)));
+    }))) throw new RpcError(-32602, "Проверьте ответы на вопросы.");
+    // The CLI needs the response. The activity log only needs to know the question is closed.
+    const event = this.history.append(runId, { type: "input_resolved", requestId, answered: !!answers });
+    this.pendingInputs.delete(requestId);
+    pending.resolve(answers);
+    this.publish(event);
+    return event;
+  }
+
+  private createInputHandler(runId: string, ctx: ExecutionContext, attempt: AbortSignal) {
+    if (ctx.depth) return undefined;
+    return (questions: AgentQuestion[], cancelled?: AbortSignal): Promise<AgentAnswers> => {
+      const signal = cancelled ? AbortSignal.any([attempt, cancelled]) : attempt;
+      if (signal.aborted || !questions.length || questions.length > 8
+        || questions.some((q) => !q.question.trim() || (q.options?.length ?? 0) > 12)
+        || JSON.stringify(questions).length > 48_000) return Promise.resolve(null);
+      const requestId = crypto.randomUUID().replaceAll("-", "");
+      return new Promise((resolve) => {
+        const resume = ctx.deadline?.pauseForApproval();
+        const onAbort = () => {
+          if (this.pendingInputs.has(requestId)) this.respondInput(runId, requestId, null);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        this.pendingInputs.set(requestId, { runId, questions, resolve: (answers) => {
+          signal.removeEventListener("abort", onAbort);
+          resume?.();
+          resolve(answers);
+        } });
+        this.event(runId, { type: "input_request", request: { runId, requestId, questions, createdAt: Date.now() } });
+      });
+    };
   }
 
   async closeSession(conversationId: string, workspace: string | undefined) {
+    // Opening another chat is not a request to kill an active ACP process.
+    if ([...this.active.values()].some((item) => item.conversationId === conversationId && item.workspace === workspace)) return;
     this.history.clearProviderSessions(workspace, conversationId);
     await this.providers.closeSession(conversationScopeKey(workspace, conversationId));
   }
@@ -675,8 +756,7 @@ export class Runs {
   async shutdown() {
     this.closing = true;
     for (const [requestId, pending] of this.pendingApprovals) {
-      this.pendingApprovals.delete(requestId);
-      pending.resolve("reject");
+      this.respondApproval(pending.runId, requestId, "reject", "cancel");
     }
     const runs = [...this.active.values()];
     for (const { controller } of runs) controller.abort();
@@ -689,27 +769,54 @@ export class Runs {
   }
 
   private rejectApprovalsForRun(runId: string) {
+    for (const [requestId, pending] of this.pendingInputs) {
+      if (pending.runId === runId) this.respondInput(runId, requestId, null);
+    }
     for (const [requestId, pending] of this.pendingApprovals) {
       if (pending.runId !== runId) continue;
-      this.pendingApprovals.delete(requestId);
-      pending.resolve("reject");
+      this.respondApproval(runId, requestId, "reject", "cancel");
     }
   }
 
-  private createApprovalHandler(runId: string, signal: AbortSignal) {
-    return (prompt: AdapterApprovalPrompt): Promise<ApprovalDecision> => {
-      if (signal.aborted) return Promise.resolve("reject");
+  private createApprovalHandler(run: RunSummary, provider: Provider, ctx: ExecutionContext, parent: AbortSignal) {
+    const runId = run.id;
+    const policy = ctx.accessMode === "agent" && !ctx.depth ? run.approvalPolicy : undefined;
+    return async (prompt: AdapterApprovalPrompt, cancelled?: AbortSignal): Promise<ApprovalDecision> => {
+      const signal = cancelled ? AbortSignal.any([parent, cancelled]) : parent;
+      if (signal.aborted) return "reject";
       const requestId = crypto.randomUUID().replaceAll("-", "");
+      let automatic: ApprovalDecision | undefined;
+      // Never turn a single-use approval into a persistent grant inside the CLI.
+      if (!prompt.manualOnly && prompt.options.some((option) => option.kind === "allow_once")) {
+        if (policy === "allow-all") automatic = "allow_once";
+        if (policy === "auto") {
+          const tool = { id: "review-" + requestId, name: "approval_review", kind: "other" as const };
+          this.event(runId, { type: "tool", text: "Агент проверяет действие", meta: { ...tool, status: "running" } });
+          const review = await reviewApproval(provider, run, prompt, signal, (request) => this.providers.run(request));
+          if (signal.aborted) return "reject";
+          automatic = review.decision;
+          if (review.usage) {
+            const usage = ctx.reviewUsage ??= {};
+            for (const key of ["inputTokens", "cachedInputTokens", "outputTokens"] as const) {
+              if (review.usage[key] !== undefined) usage[key] = (usage[key] ?? 0) + review.usage[key];
+            }
+          }
+          const text = automatic === "allow_once" ? "Агент разрешил действие"
+            : automatic === "reject" ? "Агент отклонил действие" : "Требуется ваше решение";
+          this.event(runId, { type: "tool", text, meta: { ...tool, status: "done", output: prompt.command ?? prompt.title } });
+        }
+      }
       return new Promise<ApprovalDecision>((resolve) => {
+        const resume = ctx.deadline?.pauseForApproval();
         const onAbort = () => {
-          if (!this.pendingApprovals.delete(requestId)) return;
-          this.event(runId, { type: "approval_resolved", requestId, decision: "reject" });
-          resolve("reject");
+          if (this.pendingApprovals.has(requestId)) this.respondApproval(runId, requestId, "reject", "cancel");
         };
         signal.addEventListener("abort", onAbort, { once: true });
         this.pendingApprovals.set(requestId, {
           runId,
+          options: prompt.options,
           resolve: (decision) => {
+            resume?.();
             signal.removeEventListener("abort", onAbort);
             resolve(decision);
           },
@@ -729,6 +836,9 @@ export class Runs {
             createdAt: Date.now(),
           },
         });
+        if (automatic && this.pendingApprovals.has(requestId)) {
+          this.respondApproval(runId, requestId, automatic, policy === "auto" ? "agent" : "policy");
+        }
       });
     };
   }
@@ -747,7 +857,7 @@ export class Runs {
       return updated;
     } catch (error) {
       if (error instanceof WorkspaceError && error.code === "LIMIT") {
-        this.event(run.id, { type: "tool", text: "Skipped automatic checkpoint: workspace exceeds snapshot limit." });
+        this.event(run.id, { type: "tool", text: "Проект слишком большой для автоматического снимка. Откат этого запуска недоступен." });
         return run;
       }
       throw error;
@@ -1024,7 +1134,11 @@ export class Runs {
       }
     };
 
+    const board = !isolated && !ctx.depth && !ctx.arena && ctx.workspacePath ? synapse.board : undefined;
     const session = synapse.broker.registerSession({
+      listTasks: board ? () => board.list(ctx.workspacePath!) : undefined,
+      createTask: board && ctx.accessMode === "agent" ? (title, description) =>
+        board.create(ctx.workspacePath!, title, description) : undefined,
       runId: run.id,
       providerId: provider.id,
       workspacePath: ctx.workspacePath ?? null,
@@ -1059,7 +1173,7 @@ export class Runs {
       emitSynapseCall: (call) => this.event(run.id, { type: "synapse_call", call }),
       emitArtifact: (artifact) => this.event(run.id, { type: "artifact", artifact }),
       emitMissionProposed: (mission) => this.event(run.id, { type: "mission_proposed", mission }),
-      requestApproval: isolated ? undefined : this.createApprovalHandler(run.id, signal),
+      requestApproval: isolated ? undefined : this.createApprovalHandler(run, provider, ctx, signal),
       runVerify: (command) => track(runVerify(command)),
       consultSpecialist,
       runRedTeam: async (redTeamInput) => {
@@ -1160,8 +1274,12 @@ export class Runs {
   ): Promise<Usage> {
     const providerMode = effectiveProviderMode(provider, ctx.accessMode);
     const conversationKey = ctx.arena || !run.conversationId ? undefined : conversationScopeKey(ctx.workspacePath, run.conversationId);
+    const approvalPolicy = providerMode === "agent" ? run.approvalPolicy : undefined;
+    const cliAgent = providerMode !== "isolated" ? run.cliAgent : undefined;
+    const sessionProvider = approvalPolicy || cliAgent || run.planMode
+      ? JSON.stringify([provider.id, approvalPolicy, cliAgent, !!run.planMode]) : provider.id;
     const savedSessionId = run.conversationId && !ctx.arena && provider.supportsPersistentSession
-      ? this.history.getProviderSession(ctx.workspacePath, run.conversationId, provider.id, providerMode)
+      ? this.history.getProviderSession(ctx.workspacePath, run.conversationId, sessionProvider, providerMode)
       : undefined;
 
     const synapse = this.synapse;
@@ -1175,6 +1293,7 @@ export class Runs {
     let hasNativeMcp = false;
     let awarenessHeader = "";
 
+    ctx = { ...ctx, reviewUsage: {} };
     try {
       if (useSynapse && synapse) {
         const mcpUrl = synapse.mcpUrl();
@@ -1212,6 +1331,7 @@ export class Runs {
             teamRoster,
             teamCapabilities: nativeTeamCapabilities(teamProviders),
             parentAccessMode: providerMode,
+            taskBoard: !!synapse.board && !!ctx.workspacePath && !ctx.arena && providerMode !== "isolated",
           });
         }
       }
@@ -1228,15 +1348,18 @@ export class Runs {
         return this.providers.run({
           provider,
           prompt: effectivePrompt,
+          nativeCommand: ctx.nativeCommand?.providerId === provider.id && providerMode !== "isolated" ? ctx.nativeCommand : undefined,
           model: run.model,
           effort: run.effort,
           accessMode: providerMode,
+          approvalPolicy, cliAgent, planMode: run.planMode,
           workspacePath: ctx.workspacePath,
           workingDirectory: providerMode === "isolated" ? undefined : ctx.workingDirectory,
           conversationKey,
           providerSessionId,
           mcpServers,
-          requestApproval: providerMode === "agent" ? this.createApprovalHandler(run.id, attempt) : undefined,
+          requestApproval: providerMode === "agent" ? this.createApprovalHandler(run, provider, ctx, attempt) : undefined,
+          requestInput: providerMode !== "isolated" ? this.createInputHandler(run.id, ctx, attempt) : undefined,
           signal: attempt,
           output,
           messages: effectiveMessages,
@@ -1249,14 +1372,15 @@ export class Runs {
       try {
         usage = await invoke(savedSessionId);
         if (usage.providerSessionId && run.conversationId && !ctx.arena && provider.supportsPersistentSession) {
-          this.history.saveProviderSession(ctx.workspacePath, run.conversationId, provider.id, providerMode, usage.providerSessionId);
+          this.history.saveProviderSession(ctx.workspacePath, run.conversationId, sessionProvider, providerMode, usage.providerSessionId);
         }
       } catch (error) {
-        if (savedSessionId && !attempt.aborted && !hasEmittedText() && provider.id !== "antigravity" && run.conversationId) {
+        if (savedSessionId && !attempt.aborted && !ctx.deadline?.acted && !hasEmittedText()
+          && provider.id !== "antigravity" && run.conversationId) {
           this.history.clearProviderSessions(ctx.workspacePath, run.conversationId);
           usage = await invoke(undefined);
           if (usage.providerSessionId && provider.supportsPersistentSession) {
-            this.history.saveProviderSession(ctx.workspacePath, run.conversationId, provider.id, providerMode, usage.providerSessionId);
+            this.history.saveProviderSession(ctx.workspacePath, run.conversationId, sessionProvider, providerMode, usage.providerSessionId);
           }
         } else {
           throw error;
@@ -1368,12 +1492,14 @@ export class Runs {
             model: run.model,
             effort: run.effort,
             accessMode: providerMode,
+            approvalPolicy, cliAgent, planMode: run.planMode,
             workspacePath: ctx.workspacePath,
             workingDirectory: providerMode === "isolated" ? undefined : ctx.workingDirectory,
             conversationKey,
             providerSessionId: activeSessionId,
             mcpServers: undefined,
-            requestApproval: providerMode === "agent" ? this.createApprovalHandler(run.id, attempt) : undefined,
+            requestApproval: providerMode === "agent" ? this.createApprovalHandler(run, provider, ctx, attempt) : undefined,
+            requestInput: providerMode !== "isolated" ? this.createInputHandler(run.id, ctx, attempt) : undefined,
             signal: attempt,
             output,
             messages: roundMessages,
@@ -1386,11 +1512,17 @@ export class Runs {
             providerSessionId: followUpUsage.providerSessionId ?? usage.providerSessionId,
           };
           if (usage.providerSessionId && run.conversationId && !ctx.arena && provider.supportsPersistentSession) {
-            this.history.saveProviderSession(ctx.workspacePath, run.conversationId, provider.id, providerMode, usage.providerSessionId);
+            this.history.saveProviderSession(ctx.workspacePath, run.conversationId, sessionProvider, providerMode, usage.providerSessionId);
           }
         }
       }
 
+      if (ctx.reviewUsage) {
+        usage = { ...usage };
+        for (const key of ["inputTokens", "cachedInputTokens", "outputTokens"] as const) {
+          if (ctx.reviewUsage[key] !== undefined) usage[key] = (usage[key] ?? 0) + ctx.reviewUsage[key];
+        }
+      }
       return usage;
     } finally {
       await synapseSession?.close();
@@ -1438,7 +1570,7 @@ export class Runs {
             result.changedFiles = await this.checkpoints.finalizeRun(result.checkpointId, ctx.workspacePath);
           } catch {
             // Missing or unsafe snapshots must not turn a completed provider call into a retry.
-            this.event(result.id, { type: "tool", text: "Could not verify this run's file changes. Undo is unavailable." });
+            this.event(result.id, { type: "tool", text: "Не удалось проверить изменения файлов. Откат этого запуска недоступен." });
           }
         }
         this.event(result.id, { type: "status", run: result });
@@ -1454,8 +1586,10 @@ export class Runs {
             providerId: provider.id,
             providerName: provider.name,
             model: automaticModel(provider),
+            approvalPolicy: undefined,
+            cliAgent: undefined,
           };
-          this.event(run.id, { type: "tool", text: `Switching to ${provider.name}.` });
+          this.event(run.id, { type: "tool", text: `Переключение на ${provider.name}.` });
           this.event(run.id, { type: "status", run });
         }
 
@@ -1465,15 +1599,33 @@ export class Runs {
         const inspectImageWorkspace = ctx.specialistDomain === "image" && ctx.accessMode === "agent";
         const imagePaths = new Map<string, boolean>();
         const imageStartedAt = Date.now();
-        const timeout = AbortSignal.timeout(ATTEMPT_TIMEOUT_MS);
+        const deadline = new AttemptDeadline();
+        const timeout = deadline.signal;
         const attempt = AbortSignal.any([signal, timeout]);
         let attemptTextChars = 0;
         const attemptTextChunks: string[] = [];
         const failedTools = new Map<string, string>();
         let emittedArtifactsCount = 0;
+        const latestUpdates = new Map<string, string>();
         const output: AdapterOutput = {
+          activity: () => { if (!attempt.aborted) deadline.touch(); },
+          submitted: () => {
+            deadline.acted = true;
+            deadline.touch();
+          },
+          update: (update) => {
+            if (attempt.aborted) return;
+            const serialized = JSON.stringify(update);
+            if (serialized === latestUpdates.get(update.type)) return;
+            deadline.touch();
+            if (textChars + serialized.length > MAX_TEXT_CHARS) return;
+            textChars += serialized.length;
+            latestUpdates.set(update.type, serialized);
+            this.event(run.id, update);
+          },
           emit: (type, text, meta) => {
-            if (!text) return;
+            if (!text || attempt.aborted) return;
+            deadline.touch();
             textChars += text.length;
             if (type === "text") {
               attemptTextChars += text.length;
@@ -1484,6 +1636,7 @@ export class Runs {
               run = { ...run, ttftMs: Math.round(performance.now() - attemptStartedAt) };
             }
             if (type === "tool") {
+              deadline.acted = true;
               const toolKey = meta?.id ?? meta?.name ?? text;
               if (meta?.status === "error") {
                 failedTools.set(toolKey, meta.output ?? text);
@@ -1511,13 +1664,13 @@ export class Runs {
             run,
             prompt,
             messages,
-            ctx,
+            { ...ctx, deadline },
             attempt,
             output,
             () => attemptTextChars > 0,
             () => attemptTextChunks.join(""),
           );
-          signal.throwIfAborted();
+          attempt.throwIfAborted();
           if (imageWorkspace && (imagePaths.size || inspectImageWorkspace)) {
             const artifacts = await workspaceImageArtifacts(
               imageWorkspace, imagePaths, imageStartedAt, inspectImageWorkspace ? attemptTextChunks.join("") : undefined,
@@ -1560,10 +1713,12 @@ export class Runs {
           return;
         } catch (error) {
           if (signal.aborted) break;
-          const message = timeout.aborted ? "The provider timed out."
+          const message = timeout.aborted ? (deadline.expiredWaiting
+            ? "Время ожидания ответа истекло. Запрос закрыт. Повторите задачу, когда будете готовы."
+            : "Провайдер не передавал события 5 минут. Проверьте подключение или продолжите в CLI.")
             : error instanceof AdapterError ? error.message
             : "The structured provider could not be started.";
-          if (index + 1 < targets.length && textChars <= MAX_TEXT_CHARS) {
+          if (!deadline.acted && index + 1 < targets.length && textChars <= MAX_TEXT_CHARS) {
             this.event(run.id, { type: "tool", text: message });
             continue;
           }
@@ -1576,6 +1731,8 @@ export class Runs {
             finishedAt: Date.now(),
           });
           return;
+        } finally {
+          deadline.stop();
         }
       }
       await finish({ ...run, status: "cancelled", finishedAt: Date.now() });

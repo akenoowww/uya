@@ -1,15 +1,33 @@
+import type { NativeCommand } from "@ide/protocol";
+import { browserOnly } from "./bridge";
+
 export interface SlashCommand {
   name: string;
   aliases?: readonly string[];
   usage: string;
   description: string;
   takesArg?: boolean;
+  agentLayout?: boolean;
+  native?: boolean;
 }
 
-export const SLASH_COMMANDS: readonly SlashCommand[] = [
+const allCommands: readonly SlashCommand[] = [
   { name: "new", aliases: ["clear"], usage: "/new", description: "Начать новый чат и сбросить активную сессию" },
   { name: "attach", aliases: ["file", "upload"], usage: "/attach", description: "Прикрепить файлы, скриншоты или PDF с диска" },
-  { name: "mode", usage: "/mode <isolated|explore|agent>", description: "Переключить режим доступа (Авто, Только чтение, Изолированно)", takesArg: true },
+  { name: "mode", usage: "/mode [isolated|plan|read-only|agent|edits|auto|all]", description: "Выбрать режим чата", takesArg: true },
+  { name: "plan", usage: "/plan [on|off]", description: "Планирование без изменения файлов", takesArg: true },
+  { name: "permissions", aliases: ["approvals"], usage: "/permissions [ask|edits|auto|all]", description: "Открыть меню режимов чата", takesArg: true },
+  { name: "cli", usage: "/cli [провайдер|resume|new]", description: "Открыть интерактивный CLI модели", takesArg: true },
+  { name: "agent", aliases: ["agents"], usage: "/agent [имя|default]", description: "Выбор агента CLI", takesArg: true, agentLayout: true },
+  { name: "skills", usage: "/skills", description: "Выбрать навык из проекта или CLI", agentLayout: true },
+  { name: "commands", usage: "/commands", description: "Команды текущего CLI", agentLayout: true },
+  { name: "context", aliases: ["usage", "cost"], usage: "/context", description: "Вложения и расход токенов", agentLayout: true },
+  { name: "compact", usage: "/compact", description: "Перенести выжимку переписки в новый чат", agentLayout: true },
+  { name: "resume", aliases: ["sessions"], usage: "/resume", description: "Продолжить чат из истории", agentLayout: true },
+  { name: "fork", usage: "/fork", description: "Создать ветку текущего чата", agentLayout: true },
+  { name: "task", aliases: ["tasks", "board"], usage: "/task [описание]", description: "Открыть доску или подготовить новую задачу", takesArg: true },
+  { name: "activity", usage: "/activity", description: "Запуски агентов и ожидающие решения" },
+  { name: "memory", usage: "/memory", description: "Память проекта" },
   { name: "model", usage: "/model <version>", description: "Переключить модель (или /model auto)", takesArg: true },
   { name: "effort", usage: "/effort <level>", description: "Глубина рассуждений (auto, minimal, low, medium, high, xhigh, max)", takesArg: true },
   { name: "provider", usage: "/provider <name>", description: "Переключить основного провайдера", takesArg: true },
@@ -34,15 +52,26 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "shortcuts", aliases: ["help"], usage: "/shortcuts", description: "Показать горячие клавиши и команды" },
 ];
 
-export function matchSlashSuggestions(input: string): SlashCommand[] {
-  if (!input.startsWith("/") || input.includes("\n")) return [];
-  const token = input.slice(1).split(/\s+/)[0].toLowerCase();
-  if (input.includes(" ")) {
-    return SLASH_COMMANDS.filter((cmd) => cmd.takesArg && (cmd.name === token || cmd.aliases?.includes(token)));
-  }
-  return SLASH_COMMANDS.filter((cmd) =>
-    cmd.name.startsWith(token) || Boolean(cmd.aliases?.some((alias) => alias.startsWith(token))),
-  );
+export const SLASH_COMMANDS = browserOnly ? allCommands
+  .filter(({ name }) => ["attach", "prompts", "shortcuts", "new"].includes(name))
+  .map((item) => {
+    if (item.name === "attach") return { ...item, description: "Вставить содержимое текстового файла" };
+    if (item.name === "new") return { ...item, description: "Открыть пустой черновик" };
+    return item;
+  }) : allCommands;
+
+export function matchSlashSuggestions(input: string, native: readonly NativeCommand[] = [], agentLayout = true): SlashCommand[] {
+  // Once the user starts an argument, Tab and arrows belong to the editor or @file picker.
+  if (!input.startsWith("/") || /\s/.test(input)) return [];
+  const token = input.slice(1).toLowerCase();
+  const local = SLASH_COMMANDS.filter((cmd) => agentLayout || !cmd.agentLayout);
+  const available = native.filter(({ name }) => !SLASH_COMMANDS.some((cmd) => cmd.name === name || cmd.aliases?.includes(name)))
+    .map(({ name, description, hint }) => ({
+      name, usage: "/" + name + (hint ? " " + hint : ""), description: description || "Команда CLI", native: true, takesArg: true,
+    }));
+  return [...local, ...available].filter((cmd: SlashCommand) =>
+    cmd.name.startsWith(token) || Boolean(cmd.aliases?.some((alias) => alias.startsWith(token)))
+  ).sort((a, b) => Number(b.name === token) - Number(a.name === token));
 }
 
 export function parseSlashInvocation(input: string): { command: SlashCommand; arg: string } | null {

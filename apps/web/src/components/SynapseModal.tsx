@@ -857,7 +857,7 @@ function AddCapabilityForm({ disabled, onSave }: { disabled: boolean; onSave: (p
             <TextInput size="xs" name="secretKeys" label="Имена ключей (если нужны)" description="Через запятую, например MY_API_KEY" disabled={disabled} />
             {error && <Alert color="red" variant="light" role="alert">{error}</Alert>}
             {added && !saving && !error && <Text size="xs" c="var(--uya-positive)" role="status">Добавлено: {added.name}.</Text>}
-            <Button type="submit" size="compact-xs" color="ink" variant="filled" loading={saving} disabled={disabled} style={{ alignSelf: "flex-start" }}>
+            <Button type="submit" size="compact-xs" color="ink" variant="outline" loading={saving} disabled={disabled} style={{ alignSelf: "flex-start" }}>
               Добавить
             </Button>
           </Stack>

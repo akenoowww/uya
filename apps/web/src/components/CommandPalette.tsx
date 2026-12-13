@@ -4,24 +4,25 @@ import { Spotlight, spotlight } from "@mantine/spotlight";
 import type { SpotlightActionData, SpotlightActionGroupData } from "@mantine/spotlight";
 import {
   ArrowClockwise, ArrowCounterClockwise, BookOpen, Brain, Broadcast, ChartBar, ClockCounterClockwise,
-  Columns, ColumnsPlusRight, Desktop, Eye, FileMagnifyingGlass, FolderOpen, GearSix, GitBranch, Keyboard, Lock,
+  Columns, ColumnsPlusRight, Desktop, FileMagnifyingGlass, FolderOpen, GearSix, GitBranch, Keyboard,
   MagnifyingGlass, Moon, NotePencil, Paperclip, Play, PlugsConnected, Robot, Scales, SidebarSimple,
-  SlidersHorizontal, Sparkle, Sun, TerminalWindow, UsersThree, Wrench,
+  SlidersHorizontal, Sparkle, Sun, TerminalWindow, UsersThree,
 } from "@phosphor-icons/react";
-import type { ExecutionMode } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
 import { focusPaneInput, formatShortcut, isMac } from "../shortcuts";
 import { setColorSchemePreference, toggleColorScheme } from "../theme";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
-  activeChatPane, paneDisplayTitle, providerForPane, resolveAccessMode, resolveLeadProvider,
+  activeChatPane, conversationKey, paneDisplayTitle, providerForPane, resolveLeadProvider,
   resolveModel,
 } from "../workbenchStore";
 import type { WorkMode } from "../workbenchStore";
-import { ACCESS_MODE_META, AGENT_ACCESS_META } from "./AccessModePicker";
+import { CHAT_MODE_META, useChatModes } from "./AccessModePicker";
 import { EFFORT_META, resolveSupportedEfforts } from "./EffortPicker";
 import { studioSections } from "../studio/navigation";
 import { ProviderIcon } from "./ProviderIcon";
+import { browserOnly } from "../bridge";
+import { starters } from "./PromptStarters";
 
 export function toggleCommandPalette() {
   spotlight.toggle();
@@ -39,8 +40,16 @@ export function CommandPalette({
   onCheckForUpdates?: () => Promise<void>;
 }) {
   const workbench = useWorkbench();
+  const canFindInChat = useWorkbenchState((state) => {
+    const pane = state.uiMode === "classic" ? activeChatPane(state.dock) : undefined;
+    if (state.uiMode === "classic" && (!pane || pane.config.mode === "terminal")) return false;
+    if (state.uiMode === "agent" && state.workMode === "race" &&
+      (state.raceRunIds.length || state.activeArena?.status === "active")) return true;
+    const id = pane ? pane.config.conversationId : state.activeConversationId;
+    return !!state.paneRuns[conversationKey(state.workspace?.path ?? null, id)]?.length;
+  });
   const {
-    uiMode, workMode, leadProviderId, leadModel, leadEffort, permissionMode, permissionModeExplicit,
+    uiMode, workMode, leadProviderId, leadModel, leadEffort,
     dock, providers, workspace, gitBranch, verifyPresets, checkpoints, chatPanes, activePane, activeProvider,
   } = useWorkbenchState(useShallow((state) => {
     const active = activeChatPane(state.dock);
@@ -51,8 +60,6 @@ export function CommandPalette({
       leadProviderId: state.leadProviderId,
       leadModel: state.leadModel,
       leadEffort: state.leadEffort,
-      permissionMode: state.workspace || state.permissionModeExplicit ? state.permissionMode : "isolated",
-      permissionModeExplicit: state.permissionModeExplicit,
       dock: state.dock,
       providers: state.providers,
       workspace: state.workspace,
@@ -65,6 +72,8 @@ export function CommandPalette({
     };
   }));
 
+  const modePaneId = uiMode === "classic" ? activePane?.id : undefined;
+  const { current: chatMode, choices: chatModes } = useChatModes(modePaneId);
   const actions = useMemo<SpotlightActionGroupData[]>(() => {
     const groups: SpotlightActionGroupData[] = [];
     groups.push({
@@ -169,34 +178,6 @@ export function CommandPalette({
           })),
         });
       }
-
-      groups.push({
-        group: "Режим выполнения",
-        actions: [
-          {
-            id: "agent-perm-auto",
-            label: "Доступ: Автоматически",
-            description: "Выбирать доступ по открытой папке и возможностям модели",
-            keywords: ["auto", "доступ", "автоматически"],
-            leftSection: <SlidersHorizontal size={15} />,
-            rightSection: !permissionModeExplicit ? <Badge size="xs" variant="light" color="brand">Текущий</Badge> : undefined,
-            onClick: () => workbench.setPermissionMode(undefined),
-          },
-          ...(["agent", "read-only", "isolated"] as ExecutionMode[]).map((mode) => ({
-            id: `agent-perm-${mode}`,
-            label: `Доступ: ${AGENT_ACCESS_META[mode].label}`,
-            description: AGENT_ACCESS_META[mode].desc,
-            keywords: ["mode", "permission", "доступ", mode, AGENT_ACCESS_META[mode].label],
-            leftSection: mode === "agent"
-              ? <Wrench size={15} weight="duotone" color="var(--uya-accent-text)" />
-              : mode === "read-only"
-                ? <Eye size={15} weight="duotone" color="var(--uya-positive)" />
-                : <Lock size={15} weight="duotone" color="var(--uya-text-muted)" />,
-            rightSection: permissionModeExplicit && permissionMode === mode ? <Badge size="xs" variant="light" color="brand">Текущий</Badge> : undefined,
-            onClick: () => workbench.setPermissionMode(mode),
-          })),
-        ],
-      });
     } else {
       if (chatPanes.length > 0) {
         const splitActions: SpotlightActionData[] = chatPanes.map((pane, index) => {
@@ -281,29 +262,6 @@ export function CommandPalette({
         });
       }
 
-      if (activePane && activeProvider?.structured) {
-        const supportedModes = activeProvider.supportedModes ?? ["isolated"];
-        const currentMode = resolveAccessMode(activeProvider, activePane.config.accessMode, Boolean(workspace));
-        const modeActions: SpotlightActionData[] = (["isolated", "read-only", "agent"] as ExecutionMode[])
-          .filter((mode) => mode === "isolated" || (Boolean(workspace) && supportedModes.includes(mode)))
-          .map((mode) => ({
-            id: `access-mode-${mode}`,
-            label: `Доступ: ${ACCESS_MODE_META[mode].label}`,
-            description: ACCESS_MODE_META[mode].hint,
-            keywords: ["mode", "access", "доступ", mode, ACCESS_MODE_META[mode].label],
-            leftSection: mode === "agent"
-              ? <Wrench size={15} weight="duotone" color="var(--uya-accent-text)" />
-              : mode === "read-only"
-                ? <Eye size={15} weight="duotone" color="var(--uya-positive)" />
-                : <Lock size={15} weight="duotone" color="var(--uya-text-muted)" />,
-            rightSection: currentMode === mode ? <Badge size="xs" variant="light" color="brand">Текущий</Badge> : undefined,
-            onClick: () => workbench.dock.configure(activePane.id, { accessMode: mode }),
-          }));
-        if (modeActions.length > 1) {
-          groups.push({ group: "Доступ к проекту", actions: modeActions });
-        }
-      }
-
       const availableProviders = providers.filter((entry) => entry.available);
       if (activePane && availableProviders.length > 1) {
         groups.push({
@@ -325,15 +283,42 @@ export function CommandPalette({
       }
     }
 
+    if (isAgent || (activePane && activePane.config.mode !== "terminal" && activeProvider?.structured)) {
+      groups.push({
+        group: "Режим чата",
+        actions: chatModes.map((mode) => {
+          const { icon: Icon, label, hint } = CHAT_MODE_META[mode];
+          return {
+            id: `chat-mode-${mode}`,
+            label: `Режим чата · ${label}`,
+            description: hint,
+            keywords: ["mode", "permissions", "доступ", "подтверждения", mode, label],
+            leftSection: <Icon size={15} color={mode === "allow-all" ? "var(--uya-warning)" : undefined} />,
+            rightSection: chatMode === mode ? <Badge size="xs" variant="light" color="brand">Текущий</Badge> : undefined,
+            onClick: () => workbench.setChatMode(mode, modePaneId),
+          };
+        }),
+      });
+    }
+
     const actionItems: SpotlightActionData[] = [
       {
         id: "attach-files",
-        label: "Прикрепить файлы или изображения…",
-        description: "Выбрать код, PDF или изображения с диска",
+        label: browserOnly ? "Вставить текст из файла" : "Прикрепить файлы или изображения…",
+        description: browserOnly ? "Добавить код или текст к черновику" : "Выбрать код, PDF или изображения с диска",
         keywords: ["attach", "file", "image", "photo", "pdf", "файл", "фото", "прикрепить", "вложение"],
         leftSection: <Paperclip size={15} weight="duotone" color="var(--uya-accent-text)" />,
         onClick: () => void workbench.attachNativeFiles(),
       },
+      ...(canFindInChat ? [{
+        id: "find-in-chat",
+        label: "Найти в чате",
+        description: "Искать текст в загруженных сообщениях и блоках кода",
+        keywords: ["find", "search", "чат", "найти", "переписка"],
+        leftSection: <MagnifyingGlass size={15} />,
+        rightSection: <Kbd>{formatShortcut("find-in-chat")}</Kbd>,
+        onClick: () => void workbench.openThreadFind(),
+      }] : []),
       ...(onOpenQuickOpen ? [{
         id: "quick-open",
         label: "Быстро открыть файл",
@@ -346,8 +331,8 @@ export function CommandPalette({
       ...(isAgent ? [
         {
           id: "new-thread",
-          label: "Новый чат",
-          description: "Начать новый диалог в текущем проекте",
+          label: browserOnly ? "Новый черновик" : "Новый чат",
+          description: browserOnly ? "Отложить текст и начать заново" : "Начать новый диалог в текущем проекте",
           keywords: ["new", "chat", "thread", "новый", "чат"],
           leftSection: <NotePencil size={15} weight="duotone" />,
           rightSection: <Kbd>{formatShortcut("new-conversation")}</Kbd>,
@@ -356,11 +341,20 @@ export function CommandPalette({
         {
           id: "toggle-left-sidebar",
           label: "Показать / скрыть левую панель",
-          description: "Проекты и список чатов",
+          description: browserOnly ? "Список черновиков" : "Проекты и список чатов",
           keywords: ["sidebar", "projects", "панель", "проекты"],
           leftSection: <SidebarSimple size={15} weight="duotone" />,
           rightSection: <Kbd>{formatShortcut("toggle-explorer")}</Kbd>,
           onClick: () => workbench.toggleLeftSidebar(),
+        },
+        {
+          id: "search-chat-history",
+          label: "Поиск по чатам",
+          description: "Найти диалог по названию или тексту сообщения",
+          keywords: ["chats", "history", "find", "история", "диалоги"],
+          leftSection: <ClockCounterClockwise size={15} weight="duotone" />,
+          rightSection: <Kbd>{formatShortcut("toggle-history")}</Kbd>,
+          onClick: workbench.openChatSearch,
         },
         {
           id: "toggle-right-inspector",
@@ -457,7 +451,8 @@ export function CommandPalette({
       {
         id: "open-prompts",
         label: "Библиотека промптов",
-        description: "Шаблоны и сохранённые инструкции в классическом виде",
+        description: browserOnly ? "Выбрать готовый шаблон" : "Шаблоны и сохранённые инструкции",
+        keywords: ["prompts", "шаблоны", "промпты"],
         leftSection: <BookOpen size={15} weight="duotone" />,
         rightSection: <Kbd>{formatShortcut("open-prompts")}</Kbd>,
         onClick: workbench.openPromptLibrary,
@@ -490,10 +485,18 @@ export function CommandPalette({
       {
         id: "open-team",
         label: "Настроить команду моделей",
-        description: "Выбрать оркестратора, участников и состав Арены",
+        description: "Выбрать ведущую модель и специалистов",
         keywords: ["team", "команда", "оркестратор", "модели"],
         leftSection: <UsersThree size={15} weight="duotone" color="var(--uya-accent-text)" />,
         onClick: () => workbench.openTeamModal(),
+      },
+      {
+        id: "open-race",
+        label: "Настроить сравнение",
+        description: "Выбрать подключения и модели для параллельных ответов",
+        keywords: ["race", "arena", "сравнение", "модели"],
+        leftSection: <UsersThree size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        onClick: () => workbench.openRaceModal(),
       },
       {
         id: "synapse-matrix",
@@ -639,12 +642,22 @@ export function CommandPalette({
         onClick: () => void onCheckForUpdates(),
       }] : []),
     ];
-    groups.push({ group: "Действия", actions: actionItems });
+    const draftActions = new Set(["attach-files", "new-thread", "open-prompts", "toggle-left-sidebar",
+      "toggle-theme", "theme-light", "theme-dark", "theme-system", "open-settings", "open-shortcuts"]);
+    if (browserOnly) groups.length = 0;
+    groups.unshift({ group: "Действия", actions: browserOnly ? actionItems.filter((item) => draftActions.has(item.id)) : actionItems });
+    if (isAgent) groups.push({
+      group: "Быстрые шаблоны",
+      actions: starters.map(({ title, text, icon: Icon }, index) => ({
+        id: "starter-" + index, label: title, description: "Добавить шаблон в черновик", keywords: ["шаблон", "prompt"],
+        leftSection: <Icon size={16} weight="duotone" />, onClick: () => workbench.insertInComposer(text),
+      })),
+    });
     return groups;
   }, [
-    uiMode, workMode, leadProviderId, leadModel, leadEffort, permissionMode, permissionModeExplicit,
+    uiMode, workMode, leadProviderId, leadModel, leadEffort, modePaneId, chatMode, chatModes,
     activePane, activeProvider, chatPanes, checkpoints, dock.activePaneId, gitBranch,
-    onCheckForUpdates, onOpenQuickOpen, providers, verifyPresets, workbench, workspace,
+    canFindInChat, onCheckForUpdates, onOpenQuickOpen, providers, verifyPresets, workbench, workspace,
   ]);
 
   return (
@@ -657,7 +670,7 @@ export function CommandPalette({
       maxHeight={400}
       searchProps={{
         leftSection: <MagnifyingGlass size={15} />,
-        placeholder: "Введите команду, выберите модель, режим или действие…",
+        placeholder: browserOnly ? "Найти действие или шаблон…" : "Найти команду, модель или шаблон…",
       }}
     />
   );

@@ -1,4 +1,4 @@
-import type { ExecutionMode } from "@ide/protocol";
+import type { ApprovalPolicy, ExecutionMode } from "@ide/protocol";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -18,6 +18,9 @@ interface SessionScope {
   conversationKey?: string;
   cwd?: string;
   accessMode: ExecutionMode;
+  approvalPolicy?: ApprovalPolicy;
+  cliAgent?: string;
+  planMode?: boolean;
 }
 
 export interface AcpSession {
@@ -35,6 +38,8 @@ export interface AcpSession {
   model?: string;
   effort?: string;
   configOptions: AcpOptionMeta[];
+  availableModes?: string[];
+  currentMode?: string;
   availableModelIds: Set<string>;
   promptCapabilities?: Readonly<Record<string, unknown>>;
   busy: boolean;
@@ -50,7 +55,9 @@ interface SessionLifecycle {
 type SpawnSession = (cwd: string) => ChildProcessWithoutNullStreams;
 
 function sessionKey(scope: SessionScope, cwd: string): string {
-  return JSON.stringify([scope.providerId, scope.conversationKey, cwd, scope.accessMode]);
+  const base = [scope.providerId, scope.conversationKey, cwd, scope.accessMode];
+  if ((!scope.approvalPolicy || scope.approvalPolicy === "ask") && !scope.cliAgent && !scope.planMode) return JSON.stringify(base);
+  return JSON.stringify([...base, scope.approvalPolicy ?? "ask", scope.cliAgent ?? "", !!scope.planMode]);
 }
 
 function terminateProcess(child: ChildProcessWithoutNullStreams): void {
@@ -177,8 +184,7 @@ export class AcpSessionPool {
     if (scope.accessMode !== "isolated" && scope.cwd) return this.pooled.get(sessionKey(scope, scope.cwd));
     // The scratch directory is allocated once per session. Find it by workspace scope and access mode.
     return [...this.pooled.values()].find((session) =>
-      session.accessMode === scope.accessMode && session.workspaceCwd === scope.cwd
-      && session.providerId === scope.providerId && session.conversationKey === scope.conversationKey,
+      session.workspaceCwd === scope.cwd && session.key === sessionKey(scope, session.cwd),
     );
   }
 

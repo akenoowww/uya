@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { KeyboardEvent } from "react";
+import type { NativeCommand } from "@ide/protocol";
 import { isEnterSubmit } from "../shortcuts";
 import { matchSlashSuggestions } from "../slashCommands";
 import type { SlashCommand } from "../slashCommands";
@@ -10,6 +11,8 @@ interface UseSlashInputOptions {
   onRunCommand: (commandText: string) => void;
   onFocusInput: () => void;
   history?: readonly string[];
+  nativeCommands?: readonly NativeCommand[];
+  agentLayout?: boolean;
 }
 
 export function useSlashInput({
@@ -18,11 +21,15 @@ export function useSlashInput({
   onRunCommand,
   onFocusInput,
   history = [],
+  nativeCommands,
+  agentLayout = false,
 }: UseSlashInputOptions) {
   const [slashIndex, setSlashIndex] = useState(0);
   const [historyCursor, setHistoryCursor] = useState<number | null>(null);
 
-  const slashMatches = useMemo(() => matchSlashSuggestions(value), [value]);
+  const [dismissed, setDismissed] = useState<string>();
+  const slashMatches = useMemo(() => value === dismissed ? [] : matchSlashSuggestions(value, nativeCommands, agentLayout),
+    [value, dismissed, nativeCommands, agentLayout]);
   const activeSlashIndex = slashMatches.length ? Math.min(slashIndex, slashMatches.length - 1) : 0;
 
   function applySlashCommand(command: SlashCommand) {
@@ -31,19 +38,21 @@ export function useSlashInput({
       setSlashIndex(0);
       requestAnimationFrame(onFocusInput);
     } else {
-      onRunCommand(`/${command.name}`);
       onChange("");
+      onRunCommand(`/${command.name}`);
       setSlashIndex(0);
     }
   }
 
   function handleChange(next: string) {
+    setDismissed(undefined);
     setHistoryCursor(null);
     setSlashIndex(0);
     onChange(next);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (slashMatches.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -55,20 +64,21 @@ export function useSlashInput({
         setSlashIndex((current) => (current - 1 + slashMatches.length) % slashMatches.length);
         return;
       }
-      if (event.key === "Tab") {
+      if (event.key === "Tab" && !event.shiftKey) {
         event.preventDefault();
         applySlashCommand(slashMatches[activeSlashIndex]);
         return;
       }
       if (event.key === "Escape") {
         event.preventDefault();
-        onChange("");
+        setDismissed(value);
         setSlashIndex(0);
         return;
       }
     }
 
-    if (event.key === "ArrowUp" && !value.trim() && history.length > 0 && !event.shiftKey) {
+    const recalling = historyCursor !== null && value === history[historyCursor];
+    if (event.key === "ArrowUp" && (!value.trim() || recalling) && history.length > 0 && !event.shiftKey) {
       event.preventDefault();
       const nextIndex = historyCursor === null ? history.length - 1 : Math.max(0, historyCursor - 1);
       setHistoryCursor(nextIndex);
@@ -76,7 +86,7 @@ export function useSlashInput({
       return;
     }
 
-    if (event.key === "ArrowDown" && historyCursor !== null && !event.shiftKey) {
+    if (event.key === "ArrowDown" && historyCursor !== null && recalling && !event.shiftKey) {
       event.preventDefault();
       if (historyCursor + 1 >= history.length) {
         setHistoryCursor(null);
@@ -92,7 +102,12 @@ export function useSlashInput({
     if (isEnterSubmit(event)) {
       event.preventDefault();
       if (slashMatches.length > 0 && !value.includes(" ")) {
-        applySlashCommand(slashMatches[activeSlashIndex]);
+        const current = slashMatches[activeSlashIndex];
+        if (!current.native && value.toLowerCase() === "/" + current.name && current.takesArg) {
+          event.currentTarget.form?.requestSubmit();
+          return;
+        }
+        applySlashCommand(current);
         return;
       }
       setHistoryCursor(null);

@@ -5,7 +5,22 @@
     height: min(38rem, calc(100vh - 3rem));
     height: min(38rem, calc(100dvh - 3rem));
     overflow: hidden;
+    border-radius: 16px;
   }
+
+  .preferences-window .mantine-Modal-header { min-block-size: 52px; padding-block: 12px; }
+  .preferences-window .mantine-Modal-title { font-size: var(--uya-text-md); font-weight: 600; }
+  .preferences-window .mantine-Fieldset-root { padding: 0; border: 0; background: transparent; }
+  .preferences-window .mantine-Fieldset-legend {
+    padding: 0;
+    margin-bottom: 12px;
+    font-size: var(--uya-text-md);
+    color: var(--uya-text-primary);
+    font-weight: 550;
+  }
+  .preferences-window .mantine-Fieldset-root + .mantine-Fieldset-root { margin-top: 10px; }
+  .preferences-window .mantine-SegmentedControl-root { padding: 4px; }
+  .preferences-window .mantine-SegmentedControl-control::before { display: none; }
 
   .preferences-body {
     flex: 1;
@@ -23,6 +38,19 @@
     align-content: start;
     flex-wrap: nowrap;
     overflow: auto;
+    gap: 2px;
+    background-color: var(--uya-bg-sidebar);
+    border-inline-end: 1px solid var(--uya-border-subtle);
+    scrollbar-width: thin;
+  }
+
+  .preferences-nav [role="tab"] { color: var(--uya-text-secondary); font-size: var(--uya-text-sm); }
+  .preferences-nav [role="tab"]:hover { color: var(--uya-text-primary); }
+  .preferences-nav [role="tab"][data-active] {
+    color: var(--uya-accent-text);
+    font-weight: 600;
+    box-shadow: inset 2px 0 currentColor;
+    border-radius: 2px;
   }
 
   .preferences-nav[aria-orientation="vertical"] {
@@ -49,6 +77,8 @@
       grid-template-rows: auto minmax(0, 1fr);
     }
 
+    .preferences-nav { border-inline-end: 0; border-block-end: 1px solid var(--uya-border-subtle); }
+    .preferences-nav [role="tab"][data-active] { box-shadow: inset 0 -2px currentColor; }
     .preferences-nav [role="tab"] {
       flex-shrink: 0;
     }

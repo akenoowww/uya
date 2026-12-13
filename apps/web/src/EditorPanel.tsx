@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
 import type { EditorSelection, RpcCall } from "@ide/protocol";
 import type { Draft, EditorDrafts } from "./editorDrafts";
+import { saveEditorDraft } from "./editorDrafts";
 import "./editor.css";
 import { monacoThemeName, resolveColorScheme, themeTokens } from "./theme";
 
@@ -17,6 +18,7 @@ interface EditorProps {
   refreshKey?: number;
   revealLine?: number;
   revealNonce?: number;
+  onDraftChange?(): void;
   onSelectionChange(selection: EditorSelection | null): void;
 }
 
@@ -25,7 +27,7 @@ interface OpenEditorProps extends Omit<EditorProps, "root" | "path"> {
   path: string;
 }
 
-function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = false, refreshKey = 0, revealLine, revealNonce, onSelectionChange }: OpenEditorProps) {
+function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = false, refreshKey = 0, revealLine, revealNonce, onSelectionChange, onDraftChange }: OpenEditorProps) {
   const modelId = useId();
   const host = useRef<HTMLDivElement>(null);
   const notifySelection = useRef(onSelectionChange);
@@ -43,6 +45,7 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
   const [generation, setGeneration] = useState(0);
   const draftKey = `${root}\0${path}`;
   const filename = path.split("/").at(-1) ?? path;
+  useEffect(() => { onDraftChange?.(); }, [dirty, saving, onDraftChange]);
 
   useLayoutEffect(() => { notifySelection.current = onSelectionChange; }, [onSelectionChange]);
   useLayoutEffect(() => {
@@ -113,7 +116,7 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
       const codeEditor = monaco.editor.create(container, {
         model: textModel,
         theme: monacoThemeName(resolveColorScheme()),
-        ariaLabel: `Edit ${path}`,
+        ariaLabel: `Редактировать ${path}`,
         readOnly: isReadOnly.current,
         automaticLayout: true,
         minimap: { enabled: false },
@@ -159,14 +162,9 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
 
       const saveFile = () => {
         if (isReadOnly.current || opened.pendingSave || opened.text === opened.baseline.text) return;
-        opened.saveError = undefined;
-        opened.pendingSave = api("workspace.write", { path, workspacePath: root, text: opened.text, revision: opened.baseline.revision }).then((saved) => {
-          opened.baseline = saved;
-        }).catch((reason: unknown) => {
-          opened.saveError = reason instanceof Error ? reason.message : "Could not save this file.";
-        }).finally(() => {
-          opened.pendingSave = undefined;
-          reflectChanges();
+        void saveEditorDraft(api, root, path, opened).then(() => {
+          if (current) reflectChanges();
+          else onDraftChange?.();
         });
         reflectChanges();
       };
@@ -177,7 +175,7 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
       reflectChanges();
       if (opened.pendingSave) void opened.pendingSave.then(reflectChanges);
     }).catch((reason: unknown) => {
-      if (current) setError(reason instanceof Error ? reason.message : "Could not open this file.");
+      if (current) setError(reason instanceof Error ? reason.message : "Не удалось открыть файл.");
     });
 
     return () => {
@@ -189,7 +187,7 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
       instance?.dispose();
       model?.dispose();
     };
-  }, [api, draftKey, drafts, generation, modelId, path, root]);
+  }, [api, draftKey, drafts, generation, modelId, path, root, onDraftChange]);
 
   function reload() {
     setReloading(false);
@@ -201,34 +199,34 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
   }
 
   return (
-    <section className="tool-pane editor-pane" aria-label="Code editor">
+    <section className="tool-pane editor-pane" aria-label="Редактор кода">
       <header className="tool-heading">
-        <div className="editor-filename" title={path}><FileCode size={14} weight="duotone" /><span>{filename}</span>{dirty && <span className="editor-dirty" aria-label="Unsaved changes" />}</div>
+        <div className="editor-filename" title={path}><FileCode size={14} weight="duotone" /><span>{filename}</span>{dirty && <span className="editor-dirty" aria-label="Есть несохранённые изменения" />}</div>
         <div className="tool-actions">
-          <ActionIcon size="sm" onClick={() => dirty ? setReloading(true) : reload()} disabled={readOnly || saving} aria-label="Reload file from disk" title="Reload file from disk">
+          <ActionIcon size="sm" onClick={() => dirty ? setReloading(true) : reload()} disabled={readOnly || saving} aria-label="Загрузить файл с диска" title="Загрузить файл с диска">
             <ArrowClockwise size={13} />
           </ActionIcon>
-          <ActionIcon size="sm" color={dirty ? "brand" : "gray"} variant={dirty ? "light" : "subtle"} onClick={() => save.current?.()} disabled={readOnly || !loaded || !dirty || saving} aria-label="Save file" title="Save file (⌘S / Ctrl+S)">
+          <ActionIcon size="sm" color={dirty ? "brand" : "gray"} variant={dirty ? "light" : "subtle"} onClick={() => save.current?.()} disabled={readOnly || !loaded || !dirty || saving} aria-label="Сохранить файл" title="Сохранить файл (⌘S / Ctrl+S)">
             <FloppyDisk size={14} weight="duotone" />
           </ActionIcon>
         </div>
       </header>
       {diskChanged && !reloading && (
         <div className="editor-notice" role="status">
-          <span>This file changed on disk while you have unsaved edits.</span>
-          <Button size="compact-xs" variant="subtle" color="brand" onClick={reload} disabled={readOnly || saving}>Reload from disk</Button>
-          <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setDiskChanged(false)}>Keep local</Button>
+          <span>Файл изменился на диске. В редакторе есть несохранённые правки.</span>
+          <Button size="compact-xs" variant="subtle" color="brand" onClick={reload} disabled={readOnly || saving}>Загрузить с диска</Button>
+          <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setDiskChanged(false)}>Оставить свои</Button>
         </div>
       )}
       {reloading && (
         <div className="editor-notice" role="status">
-          <span>Discard local changes and reload this file?</span>
-          <Button size="compact-xs" variant="subtle" color="red" onClick={reload} disabled={readOnly || saving}>Discard and reload</Button>
-          <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setReloading(false)}>Keep editing</Button>
+          <span>Отменить свои изменения и заново загрузить файл?</span>
+          <Button size="compact-xs" variant="subtle" color="red" onClick={reload} disabled={readOnly || saving}>Отменить и загрузить</Button>
+          <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setReloading(false)}>Продолжить правку</Button>
         </div>
       )}
       {error && <p className="editor-inline-error" role="alert">{error}</p>}
-      {!loaded && !error && <p className="editor-note" role="status">Opening file…</p>}
+      {!loaded && !error && <p className="editor-note" role="status">Открываю файл…</p>}
       <div ref={host} className={`editor-host${loaded ? " editor-host-ready" : ""}`} aria-hidden={!loaded} />
     </section>
   );
@@ -236,9 +234,9 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
 
 export function EditorPanel({ root, path, ...props }: EditorProps) {
   if (!root || !path) {
-    return <section className="tool-pane editor-pane" aria-label="Code editor">
-      <header className="tool-heading"><h2>Editor</h2></header>
-      <div className="editor-empty"><Code size={25} weight="duotone" aria-hidden="true" /><p>Select a file in Explorer</p></div>
+    return <section className="tool-pane editor-pane" aria-label="Редактор кода">
+      <header className="tool-heading"><h2>Редактор</h2></header>
+      <div className="editor-empty"><Code size={25} weight="duotone" aria-hidden="true" /><p>Выберите файл в проводнике</p></div>
     </section>;
   }
 

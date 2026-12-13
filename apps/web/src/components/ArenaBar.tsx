@@ -29,13 +29,17 @@ export function ArenaBar({
   onInspectFile: (arenaId: string, slotId: string, path: string, label: string) => void;
   onVerifySlot: (arenaId: string, slotId: string, command: string) => void;
   onApplySlot: (arenaId: string, slotId: string, mode: "workspace" | "branch", branchName?: string) => Promise<void>;
-  onDiscard: (arenaId: string) => Promise<void>;
+  onDiscard: (arenaId: string) => void;
   onJudgePatches: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [verifyCmd, setVerifyCmd] = useState(() => verifyPresets[0]?.command ?? "bun run typecheck");
-  const defaultVerifyCommand = verifyCmd.trim() || verifyPresets[0]?.command || "bun run typecheck";
+  const [customCommand, setVerifyCmd] = useState<string>();
+  const verifyCmd = customCommand ?? verifyPresets[0]?.command ?? "";
+  const defaultVerifyCommand = verifyCmd.trim();
+  const busy = Boolean(busyAction) || arena.slots.some((slot) => slot.status === "running" || slot.verify?.status === "running");
+  const canVerify = (slot: ArenaSlot) => Boolean(defaultVerifyCommand) && !busyAction &&
+    !["running", "applied", "discarded"].includes(slot.status) && slot.verify?.status !== "running";
   const slotsWithChanges = arena.slots.filter((slot) => slot.filesChanged > 0);
 
   return (
@@ -46,17 +50,17 @@ export function ArenaBar({
             size="xs"
             variant="subtle"
             color="gray"
-            aria-label={expanded ? "Collapse Worktree Arena" : "Expand Worktree Arena"}
+            aria-label={expanded ? "Свернуть сравнение" : "Развернуть сравнение"}
             aria-expanded={expanded}
             onClick={() => setExpanded((current) => !current)}
           >
             {expanded ? <CaretDown size={12} weight="bold" /> : <CaretRight size={12} weight="bold" />}
           </ActionIcon>
           <Badge size="xs" variant="light" color="teal" leftSection={<GitBranch size={11} weight="duotone" />}>
-            Worktree Arena ({arena.slots.length})
+            Изолированные ветки ({arena.slots.length})
           </Badge>
           <Text size="11px" c="dimmed" truncate="end" maw={260} title={arena.prompt}>
-            base {arena.baseBranch} · {arena.baseCommit.slice(0, 7)}
+            от {arena.baseBranch} · {arena.baseCommit.slice(0, 7)}
           </Text>
         </Group>
 
@@ -65,24 +69,21 @@ export function ArenaBar({
             size="compact-xs"
             variant="light"
             color="brand"
-            disabled={slotsWithChanges.length < 2}
+            disabled={busy || slotsWithChanges.length < 2}
             leftSection={<Scales size={12} weight="duotone" />}
             onClick={onJudgePatches}
           >
-            Review patches
+            Сравнить изменения
           </Button>
           <Button
             size="compact-xs"
             variant="subtle"
             color="red"
-            loading={busyAction === "discard"}
+            disabled={busy}
             leftSection={<Trash size={12} />}
-            onClick={() => {
-              setBusyAction("discard");
-              void onDiscard(arena.id).finally(() => setBusyAction(null));
-            }}
+            onClick={() => onDiscard(arena.id)}
           >
-            Discard arena
+            Сбросить
           </Button>
         </Group>
       </Group>
@@ -93,8 +94,8 @@ export function ArenaBar({
             <TextInput
               size="xs"
               w={240}
-              aria-label="Arena verification command"
-              placeholder="Verify command (e.g. bun test)"
+              aria-label="Команда проверки вариантов"
+              placeholder="Команда проверки"
               value={verifyCmd}
               onChange={(event) => setVerifyCmd(event.currentTarget.value)}
             />
@@ -114,13 +115,14 @@ export function ArenaBar({
               variant="subtle"
               color="teal"
               leftSection={<Play size={11} weight="fill" />}
+              disabled={!arena.slots.some(canVerify)}
               onClick={() => {
                 for (const slot of arena.slots) {
-                  if (slot.status !== "running") onVerifySlot(arena.id, slot.id, defaultVerifyCommand);
+                  if (canVerify(slot)) onVerifySlot(arena.id, slot.id, defaultVerifyCommand);
                 }
               }}
             >
-              Verify all slots
+              Проверить готовые
             </Button>
           </Group>
 
@@ -146,13 +148,13 @@ export function ArenaBar({
                       color={slotStatusColor(slot.status)}
                       leftSection={slot.status === "running" ? <Loader size={8} color="brand" /> : undefined}
                     >
-                      {slot.status}
+                      {{ ready: "Готово", running: "В работе", succeeded: "Завершено", failed: "Ошибка", applied: "Применено", discarded: "Сброшено" }[slot.status]}
                     </Badge>
                   </Group>
 
                   <Group gap={6} wrap="wrap" mb={6}>
                     <Text size="11px" ff="monospace" c="dimmed">
-                      {slot.filesChanged} {slot.filesChanged === 1 ? "file" : "files"}
+                      Изменено файлов · {slot.filesChanged}
                     </Text>
                     {slot.filesChanged > 0 && (
                       <Text size="11px" ff="monospace">
@@ -173,7 +175,8 @@ export function ArenaBar({
                         }
                         title={slot.verify?.output?.slice(0, 500) || slot.verify?.command}
                       >
-                        {verifyStatus === "passed" ? "Verify passed" : verifyStatus === "running" ? "Verifying…" : "Verify failed"}
+                        {verifyStatus === "passed" ? "Пройдено" : verifyStatus === "running" ? "Проверка…"
+                          : verifyStatus === "cancelled" ? "Отменено" : "Ошибка проверки"}
                       </Badge>
                     )}
                   </Group>
@@ -187,11 +190,11 @@ export function ArenaBar({
                           disabled={slot.files.length === 0}
                           leftSection={<GitDiff size={12} />}
                         >
-                          Diff ({slot.files.length})
+                          Изменения ({slot.files.length})
                         </Button>
                       </Menu.Target>
                       <Menu.Dropdown>
-                        <Menu.Label>Changed files in {slot.providerName}</Menu.Label>
+                        <Menu.Label>Файлы · {slot.providerName}</Menu.Label>
                         {slot.files.map((file) => (
                           <Menu.Item
                             key={file.path}
@@ -212,11 +215,11 @@ export function ArenaBar({
                       size="compact-xs"
                       variant="subtle"
                       color="gray"
-                      disabled={slot.status === "running" || verifyStatus === "running"}
+                      disabled={!canVerify(slot)}
                       leftSection={<Play size={11} weight="fill" />}
                       onClick={() => onVerifySlot(arena.id, slot.id, defaultVerifyCommand)}
                     >
-                      Verify
+                      Проверить
                     </Button>
 
                     <Menu position="top-end" width={220}>
@@ -226,9 +229,9 @@ export function ArenaBar({
                           variant="light"
                           color="teal"
                           loading={isApplying}
-                          disabled={slot.filesChanged === 0 || slot.status === "running"}
+                          disabled={slot.filesChanged === 0 || busy}
                         >
-                          Apply winner
+                          Применить
                         </Button>
                       </Menu.Target>
                       <Menu.Dropdown>
@@ -238,7 +241,7 @@ export function ArenaBar({
                             void onApplySlot(arena.id, slot.id, "workspace").finally(() => setBusyAction(null));
                           }}
                         >
-                          Apply to main workspace (with checkpoint)
+                          В проект с возможностью отката
                         </Menu.Item>
                         <Menu.Item
                           leftSection={<GitBranch size={12} />}
@@ -247,7 +250,7 @@ export function ArenaBar({
                             void onApplySlot(arena.id, slot.id, "branch").finally(() => setBusyAction(null));
                           }}
                         >
-                          Save as new Git branch
+                          В новую ветку Git
                         </Menu.Item>
                       </Menu.Dropdown>
                     </Menu>

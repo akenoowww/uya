@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
-  ActionIcon, Alert, Badge, Button, Checkbox, Code, DataList, Divider, Fieldset, Grid, Group, Kbd,
+  ActionIcon, Alert, Badge, Button, Checkbox, Code, DataList, Divider, Fieldset, Grid, Group, Kbd, Switch,
   Modal, NumberInput, Paper, Progress, Radio, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack, Tabs, Text, Textarea, TextInput, Title,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
@@ -10,8 +10,9 @@ import {
   Plus, ShieldCheck, SlidersHorizontal, Trash,
 } from "@phosphor-icons/react";
 import type { CustomProviderInput, Provider, RoutingRule, RpcCall, UsageStats } from "@ide/protocol";
-import { errorMessage } from "./bridge";
+import { browserOnly, errorMessage } from "./bridge";
 import { ProviderIcon } from "./components/ProviderIcon";
+import { useWelcomeSnow } from "./components/WelcomeLandscape";
 import { ProviderConnections } from "./ProviderConnections";
 import { ProjectAccessSettings } from "./ProjectAccessSettings";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
@@ -297,6 +298,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
   const { setUiMode } = useWorkbench();
   const uiMode = useWorkbenchState((state) => state.uiMode);
   const { preference: themePreference, setPreference: setThemePreference } = useColorScheme();
+  const [welcomeSnow, setWelcomeSnow] = useWelcomeSnow();
   const compact = useMediaQuery("(max-width: 700px)");
   const bodyRef = useRef<HTMLDivElement>(null);
   const [action, setAction] = useState<ProviderAction | null>(null);
@@ -387,7 +389,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
         variant="pills"
       >
         <Tabs.List className="preferences-nav" p="xs" aria-label="Разделы настроек">
-          {sections.map(({ value, label, icon: Icon }) => (
+          {sections.filter(({ value }) => !browserOnly || value === "general" || value === "shortcuts").map(({ value, label, icon: Icon }) => (
             <Tabs.Tab key={value} value={value} data-autofocus={value === tab || undefined}
               styles={compact ? undefined : { tabLabel: { textAlign: "start" } }}
               leftSection={<Icon size={16} aria-hidden="true" />}>
@@ -420,8 +422,13 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                     onChange={(value) => setThemePreference(value as ColorSchemePreference)}
                     data={[{ value: "auto", label: "Системная" }, { value: "light", label: "Светлая" }, { value: "dark", label: "Тёмная" }]}
                   />
+                  <Switch mt="md" label="Снег над горами в новом чате" checked={welcomeSnow}
+                    onChange={(event) => setWelcomeSnow(event.currentTarget.checked)} />
                 </Fieldset>
-                <Fieldset legend="Рабочий интерфейс" radius="md">
+                {browserOnly ? <Fieldset legend="Режим черновиков" radius="md">
+                  <Text size="sm">Текст и импортированные файлы хранятся в памяти вкладки. Скопируйте нужные черновики или скачайте их из предпросмотра перед обновлением страницы.</Text>
+                  <Text size="sm" mt="xs" c="dimmed">Доступ к проектам, моделям и терминалу есть в настольной версии Uya.</Text>
+                </Fieldset> : <Fieldset legend="Рабочий интерфейс" radius="md">
                   <Radio.Group value={uiMode} aria-label="Рабочий интерфейс"
                     onChange={(value) => setUiMode(value === "classic" ? "classic" : "agent")}>
                     <Stack gap="md">
@@ -429,7 +436,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                       <Radio value="classic" label="Классический" description="Редактор с отдельными панелями чатов и терминала." />
                     </Stack>
                   </Radio.Group>
-                </Fieldset>
+                </Fieldset>}
               </Stack>
             </Tabs.Panel>
 
@@ -543,7 +550,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
 
             <Tabs.Panel value="shortcuts">
               <Stack gap="lg">
-                {shortcutCategories.map((category) => (
+                {shortcutCategories.filter((category) => SHORTCUTS.some((item) => item.category === category)).map((category) => (
                   <Stack component="section" gap="xs" key={category}>
                     <Title order={3} size="h5">{category}</Title>
                     <DataList size="sm" gap="xs" withDivider labelWidth="55%">

@@ -1,35 +1,23 @@
 import { Badge, Button, DataList, Fieldset, Group, Select, Stack, Switch, Text } from "@mantine/core";
 import { FolderOpen, TerminalWindow } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
-import type { ExecutionMode } from "@ide/protocol";
-import { AGENT_ACCESS_META } from "./components/AccessModePicker";
+import { CHAT_MODE_META, useChatModes } from "./components/AccessModePicker";
+import { chatAccess, chatProviders, modeForRun, selectedApproval } from "./sessionControls";
 import { hasUnsavedEditorDrafts, hasPendingEditorSaves } from "./editorDrafts";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
-import { activeChatPane, providerForPane, resolveAccessMode, resolveLeadProvider, resolveRaceProviders } from "./workbenchStore";
-
-const accessModes: readonly ExecutionMode[] = ["isolated", "read-only", "agent"];
-
-function accessDescription(mode: ExecutionMode | undefined, hasProject: boolean) {
-  if (!mode) return "С открытой папкой разрешены поддерживаемые моделью правки. Без папки используется изолированный режим.";
-  if (!hasProject && mode !== "isolated") return "Для работы с файлами проекта откройте его папку.";
-  return AGENT_ACCESS_META[mode].desc;
-}
+import { activeChatPane, resolveAccessMode } from "./workbenchStore";
 
 export function ProjectAccessSettings({ onClose }: { onClose: () => void }) {
-  const { dock, pickProject, setPermissionMode, toggleProjectRules, openWorkspaceTerminal, readEditorDrafts } = useWorkbench();
+  const { pickProject, setChatMode, toggleProjectRules, openWorkspaceTerminal, readEditorDrafts } = useWorkbench();
   const {
-    workspace, blocked, hasBridge, providers, providersReady, workMode, leadProviderId, raceProviderIds,
-    permissionMode, permissionModeExplicit, classic, panes, projectRules, includeProjectRules,
+    workspace, blocked, hasBridge, providersReady, workMode,
+    permissionModeExplicit, classic, panes, projectRules, includeProjectRules,
   } = useWorkbenchState(useShallow((state) => ({
     workspace: state.workspace,
     blocked: !state.bridge || state.choosingProject || state.submitting || state.submittingPanes.length > 0,
     hasBridge: Boolean(state.bridge),
-    providers: state.providers,
     providersReady: state.providersReady,
     workMode: state.workMode,
-    leadProviderId: state.leadProviderId,
-    raceProviderIds: state.raceProviderIds,
-    permissionMode: state.permissionMode,
     permissionModeExplicit: state.permissionModeExplicit,
     classic: state.uiMode === "classic",
     panes: state.dock,
@@ -38,30 +26,14 @@ export function ProjectAccessSettings({ onClose }: { onClose: () => void }) {
   })));
 
   const pane = activeChatPane(panes);
-  const classicProvider = pane && providerForPane(providers, pane.config, panes.chatPanes.indexOf(pane));
-  const provider = classic ? classicProvider : resolveLeadProvider(providers, leadProviderId);
-  const targets = !classic && workMode === "race" ? resolveRaceProviders(providers, raceProviderIds)
-    : provider?.structured && !(classic && pane?.config.mode === "terminal") ? [provider] : [];
-  const requested = classic ? pane?.config.accessMode : permissionModeExplicit ? permissionMode : undefined;
+  const paneId = classic ? pane?.id : undefined;
+  const targets = useWorkbenchState(useShallow((state) => classic && !paneId ? [] : chatProviders(state, paneId)));
+  const { current, choices } = useChatModes(paneId);
+  const requested = useWorkbenchState((state) => chatAccess(state, paneId));
+  const policy = useWorkbenchState((state) => selectedApproval(state, paneId));
   const canSetAccess = !classic || targets.length > 0;
-  const supportedModes = provider?.supportedModes ?? ["isolated"];
-  const accessOptions = [
-    { value: "auto", label: "Автоматически" },
-    ...accessModes.map((mode) => ({
-      value: mode,
-      label: AGENT_ACCESS_META[mode].label,
-      disabled: classic && !supportedModes.includes(mode),
-    })),
-  ];
-
-  function changeAccess(value: string) {
-    const mode = value === "auto" ? undefined : value as ExecutionMode;
-    if (classic) {
-      if (pane) dock.configure(pane.id, { accessMode: mode });
-    } else {
-      setPermissionMode(mode);
-    }
-  }
+  const saved = classic ? !!pane?.config.accessMode : permissionModeExplicit;
+  const sessionOnly = policy !== "ask" || current === "plan";
 
   function chooseFolder() {
     const drafts = readEditorDrafts();
@@ -100,18 +72,28 @@ export function ProjectAccessSettings({ onClose }: { onClose: () => void }) {
 
       <Stack gap="sm">
         <Select
-          label={classic ? "Доступ активной панели чата" : "Доступ агента"}
-          description={classic ? "Режим задаётся для каждой панели отдельно."
-            : workspace ? "Выбор запоминается для этой папки и применяется со следующего запроса."
-              : "Выбор запоминается для чатов без проекта и применяется со следующего запроса."}
-          value={requested ?? "auto"}
+          label={classic ? "Режим активного чата" : "Режим чата"}
+          description={sessionOnly ? "Действует только в этом чате. Сохранённые настройки доступа не меняются."
+            : classic ? "Выбор сохраняется для этой панели."
+              : workspace ? "Обычный режим сохраняется для этой папки." : "Выбор сохраняется для чатов без проекта."}
+          value={current}
           disabled={!canSetAccess}
           allowDeselect={false}
-          onChange={(value) => { if (value) changeAccess(value); }}
-          data={accessOptions}
+          onChange={(value) => {
+            const selected = choices.find((id) => id === value);
+            if (selected) setChatMode(selected, paneId);
+          }}
+          data={choices.map((value) => ({ value, label: CHAT_MODE_META[value].label }))}
         />
         {canSetAccess && (
-          <Text size="xs" c="dimmed">{accessDescription(requested, Boolean(workspace))}</Text>
+          <Group justify="space-between" gap="xs">
+            <Text size="xs" c="dimmed" flex="1 1 12rem">{CHAT_MODE_META[current].hint}</Text>
+            {(saved || sessionOnly) && (
+              <Button size="compact-xs" variant="subtle" onClick={() => setChatMode(sessionOnly ? "saved" : "default", paneId)}>
+                {sessionOnly ? "Вернуть сохранённый режим" : "Вернуть по умолчанию"}
+              </Button>
+            )}
+          </Group>
         )}
         {targets.length > 0 ? (
           <Fieldset legend={effectiveAccessLabel} radius="md">
@@ -121,7 +103,7 @@ export function ProjectAccessSettings({ onClose }: { onClose: () => void }) {
                   <DataList.ItemLabel>{item.name}</DataList.ItemLabel>
                   <DataList.ItemValue>
                     <Badge color="gray" variant="light">
-                      {AGENT_ACCESS_META[resolveAccessMode(item, requested, Boolean(workspace))].label}
+                      {CHAT_MODE_META[modeForRun(resolveAccessMode(item, requested, !!workspace), policy, current === "plan")].label}
                     </Badge>
                   </DataList.ItemValue>
                 </DataList.Item>

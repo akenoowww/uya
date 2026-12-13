@@ -2,25 +2,15 @@ import { Database } from "bun:sqlite";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import type {
-  ApprovalDecision, ApprovalRequest, ArenaBenchmarkEntry, ArenaSummary, ArtifactItem, CapabilityDomain,
-  CapabilityPack, CheckpointSummary, ConversationSummary, DomainPreferenceOverride, ExecutionMode,
+  AgentInputRequest, ApprovalRequest, ArenaBenchmarkEntry, ArenaSummary, CapabilityDomain,
+  CapabilityPack, CheckpointSummary, ConversationSummary, ConversationUsage, DomainPreferenceOverride, ExecutionMode,
   MediaAttachment, MissionPlan, Provider, ProviderUsageStats, RoutingRule, RunAttachmentSummary, RunDetail,
-  RunEvent, RunInput, RunSummary,
-  SynapseCallInfo, ToolMeta, UiCommand, UsageStats,
+  RunEvent, RunEventPayload, RunInput, RunSummary, UsageStats,
 } from "@ide/protocol";
 import { migrateHistory } from "./history-migrations";
 import { RpcError } from "./validation";
 
-export type RunEventPayload =
-  | { type: "text" | "thinking"; text: string }
-  | { type: "tool"; text: string; meta?: ToolMeta }
-  | { type: "approval_request"; request: ApprovalRequest }
-  | { type: "approval_resolved"; requestId: string; decision: ApprovalDecision }
-  | { type: "artifact"; artifact: ArtifactItem }
-  | { type: "synapse_call"; call: SynapseCallInfo }
-  | { type: "mission_proposed"; mission: MissionPlan }
-  | { type: "ui_command"; command: UiCommand }
-  | { type: "status"; run: RunSummary };
+export type { RunEventPayload } from "@ide/protocol";
 
 export interface ModelOutcomeRow {
   workspace: string;
@@ -289,14 +279,17 @@ export class History {
   liveDetails(id: string) {
     // Keep transcripts, tool output and thinking out of the activity feed.
     const pending = new Map<string, ApprovalRequest>();
+    const inputs = new Map<string, AgentInputRequest>();
     const events = this.db.query<StoredValue, [string]>(`
       SELECT value FROM run_events WHERE run_id = ?
-      AND json_extract(value, '$.type') IN ('approval_request', 'approval_resolved') ORDER BY seq
+      AND json_extract(value, '$.type') IN ('approval_request', 'approval_resolved', 'input_request', 'input_resolved') ORDER BY seq
     `).all(id);
     for (const row of events) {
       const event: RunEvent = JSON.parse(row.value);
       if (event.type === "approval_request") pending.set(event.request.requestId, event.request);
       if (event.type === "approval_resolved") pending.delete(event.requestId);
+      if (event.type === "input_request") inputs.set(event.request.requestId, event.request);
+      if (event.type === "input_resolved") inputs.delete(event.requestId);
     }
     const last = this.db.query<StoredValue, [string]>(`
       SELECT substr(json_extract(value, '$.meta.name'), 1, 200) AS value
@@ -304,7 +297,7 @@ export class History {
         AND json_extract(value, '$.meta.name') IS NOT NULL
       ORDER BY seq DESC LIMIT 1
     `).get(id);
-    return { approvals: [...pending.values()], tool: last?.value };
+    return { approvals: [...pending.values()], inputs: [...inputs.values()], tool: last?.value };
   }
 
   list(limit: number, options?: HistoryFilters): RunSummary[] {
@@ -392,16 +385,40 @@ export class History {
     `).get(workspace ?? "", id) !== null;
   }
 
-  conversation(id: string, workspace: string | undefined, limit: number, completedOnly = false): RunDetail[] {
-    const rows = this.db.query<StoredValue, [string, string, number, number]>(`
+  conversation(id: string, workspace: string | undefined, limit: number, completedOnly = false, beforeRunId?: string): RunDetail[] {
+    // Match the sort order even when two turns have the same timestamp. A
+    // cursor from another conversation or project must never select a page.
+    const rows = this.db.query<StoredValue, [string, string, number, string | null, number]>(`
       SELECT r.value FROM conversation_runs AS c JOIN runs AS r ON r.id = c.run_id
-      WHERE c.workspace = ? AND c.conversation_id = ? AND (? = 0 OR r.status = 'succeeded')
-      ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?
-    `).all(workspace ?? "", id, completedOnly ? 1 : 0, limit);
+      WHERE c.workspace = ?1 AND c.conversation_id = ?2 AND (?3 = 0 OR r.status = 'succeeded')
+        AND (?4 IS NULL OR (r.started_at, r.rowid) < (
+          SELECT anchor.started_at, anchor.rowid
+          FROM conversation_runs AS member JOIN runs AS anchor ON anchor.id = member.run_id
+          WHERE member.workspace = ?1 AND member.conversation_id = ?2 AND member.run_id = ?4
+        ))
+      ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?5
+    `).all(workspace ?? "", id, completedOnly ? 1 : 0, beforeRunId ?? null, limit);
     return rows.reverse().map(({ value }) => {
       const run = JSON.parse(value) as RunSummary;
       return { run, events: this.events(run.id) };
     });
+  }
+
+  conversationUsage(id: string, workspace: string | undefined): ConversationUsage {
+    // Aggregate summaries for the entire conversation without fetching the potentially
+    // large event logs or returning another project's costs.
+    const counts = this.db.query<Omit<ConversationUsage, "total">, [string, string]>(`
+      SELECT COUNT(*) AS runs,
+        COUNT(COALESCE(json_extract(r.value, '$.inputTokens'), json_extract(r.value, '$.outputTokens'))) AS measured,
+        COUNT(json_extract(r.value, '$.estimatedCostUsd')) AS priced,
+        TOTAL(json_extract(r.value, '$.estimatedCostUsd')) AS amount,
+        TOTAL(json_extract(r.value, '$.inputTokens')) AS input,
+        TOTAL(json_extract(r.value, '$.cachedInputTokens')) AS cached,
+        TOTAL(json_extract(r.value, '$.outputTokens')) AS output
+      FROM conversation_runs AS c JOIN runs AS r ON r.id = c.run_id
+      WHERE c.workspace = ? AND c.conversation_id = ? AND json_extract(r.value, '$.forkedFromRunId') IS NULL
+    `).get(workspace ?? "", id)!;
+    return { ...counts, total: counts.input + counts.output };
   }
 
   forkConversation(sourceConversationId: string, workspace: string | undefined, upToRunId?: string): {
@@ -421,10 +438,15 @@ export class History {
       const runs = rows.slice(0, end).map(({ id, input, value }) => {
         const source = JSON.parse(value) as RunSummary;
         const sourceInput = JSON.parse(input) as StoredRunInput;
-        const run: RunSummary = { ...source, id: crypto.randomUUID(), conversationId };
+        const newRunId = crypto.randomUUID();
+        const copy = (summary: RunSummary): RunSummary => {
+          const { checkpointId, providerSessionId, ...rest } = summary;
+          return { ...rest, id: newRunId, conversationId, forkedFromRunId: summary.forkedFromRunId ?? id };
+        };
+        const run = copy(source);
         this.insertRun(run, { ...sourceInput, conversationId }, workspace);
         const events = this.events(id).map((event): RunEvent => event.type === "status"
-          ? { ...event, runId: run.id, run: { ...event.run, id: run.id, conversationId } }
+          ? { ...event, runId: run.id, run: copy(event.run) }
           : { ...event, runId: run.id });
         for (const event of events) this.insertEvent(event);
         if (run.status === "running") {
@@ -553,6 +575,7 @@ export class History {
     let totalRuns = 0;
     for (const { value } of rows) {
       const run = JSON.parse(value) as RunSummary;
+      if (run.forkedFromRunId) continue;
       let totals = providers.get(run.providerId);
       if (!totals) {
         totals = {

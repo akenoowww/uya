@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
+import { browserOnly } from "./bridge";
 
 export function WorkbenchConnection() {
   const { core } = useWorkbench();
@@ -16,7 +17,7 @@ export function WorkbenchConnection() {
     return [...ids].sort();
   }));
 
-  useEffect(() => core.start(), [core, attempt]);
+  useEffect(() => browserOnly ? undefined : core.start(), [core, attempt]);
   useEffect(() => {
     if (bridge) return core.hydrate(bridge, root, conversationIds);
   }, [core, bridge, root, conversationIds]);

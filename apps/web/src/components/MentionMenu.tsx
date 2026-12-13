@@ -1,4 +1,5 @@
-import { Badge, Group, Paper, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
+import { Badge, Group, Text, UnstyledButton } from "@mantine/core";
+import { ComposerSuggestions } from "./ComposerSuggestions";
 import { FileCode, GitDiff, TerminalWindow } from "@phosphor-icons/react";
 
 export type MentionItem =
@@ -17,55 +18,51 @@ export function extractMentionQuery(value: string, cursor: number): { start: num
 
 export function MentionMenu({
   items,
+  loading,
   selectedIndex,
   onSelect,
   listboxId = "mention-menu-listbox",
 }: {
   items: readonly MentionItem[];
+  loading?: boolean;
   selectedIndex: number;
   onSelect: (item: MentionItem) => void;
   listboxId?: string;
 }) {
-  if (!items.length) return null;
+  if (!items.length && !loading) return null;
   return (
-    <Paper id={listboxId} className="slash-menu mention-menu" role="listbox" aria-label="Контекст и файлы" shadow="lg" withBorder radius="md" p={4}>
-      <ScrollArea.Autosize mah={220} type="auto">
-        <Stack gap={1}>
-          {items.map((item, index) => (
-            <UnstyledButton
-              key={item.id}
-              id={`${listboxId}-option-${index}`}
-              role="option"
-              aria-selected={index === selectedIndex}
-              className={`slash-item${index === selectedIndex ? " selected" : ""}`}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                onSelect(item);
-              }}
-            >
-              <Group justify="space-between" gap="xs" wrap="nowrap" w="100%">
-                <Group gap={7} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-                  {item.kind === "git-diff" && <GitDiff size={13} weight="duotone" color="var(--uya-accent-text)" />}
-                  {item.kind === "terminal" && <TerminalWindow size={13} weight="duotone" color="var(--uya-positive)" />}
-                  {item.kind === "file" && <FileCode size={13} weight="duotone" color="var(--uya-info)" />}
-                  <Text size="xs" ff="monospace" fw={560} truncate="end">
-                    {item.label}
-                  </Text>
-                </Group>
-                {item.kind === "file" ? (
-                  <Text size="10px" c="dimmed" truncate="end" style={{ maxWidth: "46%" }}>
-                    {item.path}
-                  </Text>
-                ) : (
-                  <Badge size="xs" variant="light" color={item.kind === "terminal" ? "teal" : "brand"} radius="sm">
-                    {item.description}
-                  </Badge>
-                )}
-              </Group>
-            </UnstyledButton>
-          ))}
-        </Stack>
-      </ScrollArea.Autosize>
-    </Paper>
+    <ComposerSuggestions id={listboxId} label="Контекст и файлы" selectedIndex={selectedIndex} loading={loading}>
+      {items.map((item, index) => (
+        <UnstyledButton
+          key={item.id}
+          id={`${listboxId}-option-${index}`}
+          role="option"
+          aria-selected={index === selectedIndex}
+          className={`slash-item${index === selectedIndex ? " selected" : ""}`}
+          tabIndex={-1}
+          onClick={() => onSelect(item)}
+        >
+          <Group justify="space-between" gap="xs" wrap="nowrap" w="100%">
+            <Group gap={7} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+              {item.kind === "git-diff" && <GitDiff size={13} weight="duotone" color="var(--uya-accent-text)" />}
+              {item.kind === "terminal" && <TerminalWindow size={13} weight="duotone" color="var(--uya-positive)" />}
+              {item.kind === "file" && <FileCode size={13} weight="duotone" color="var(--uya-info)" />}
+              <Text size="xs" ff="monospace" fw={560} truncate="end">
+                {item.label}
+              </Text>
+            </Group>
+            {item.kind === "file" ? (
+              <Text size="10px" c="dimmed" truncate="end" style={{ maxWidth: "46%" }}>
+                {item.path}
+              </Text>
+            ) : (
+              <Badge size="xs" variant="light" color={item.kind === "terminal" ? "teal" : "brand"} radius="sm">
+                {item.description}
+              </Badge>
+            )}
+          </Group>
+        </UnstyledButton>
+      ))}
+    </ComposerSuggestions>
   );
 }

@@ -39,19 +39,19 @@ Uya saves its own conversations, layout and team choices. IDE-specific chat hist
 
 ### Codex (`codex`)
 - **Isolated**: `codex exec --json --sandbox read-only --skip-git-repo-check` inside a disposable scratch directory.
-- **Explore (`read-only`)**: Runs with workspace `cwd` using `--sandbox read-only` and native `exec resume <sessionId>` for warm follow-up turns.
-- **Agent**: Runs with workspace (or Worktree Arena) `cwd` using `--sandbox workspace-write` and native session resume, emitting structured tool events (`command`, `file_change`, `mcp_tool_call`) and cached token counts.
+- Interactive workspace turns use [Codex App Server](https://learn.chatgpt.com/docs/app-server) over private stdio. Uya checks the returned folder, thread and sandbox before sending a turn. Explore requests read-only execution. Agent requests workspace-write with on-request approvals. The CLI can return a more restrictive sandbox.
+- Uya renders user questions, plan steps, command output, file changes, enabled skills and token usage when the CLI supplies them. Agent review requests the native automatic reviewer. Unsupported authorization flows remain in the CLI.
 
 ### Claude Code (`claude`)
 - **Isolated** uses a scratch directory, disables tools and hooks, and supplies an empty MCP configuration with `--strict-mcp-config`.
 - **Explore** uses the workspace as its working directory, requests Claude’s `plan` permission mode and disables hooks. Eligible follow-up turns use `--resume`.
-- **Agent**: Runs in workspace (or worktree) `cwd` with `--permission-mode acceptEdits` and `--resume <sessionId>`, capturing structured `tool_use` blocks and `cache_read_input_tokens`.
+- Interactive Agent turns use [Claude Code stream JSON](https://code.claude.com/docs/en/cli-reference) with an open input channel for tool permissions and questions. Choose the [native permission mode](https://code.claude.com/docs/en/permission-modes) with `/permissions ask` (default), `/permissions edits` (acceptEdits) or `/permissions auto` (automatic review). Eligible conversations use `--resume`. Named agents use `--agent`.
 
 ### Antigravity (`agy`)
 - Runs over persistent **ACP (Agent Client Protocol)** sessions (`agy acp --sandbox`) pooled per conversation in `AcpSessionPool`.
 - **Isolated**: Scratch `cwd`, denies all tool permission requests.
 - **Explore (`read-only`)**: Workspace `cwd`, auto-allows read/search tool permissions and denies write/edit/shell permissions.
-- **Agent**: Workspace (or worktree) `cwd`, auto-allows read/search and routes edit/write/shell permissions to **inline Uya approval cards** (`Allow once`, `Allow session`, `Deny`) — failing closed if no approval callback is bound.
+- **Agent** uses the workspace or worktree directory. The adapter accepts one-time read and search requests and forwards other permission requests to Uya. The card shows the available scopes. A missing approval handler results in denial. Uya selects the [ACP session mode](https://agentclientprotocol.com/protocol/v1/session-modes) for planning, automatic edits or automatic review when the installed agent advertises it. The `/permissions edits` command requires native `accept-edits` support. Requests still forwarded by the CLI stay interactive.
 
 ### Gemini CLI (`gemini`) & OpenCode (`opencode`)
 - **Gemini CLI** disables tools, extensions, skills and hooks for Isolated runs. Explore requests Gemini’s `plan` approval mode. Agent uses `yolo`, which can approve tools without a Uya prompt. These two workspace modes can load the CLI’s normal extensions, hooks and MCP configuration.

@@ -18,7 +18,8 @@ export async function readConversationMarkdown(bridge: Bridge, conversation: Pic
       if (seen.has(run.id)) throw new Error("История изменилась. Повторите копирование.");
       seen.add(run.id);
       const provider = run.providerName ?? run.providerId;
-      return `## Вы\n\n${run.prompt}\n\n## ${provider}${run.model ? ` (${run.model})` : ""}\n\n${extractRunReplyText(detail)}`;
+      const prompt = [run.prompt, ...detail.events.flatMap((e) => e.type === "steer" ? [e.text] : [])].join("\n\n");
+      return `## Вы\n\n${prompt}\n\n## ${provider}${run.model ? ` (${run.model})` : ""}\n\n${extractRunReplyText(detail)}`;
     }).join("\n\n---\n\n"));
     if (rows.length < CONVERSATION_PAGE_SIZE) break;
     beforeRunId = rows[0].run.id;

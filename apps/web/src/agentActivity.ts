@@ -56,8 +56,9 @@ export function compactTranscript(details: readonly RunDetail[], maxChars = 12_0
     const { run, events } = details[i];
     if (run.status !== "succeeded") continue;
     const answer = events.flatMap((e) => e.type === "text" ? [e.text] : []).join("").trim();
-    const files = run.changedFiles?.slice(0, 18).map((f) => f.path).join(", ");
-    const prompt = run.prompt.slice(0, Math.min(1200, Math.floor(remaining / 3)));
+    const files = run.changeTracking && run.changedFiles?.slice(0, 18).map((f) => f.path).join(", ");
+    const prompt = [run.prompt, ...events.flatMap((e) => e.type === "steer" ? [e.text] : [])]
+      .join("\n").slice(0, Math.min(1200, Math.floor(remaining / 3)));
     const prefix = ["Запрос", prompt, files && "Файлы · " + files, "Ответ"].filter(Boolean).join("\n");
     const available = Math.max(0, Math.min(3200, remaining - prefix.length - 8));
     const tail = (available && answer.length > available) ? "… " + answer.slice(-available) : answer;

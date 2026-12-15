@@ -12,6 +12,7 @@ use tauri::State;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BasicDecision {
     AllowOnce,
+    AllowSearch,
     AllowSession,
     Reject,
 }
@@ -54,6 +55,13 @@ pub(crate) enum Control {
         request_id: String,
         answers: Option<Vec<Vec<String>>>,
     },
+    #[serde(rename = "runs.steer")]
+    Steer {
+        run_id: String,
+        text: String,
+        #[serde(default)]
+        restart: bool,
+    },
     #[serde(rename = "runs.cancel")]
     Cancel { id: String },
     #[serde(rename = "runs.get")]
@@ -73,6 +81,8 @@ fn encode(request: Control) -> Result<String, String> {
     // escaped Unicode. Keep the much smaller control-message cap otherwise.
     let limit = if matches!(request, Control::Answer { .. }) {
         3 * 1024 * 1024
+    } else if matches!(request, Control::Steer { .. }) {
+        64 * 1024
     } else {
         4096
     };
@@ -133,6 +143,17 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn steering_is_bound_to_a_run_and_restart_is_explicit() {
+        let request: Control = serde_json::from_value(json!({"method":"runs.steer",
+            "params":{"runId":"r","text":"Уточнение"}})).unwrap();
+        let body: Value = serde_json::from_str(&encode(request).unwrap()).unwrap();
+        assert_eq!(body["params"]["restart"], false);
+        assert_eq!(body["params"]["runId"], "r");
+        assert!(serde_json::from_value::<Control>(json!({"method":"runs.steer",
+            "params":{"text":"no target"}})).is_err());
+    }
 
     #[test]
     fn only_run_controls_are_allowed() {

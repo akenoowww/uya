@@ -20,7 +20,8 @@ export function RunProgress({ detail }: { detail: RunDetail }) {
     const { title, command } = approvalText(item);
     const choice = event.decision;
     const saved = typeof choice === "object" && item.options.find((o) => o.id === choice.optionId && o.kind === choice.kind);
-    const decision = choice === "reject" ? "Отклонено" : choice === "allow_session" ? "Разрешено на сеанс" : "Разрешено";
+    const decision = choice === "reject" ? "Отклонено" : choice === "allow_session" ? "Разрешено на сеанс"
+      : choice === "allow_search" ? "Поиск разрешён до конца хода" : "Разрешено";
     const by = event.source === "agent" ? " агентом" : event.source === "policy" ? " автоматически"
       : event.source === "user" ? " вами" : "";
     const label = typeof choice === "object"

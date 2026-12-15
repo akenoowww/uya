@@ -77,7 +77,8 @@ export async function connect(): Promise<Bridge> {
   return {
     async rpc<M extends RpcMethod>(method: M, params: RpcParams<M>) {
       let envelope: Envelope<RpcResult<M>>;
-      if (method === "runs.respondApproval" || method === "runs.respondInput" || method === "runs.cancel" || method === "runs.get") {
+      if (method === "runs.respondApproval" || method === "runs.respondInput" || method === "runs.steer"
+        || method === "runs.cancel" || method === "runs.get") {
         envelope = await runControl(method, params);
       } else {
         const response = await fetch(`http://127.0.0.1:${port}/rpc`, {

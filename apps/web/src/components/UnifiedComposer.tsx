@@ -17,6 +17,7 @@ import {
 } from "@phosphor-icons/react";
 import type { EffortLevel, SynapseCallInfo } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
+import { useSteering } from "../hooks/useSteering";
 import { browserOnly } from "../bridge";
 import { formatShortcut } from "../shortcuts";
 import { BrowserDraftBar } from "./BrowserDraft";
@@ -240,7 +241,15 @@ export function UnifiedComposer() {
   const hasProviderToSend = workMode === "race" ? !incompleteRace : Boolean(lead);
   const canQueue = !!runningRun && !submitting && !choosing && !!lead && !!bridge && workMode !== "race"
     && !queue?.paused && !queue?.sending && !isSlashDraft;
-  const queueReady = canQueue && Boolean(trimmedComposer || hasSendableAttachments);
+  const steering = useSteering(
+    !submitting && !choosing && workMode !== "race" ? runningRun : undefined, bridge, composer,
+    hasSendableAttachments || !!template, () => {
+      store.setState({ composer: "", error: "" });
+      input.resetHistory();
+      inputRef.current?.focus();
+    }, core.reportError,
+  );
+  const queueReady = !steering.busy && canQueue && Boolean(trimmedComposer || hasSendableAttachments);
   const canSend = Boolean(
     isSlashDraft
     || ((trimmedComposer || hasSendableAttachments) && bridge && !choosing && !isRunning && hasProviderToSend),
@@ -427,10 +436,12 @@ export function UnifiedComposer() {
               card?.querySelector<HTMLElement>("input, textarea, pre, button")?.focus({ preventScroll: true });
             }}><ShieldCheck size={15} weight="duotone" />{dockedStatus.title}</button> : <>
               <span className="mini-dot running" aria-hidden="true" />
-              <Text size="xs" c="var(--uya-text-primary)" truncate="end">{dockedStatus.title}</Text>
+              <strong role="status" className="composer-run-title">{dockedStatus.title}</strong>
             </>}
             {dockedStatus.detail && <Text size="xs" c="dimmed" truncate="end">{dockedStatus.detail}</Text>}
             <time>{formatElapsedClock(nowTick - dockedStatus.startedAt)}</time>
+            {steering.available && <button type="button" className="queue-add steer-now" disabled={!steering.ready}
+              title={steering.title} onClick={() => void steering.send()}>{steering.label}</button>}
             {queueReady && <button className="queue-add" type="button" title="В очередь после успешного ответа (Enter)"
               onClick={() => { followUps.enqueue(); inputRef.current?.focus(); }}><ListPlus size={15} />В очередь</button>}
           </div>
@@ -446,6 +457,7 @@ export function UnifiedComposer() {
             onDrop={handleDrop}
             onSubmit={(event) => {
               event.preventDefault();
+              if (steering.busy) return;
               if (browserOnly && !isSlashDraft) {
                 if (trimmedComposer) startNewThread();
               } else if (queueReady) followUps.enqueue();
@@ -483,13 +495,18 @@ export function UnifiedComposer() {
             <div className="growable-textarea unified-growable" data-replicated-value={composer}>
               <textarea
                 {...input.bindings}
+                onKeyDown={(event) => {
+                  if (!steering.handleKey(event)) input.bindings.onKeyDown(event);
+                }}
                 id="prompt-input"
                 rows={1}
                 aria-label={browserOnly ? "Текст черновика" : "Задача для моделей"}
                 onPaste={handlePaste}
                 placeholder={browserOnly ? "Опишите задачу или выберите шаблон…" : workMode === "race"
-                  ? "Задайте один вопрос нескольким моделям…" : canQueue
-                  ? "Следующее сообщение… Enter добавит его в очередь"
+                  ? "Задайте один вопрос нескольким моделям…" : steering.available && !steering.restart && canQueue
+                  ? "Alt + Enter — направить сейчас, Enter — в очередь" : canQueue
+                  ? steering.restart && steering.available ? "Уточнение прервёт ответ и запустит новый запрос. Enter — в очередь"
+                    : "Следующее сообщение… Enter добавит его в очередь"
                   : "Опишите задачу, добавьте файлы или введите / для команд…"}
               />
             </div>

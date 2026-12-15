@@ -297,6 +297,137 @@ test("passes the live CLI default to the adapter and preserves explicit choices 
   });
 });
 
+test("explicit search consent lasts for one turn and never applies to other commands", async () => {
+  await withRuns(async ({ runs, workspace, directory, history, providers }) => {
+    const { path } = await workspace.open({ path: directory });
+    const search = { ...permissionFixture, command: "grep -n test .", options: [...permissionFixture.options,
+      { kind: "allow_search" as const, id: "yes", label: "search" }] };
+    const received: ApprovalDecision[] = [];
+    for (let n = 0; n < 2; n++) {
+      const ready = Promise.withResolvers<void>();
+      const other = Promise.withResolvers<void>();
+      let runId = "";
+      providers.run = async (request) => {
+        const first = request.requestApproval!(search);
+        ready.resolve();
+        received.push(await first);
+        if (!n) received.push(await request.requestApproval!({ ...search, command: "rg next ." }));
+        const second = request.requestApproval!(permissionFixture);
+        other.resolve();
+        received.push(await second);
+        return {};
+      };
+      const run = runs.startAndWait({ providerId: provider.id, prompt: "search", workspacePath: path,
+        accessMode: "agent", conversationId: "same-chat" }, undefined, { onStarted: (run) => { runId = run.id; } });
+      const requestId = () => history.events(runId).findLast((e) => e.type === "approval_request")!.request.requestId;
+      await ready.promise;
+      runs.respondApproval(runId, requestId(), n ? "reject" : "allow_search");
+      await other.promise;
+      expect(() => runs.respondApproval(runId, requestId(), "allow_search")).toThrow();
+      runs.respondApproval(runId, requestId(), "reject");
+      await run;
+    }
+    expect(received).toEqual(["allow_search", "allow_once", "reject", "reject", "reject"]);
+  });
+});
+
+test("reopening history corrects legacy Antigravity tool results without editing the original events", async () => {
+  await withRuns(async ({ runs, history }) => {
+    const { run } = await runs.startAndWait({ providerId: provider.id, prompt: "archived" });
+    const emitted = history.append(run.id, { type: "tool", text: "Grep", meta: {
+      name: "run_command", kind: "shell", status: "done",
+      output: "partial output\nCommand exited with code 2.\nThere were sandbox errors.",
+    } });
+    history.append(run.id, { type: "tool", text: "Search", meta: {
+      name: "search", kind: "search", status: "error", output: '{"output":""}',
+    } });
+    const saved = history.get(run.id)!.events.slice(-2);
+    expect(saved[0]).toMatchObject({ meta: { status: "error", output: expect.stringContaining("sandbox errors") } });
+    expect(saved[1]).toMatchObject({ meta: { status: "error", output: expect.stringContaining("не передал причину") } });
+    expect(emitted).toMatchObject({ meta: { status: "done" } });
+  });
+});
+
+test("live input is journaled only for its active run without starting another request", async () => {
+  await withRuns(async ({ runs, providers, history, requests }) => {
+    let received = "";
+    const ready = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    providers.run = async (request) => {
+      requests.push(request);
+      request.output.setSteering?.((text) => { received = text; done.resolve(); });
+      ready.resolve();
+      await done.promise;
+      request.output.emit("text", "revised");
+      return {};
+    };
+    let id = "";
+    const result = runs.startAndWait({ providerId: provider.id, prompt: "start" }, undefined,
+      { onStarted: (run) => { id = run.id; } });
+    await ready.promise;
+    expect(() => runs.steer("wrong", "lost")).toThrow();
+    expect(() => runs.steer(id, "lost", true)).toThrow();
+    runs.steer(id, "change");
+    const { run } = await result;
+    expect(received).toBe("change");
+    expect(history.get(run.id)?.events.filter((e) => e.type === "steer")).toMatchObject([{ text: "change" }]);
+    expect(requests).toHaveLength(1);
+    expect(() => runs.steer(run.id, "late")).toThrow();
+  });
+});
+
+test("one-way providers only interrupt after an explicit continuation and preserve partial context", async () => {
+  await withRuns(async ({ runs, providers, history, requests }) => {
+    providers.list = async () => [{ ...provider, id: "gemini" }];
+    const ready = Promise.withResolvers<void>();
+    providers.run = async (request) => {
+      requests.push(request);
+      if (requests.length === 1) {
+        request.output.emit("text", "partial");
+        ready.resolve();
+        await new Promise((resolve) => request.signal.addEventListener("abort", resolve, { once: true }));
+        request.signal.throwIfAborted();
+      }
+      request.output.emit("text", "updated");
+      return {};
+    };
+    let id = "";
+    const result = runs.startAndWait({ providerId: "gemini", prompt: "original" }, undefined, { onStarted: (run) => { id = run.id; } });
+    await ready.promise;
+    expect(() => runs.steer(id, "no restart")).toThrow();
+    runs.steer(id, "change course", true);
+    const { run } = await result;
+    expect(run.status).toBe("succeeded");
+    expect(history.get(id)?.events.filter((e) => e.type === "steer")).toHaveLength(1);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].messages).toMatchObject([
+      { role: "user", content: expect.stringContaining("original") },
+      { role: "assistant", content: "partial" },
+      { role: "user", content: expect.stringContaining("change course") },
+    ]);
+  });
+});
+
+test("a search in agent mode never claims another process's changes", async () => {
+  await withRuns(async ({ directory, workspace, runs, providers, history }) => {
+    const root = join(directory, "project");
+    await mkdir(root);
+    const { path } = await workspace.open({ path: root });
+    providers.run = async ({ output }) => {
+      await writeFile(join(root, "MarkdownView.tsx"), "parallel edit");
+      output.emit("tool", "grep", { name: "grep", kind: "search", status: "done", path: "MarkdownView.tsx" });
+      output.emit("tool", "edit", { name: "edit", kind: "edit", status: "error", path: "MarkdownView.tsx" });
+      output.emit("text", "Found tests");
+      return {};
+    };
+    const { run } = await runs.startAndWait({ workspacePath: path, providerId: provider.id, prompt: "Find tests", accessMode: "agent" });
+    expect(run.changedFiles).toEqual([]);
+    const checkpoints = new CheckpointManager(join(directory, "history"), history);
+    expect((await checkpoints.restore(run.checkpointId!, path)).removedFiles).toEqual([]);
+    expect(await readFile(join(root, "MarkdownView.tsx"), "utf8")).toBe("parallel edit");
+  }, { checkpoints: true });
+});
+
 test("a failed run reports only its own file changes and keeps the same list in history", async () => {
   await withRuns(async ({ history, directory, workspace, runs, providers }) => {
     const root = join(directory, "project");
@@ -307,8 +438,9 @@ test("a failed run reports only its own file changes and keeps the same list in 
     providers.run = async () => { throw new AdapterError("Model unavailable"); };
     const failed = await runs.startAndWait(input);
     expect(failed.run).toMatchObject({ status: "failed", changedFiles: [] });
-    providers.run = async () => {
+    providers.run = async ({ output }) => {
       await writeFile(join(root, "partial.txt"), "partial edit");
+      output.emit("tool", "write", { name: "write", kind: "write", status: "done", path: "partial.txt" });
       throw new AdapterError("CLI stopped");
     };
     const partial = await runs.startAndWait(input);

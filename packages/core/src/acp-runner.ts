@@ -9,6 +9,8 @@ import { version as clientVersion } from "../package.json";
 import { cliEnv, spawnTarget } from "./agents";
 import { mcpServersForMode } from "./claude";
 import { classifyCliDiagnostic, drainCliDiagnostics } from "./cli-diagnostics";
+import { commandExitCode, NO_TOOL_DIAGNOSTIC } from "./tool-result";
+import { eligibleSearch } from "./search-permission";
 import { isSafeCliModelName } from "./cli-models";
 import { promptForCli } from "./conversation";
 import { nativePrompt } from "./interactive-tools";
@@ -209,24 +211,50 @@ function pathIn(value: unknown): string | undefined {
   }
 }
 
-function toolOutput(call: JsonObject): string | undefined {
+function toolResult(call: JsonObject, kind: ToolKind, previous?: AcpToolCall) {
   const value = call.rawOutput ?? call.output;
-  const raw = asObject(value);
-  const text = firstText(value, raw?.output, raw?.stdout, raw?.text, raw?.stderr)
-    ?? firstText(asArray(call.content).map((item) => {
-      const entry = asObject(item);
-      const block = entry?.type === "content" ? asObject(entry.content) : entry;
-      return block?.type === "text" ? firstText(block.text) : undefined;
-    }).filter(Boolean).join("\n"))
-    ?? (value != null ? JSON.stringify(value) : undefined);
-  if (text === undefined) return;
+  let raw = asObject(value);
+  if (typeof value === "string" && value.trimStart().startsWith("{") && (kind === "shell" || kind === "search")) {
+    try {
+      const parsed = asObject(JSON.parse(value));
+      if (parsed && ("output" in parsed || "exitCode" in parsed || "exit_code" in parsed)) raw = parsed;
+    } catch { /* Plain command output can start with a brace. */ }
+  }
+  const result = asObject(raw?.result);
+  const blocks = asArray(call.content).map((item) => {
+    const entry = asObject(item);
+    return entry?.type === "content" ? asObject(entry.content) : entry;
+  });
+  const content = blocks.map((block) => block?.type === "text" ? firstText(block.text) : undefined)
+    .filter(Boolean).join("\n");
+  const stdout = firstText(raw ? undefined : value, raw?.output, raw?.stdout, raw?.text, result?.stdout, result?.output);
+  const stderr = firstText(raw?.stderr, result?.stderr, call.stderr, raw?.err, raw?.errorMessage, call.errorMessage);
+  const error = extractErrorText(call.error) ?? extractErrorText(raw?.error) ?? extractErrorText(result?.error);
+  // ACP can report successful transport even when the command itself failed.
+  const explicit = [raw, result, call].flatMap((obj) => [obj?.exitCode, obj?.exit_code, obj?.ExitCode,
+    obj?.returnCode, obj?.returncode, asObject(obj?.exitStatus)?.exitCode]);
+  const diagnostic = [stdout, stderr, content, error].filter(Boolean).join("\n");
+  const footer = commandExitCode(diagnostic, kind);
+  const codes = [...explicit, footer].filter((v) => (typeof v === "number" && Number.isInteger(v))
+    || (typeof v === "string" && /^-?\d+$/.test(v)));
+  const code = codes.find((v) => Number(v) !== 0);
+  const failed = code !== undefined || !!error || raw?.success === false
+    || raw?.isError === true || call.isError === true || blocks.some((block) => block?.isError === true);
+  const status = failed || previous?.status === "error" ? "error" : toolStatus(call.status) ?? previous?.status ?? "running";
+  const reason = status === "error" ? firstText(error, raw?.message, call.message, call.failureReason, call.detail) : undefined;
+  const parts = [code !== undefined && (String(code) !== footer || diagnostic.length >= MAX_TOOL_OUTPUT_BYTES)
+    ? "Код выхода " + code : undefined,
+    reason, stderr, content, stdout].filter((part): part is string => !!part?.trim());
+  const text = [...new Set(parts)].join("\n") || previous?.output ||
+    (status === "error" ? NO_TOOL_DIAGNOSTIC : undefined);
+  if (!text) return { status, output: undefined };
   const bytes = Buffer.from(text.slice(0, MAX_TOOL_OUTPUT_BYTES));
-  return new StringDecoder("utf8").write(bytes.subarray(0, MAX_TOOL_OUTPUT_BYTES));
+  return { status, output: new StringDecoder("utf8").write(bytes.subarray(0, MAX_TOOL_OUTPUT_BYTES)) };
 }
 
 function toolStatus(status: unknown): ToolStatus | undefined {
   if (status === "completed" || status === "done") return "done";
-  if (status === "failed" || status === "error") return "error";
+  if (status === "failed" || status === "error" || status === "cancelled" || status === "rejected") return "error";
   if (status === "pending" || status === "in_progress" || status === "running") return "running";
 }
 
@@ -269,12 +297,11 @@ function describeTool(call: JsonObject, id: string | undefined, previous?: AcpTo
   return {
     id, name, title, kind, reportedKind,
     command: command ?? (kind === "shell" ? rawText : undefined),
-    path: firstText(call.path, input?.path, input?.filePath, input?.file_path, input?.file,
+    path: firstText(call.path, input?.path, input?.filePath, input?.file_path, input?.file, input?.TargetFile, input?.target_file,
       pathIn(call.locations), pathIn(call.content), previous?.path),
     detail: firstText(call.detail, call.description, previous?.detail),
     summary: firstText(call.summary, raw?.toolSummary, input?.toolSummary, asObject(call.rawOutput)?.summary, previous?.summary),
-    status: toolStatus(call.status) ?? previous?.status ?? "running",
-    output: toolOutput(call) ?? previous?.output,
+    ...toolResult(call, kind, previous),
   };
 }
 
@@ -336,7 +363,7 @@ class AcpConnection {
   private readonly decoder = new StringDecoder("utf8");
   private buffer = "";
   private nextId = 1;
-  private pending?: PendingRpc;
+  private readonly pending = new Map<number, PendingRpc>();
   private failure?: { reason: unknown };
   private mcpScratchDir?: string;
 
@@ -385,12 +412,20 @@ class AcpConnection {
     return dir;
   }
 
-  request(method: string, params: JsonObject): Promise<AcpReply> {
+  steer(sessionId: string, text: string) {
+    if (!this.turn || this.failure || sessionId !== this.session.sessionId || !this.session.supportsSteering ||
+      !this.pending.size || ![...this.pending.values()].every((rpc) => rpc.method === "session/prompt")) {
+      throw new AdapterError("Текущий ход уже завершён или не принимает уточнения.");
+    }
+    return this.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] }, true);
+  }
+
+  request(method: string, params: JsonObject, steering = false): Promise<AcpReply> {
     if (this.failure) return Promise.reject(this.failure.reason);
-    if (this.pending) return Promise.reject(new AdapterError("An ACP request is already pending."));
+    if (this.pending.size && !steering) return Promise.reject(new AdapterError("An ACP request is already pending."));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending = { id, method, resolve, reject };
+      this.pending.set(id, { id, method, resolve, reject });
       this.send({ id, method, params });
     });
   }
@@ -419,8 +454,8 @@ class AcpConnection {
     if (this.failure) return;
     this.failure = { reason };
     this.buffer = "";
-    this.pending?.reject(reason);
-    this.pending = undefined;
+    for (const rpc of this.pending.values()) rpc.reject(reason);
+    this.pending.clear();
     this.onFailure();
   }
 
@@ -462,10 +497,10 @@ class AcpConnection {
       this.handleAgentMessage(line, message.method, message.id, asObject(message.params));
       return;
     }
-    const pending = this.pending;
-    if (!pending || pending.id !== message.id) return;
-    this.pending = undefined;
-    if (pending.method === "session/prompt") this.turn = undefined;
+    const pending = typeof message.id === "number" ? this.pending.get(message.id) : undefined;
+    if (!pending) return;
+    this.pending.delete(pending.id);
+    if (pending.method === "session/prompt" && !this.pending.size) this.turn = undefined;
     // session/update can share a single transport chunk with the session/new reply.
     if (pending.method === "session/new" && !message.error) this.session.sessionId = firstText(asObject(message.result)?.sessionId);
     if (message.error) pending.reject(new AcpRpcError(message.error));
@@ -511,6 +546,7 @@ function askForApproval(
 
 class AcpTurn {
   private readonly tools = new Map<string, AcpToolCall>();
+  private readonly pendingDiffs = new Map<string, JsonObject[]>();
   private readonly pendingApprovals = new Map<RpcId, PendingApproval>();
 
   constructor(
@@ -531,6 +567,17 @@ class AcpTurn {
     }
     if (kind === "tool_call" || kind === "tool_call_update") {
       const { title, detail, name, reportedKind, ...meta } = this.rememberTool(update);
+      const diffs = asArray(update.content).map(asObject).filter((v): v is JsonObject => v?.type === "diff");
+      if (meta.id && diffs.length && meta.status === "running") this.pendingDiffs.set(meta.id, diffs);
+      if (meta.status === "done" && (meta.kind === "edit" || meta.kind === "write")) {
+        for (const diff of diffs.length ? diffs : (meta.id && this.pendingDiffs.get(meta.id)) || []) {
+          if (typeof diff.path === "string" && (diff.oldText === null || typeof diff.oldText === "string")
+            && (diff.newText === null || typeof diff.newText === "string")) {
+            this.request.output.edited?.({ path: diff.path, before: diff.oldText, after: diff.newText });
+          }
+        }
+      }
+      if (meta.id && meta.status !== "running") this.pendingDiffs.delete(meta.id);
       const text = title ?? name ?? reportedKind?.replaceAll("_", " ") ?? "tool call";
       this.request.output.emit("tool", text, { ...meta, name: name ?? title ?? meta.kind, summary: meta.summary ?? detail ?? text });
     } else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
@@ -551,7 +598,8 @@ class AcpTurn {
       this.reply(id, params);
       return;
     }
-    const tool = this.rememberTool(asObject(params?.toolCall) ?? {});
+    const call = asObject(params?.toolCall) ?? {};
+    const tool = this.rememberTool(call);
     const options = approvalOptions(params);
     if (!options.some((o) => o.kind !== "reject_once")) {
       this.reply(id, params);
@@ -564,6 +612,11 @@ class AcpTurn {
     if (once && (isReadTool(tool.kind) || (this.hasUyaMcp && extractUyaMcpToolName(tool.name, tool.title)))) {
       this.reply(id, params, once);
       return;
+    }
+    if (once && this.session.accessMode === "agent" && this.request.workspacePath === this.session.cwd &&
+      tool.kind === "shell" && eligibleSearch(call, tool.command, this.session.cwd)) {
+      // A local decision is always translated to the provider's one-off option.
+      options.push({ kind: "allow_search", id: once, label: "Разрешить поиск до конца хода" });
     }
     const grantKey = JSON.stringify([tool.kind, normalizeToolName(toolName), tool.command, tool.path]);
     if (this.session.accessMode === "read-only") this.reply(id, params);
@@ -631,7 +684,12 @@ async function initializeSession(
     clientCapabilities: {},
     clientInfo: { name: "uya", version: clientVersion },
   });
-  session.promptCapabilities = asObject(asObject(initialization?.agentCapabilities)?.promptCapabilities);
+  const capabilities = asObject(initialization?.agentCapabilities);
+  session.promptCapabilities = asObject(capabilities?.promptCapabilities);
+  const info = asObject(initialization?.agentInfo);
+  const version = /^(?:agy_acp_server_)?(\d+)\.(\d+)\./.exec(firstText(info?.version) ?? "");
+  const agy = !!asObject(capabilities?._meta)?.antigravity || /antigravity|agy_acp_server/i.test(firstText(info?.name) ?? "");
+  session.supportsSteering = agy && !!version && (+version[1] > 1 || (+version[1] === 1 && +version[2] >= 5));
   const { result } = await connection.request("session/new", {
     cwd: session.cwd,
     mcpServers: servers.map(({ name, command, args, env }) => ({
@@ -750,18 +808,44 @@ async function promptSession(
   request.signal.throwIfAborted();
   const prompt = priorSessionId ? request.prompt : promptForCli(request.prompt, request.messages);
   request.output.submitted?.();
-  const reply = await connection.request("session/prompt", {
+  const initial = connection.request("session/prompt", {
     sessionId,
     prompt: [
       { type: "text", text: nativePrompt(request, prompt, encode) },
       ...media.map(({ mimeType, base64 }) => ({ type: "image", mimeType, data: base64 })),
     ],
   });
-  request.signal.throwIfAborted();
-  if (reply.result?.stopReason === "cancelled") throw new AcpRpcError("The run was cancelled by the provider.");
-  if (reply.result?.stopReason === "refusal") throw new AcpRpcError("The provider refused to complete the request.");
-  request.output.raw(reply.line);
-  return readUsage(session, reply.result);
+  // Antigravity 1.5+ accepts another prompt in the active turn. Each prompt has
+  // its own RPC id. Permissions and streaming remain active until all settle.
+  const extra: Promise<AcpReply | undefined>[] = [];
+  if (session.supportsSteering) {
+    request.output.setSteering?.((text) => {
+      request.signal.throwIfAborted();
+      if (extra.length >= 32) throw new AdapterError("Достигнут предел уточнений за один ход.");
+      const reply = connection.steer(sessionId, encode ? encode(text) : text);
+      extra.push(reply.catch(() => {
+        if (!request.signal.aborted) {
+          const reason = "Antigravity не подтвердил уточнение. Проверьте ответ перед повторной отправкой.";
+          request.output.emit("tool", reason, { name: "Уточнение", kind: "other", status: "error", output: reason });
+        }
+        return undefined;
+      }));
+    });
+  }
+  try {
+    let reply = await initial;
+    for (const pending of extra) {
+      const response = await pending;
+      if (response) reply = response;
+    }
+    request.signal.throwIfAborted();
+    if (reply.result?.stopReason === "cancelled") throw new AcpRpcError("The run was cancelled by the provider.");
+    if (reply.result?.stopReason === "refusal") throw new AcpRpcError("The provider refused to complete the request.");
+    request.output.raw(reply.line);
+    return readUsage(session, reply.result);
+  } finally {
+    request.output.setSteering?.(undefined);
+  }
 }
 
 async function runTurn(

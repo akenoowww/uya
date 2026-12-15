@@ -5,6 +5,7 @@ import { CliResponseError, type CliDialog } from "./agents";
 import { mcpServersForMode } from "./claude";
 import { classifyCliDiagnostic } from "./cli-diagnostics";
 import { isSafeCliModelName } from "./cli-models";
+import { offerTurnSearch } from "./search-permission";
 import { promptForCli } from "./conversation";
 import { approvalChoices, askQuestions, InteractiveRequests, list, nativePrompt, number, object, str, type Packet } from "./interactive-tools";
 import { AdapterError, type AdapterRequest, type Usage } from "./provider-adapter";
@@ -44,14 +45,17 @@ async function permission(request: AdapterRequest, method: string, data: Packet,
   const extra = data.additionalPermissions || data.networkApprovalContext;
   const detail = [str(data.reason), target, extra && JSON.stringify(extra, null, 2)].filter(Boolean).join("\n");
   if (command.length + detail.length > 64_000) return decline;
+  const choices = approvalChoices(once, session);
+  const cwd = request.workingDirectory ?? request.workspacePath;
+  if (!file && !extra && !data.grantRoot && cwd && data.cwd === cwd) offerTurnSearch(choices, command, cwd);
   const decision = await grant({
     manualOnly: !!extra || !!data.grantRoot || (!file && !command) || (file && !target),
     toolName: file ? "apply_patch" : "shell", toolKind: file ? "edit" : command ? "shell" : "other",
     title: file ? "Применить изменения файлов?" : command ? command : "Разрешить действие Codex?",
     path: str(file ? data.grantRoot : data.cwd) || undefined, detail: detail || undefined,
-    command: command || undefined, options: approvalChoices(once, session),
+    command: command || undefined, options: choices,
   }, signal);
-  if (decision === "allow_once" && once) return { decision: "accept" };
+  if (once && (decision === "allow_once" || decision === "allow_search" && choices.some((o) => o.kind === decision))) return { decision: "accept" };
   if (decision === "allow_session" && session) return { decision: "acceptForSession" };
   return decline;
 }
@@ -115,6 +119,22 @@ export function codexDialog(request: AdapterRequest, usage: Usage, cwd: string, 
     let startWithSkill: ((path: string) => void) | undefined;
     let lastTotal = -1;
     const send = (id: number, method: string, params: unknown) => write({ id, method, params });
+    let nextSteerId = 5;
+    const steering = new Set<number>();
+    function bindTurn(id: string) {
+      if (!id || !started || turnId) return;
+      turnId = id;
+      output.setSteering?.((text) => {
+        request.signal.throwIfAborted();
+        const rpcId = nextSteerId++;
+        steering.add(rpcId);
+        send(rpcId, "turn/steer", { threadId, expectedTurnId: turnId, input: [{ type: "text", text, text_elements: [] }] });
+      });
+    }
+    function reportSteerFailure() {
+      const reason = "Codex не подтвердил уточнение для этого хода. Проверьте ответ перед повторной отправкой.";
+      output.emit("tool", reason, { name: "Уточнение", kind: "other", status: "error", output: reason });
+    }
     send(1, "initialize", { clientInfo: { name: "uya", title: "Uya", version: "1.0.0" }, capabilities: { experimentalApi: true } });
     return (line) => {
       let msg: Packet;
@@ -123,6 +143,10 @@ export function codexDialog(request: AdapterRequest, usage: Usage, cwd: string, 
       const p = object(msg.params);
       const result = object(msg.result);
       if (!method) {
+        if (typeof msg.id === "number" && steering.delete(msg.id)) {
+          if (msg.error || result.turnId !== turnId) reportSteerFailure();
+          return false;
+        }
         if (msg.error && msg.id !== 4) cliFailure(msg.error);
         if (msg.id === 1 && !started && !threadId) {
           write({ method: "initialized" });
@@ -165,7 +189,7 @@ export function codexDialog(request: AdapterRequest, usage: Usage, cwd: string, 
             start();
           };
         } else if (msg.id === 3) {
-          turnId = str(object(result.turn).id) || turnId;
+          bindTurn(str(object(result.turn).id));
         } else if (msg.id === 4) {
           const skills = list(result.data).flatMap((entry) => list(object(entry).skills)).filter((s) => object(s).enabled !== false);
           const update = commandUpdate([], [], skills);
@@ -202,7 +226,7 @@ export function codexDialog(request: AdapterRequest, usage: Usage, cwd: string, 
       const item = object(p.item);
       const itemId = str(p.itemId) || str(item.id);
       if (method === "serverRequest/resolved") active.cancel(p.requestId);
-      if (method === "turn/started") turnId ||= str(object(p.turn).id);
+      if (method === "turn/started") bindTurn(str(object(p.turn).id));
       if (method === "turn/plan/updated") {
         const plan = planUpdate(p.plan);
         if (plan) output.update?.(plan);
@@ -258,6 +282,11 @@ export function codexDialog(request: AdapterRequest, usage: Usage, cwd: string, 
         const meta = asTool(item, complete);
         if (meta) {
           if (item.type === "fileChange") {
+            if (meta.status === "done") {
+              for (const file of list(item.changes).map(object)) {
+                if (str(file.path)) output.edited?.({ path: str(file.path) });
+              }
+            }
             if (complete) changes.delete(itemId);
             else changes.set(itemId, [meta.summary, meta.output].filter(Boolean).join("\n"));
           }
@@ -275,6 +304,8 @@ export function codexDialog(request: AdapterRequest, usage: Usage, cwd: string, 
       if (method === "turn/completed") {
         const turn = object(p.turn);
         if (turnId && turn.id && turn.id !== turnId) return false;
+        output.setSteering?.(undefined);
+        if (steering.size) reportSteerFailure();
         active.close();
         if (turn.status !== "completed") cliFailure(turn.error);
         return true;

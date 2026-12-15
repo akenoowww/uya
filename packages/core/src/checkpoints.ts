@@ -5,9 +5,10 @@ import {
   lstat, mkdir, open, opendir, realpath, rename, rm, unlink, writeFile, type FileHandle,
 } from "node:fs/promises";
 import { devNull } from "node:os";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { CheckpointRestoreResult, CheckpointSummary, RunFileChange } from "@ide/protocol";
 import * as z from "zod";
+import type { ReportedEdit } from "./provider-adapter";
 import type { History } from "./history";
 import { RpcError } from "./validation";
 import { canonicalDirectory, isProtectedRelativePath, relativePath, WorkspaceError } from "./workspace-files";
@@ -45,6 +46,7 @@ const manifestSchema = z.object({
   files: z.array(savedFileSchema).max(300),
   cleanFiles: z.array(fileSchema),
   runChanges: z.array(runChangeSchema).max(300).optional(),
+  verifiedRunId: z.string().optional(),
 });
 type Manifest = z.infer<typeof manifestSchema>;
 type Workspace = { root: string; dataDir: string };
@@ -498,7 +500,7 @@ function wasIgnored(ignored: Set<string>, path: string): boolean {
 }
 
 async function planRemovals(
-  workspace: Workspace, manifest: Manifest, repo: Repository | undefined, writes: RestoreFile[], blocked: Set<string>,
+  workspace: Workspace, manifest: Manifest, repo: Repository | undefined, writes: RestoreFile[], blocked: Set<string>, scope?: Pick<Set<string>, "has">,
 ) {
   const known = new Set(manifest.knownPaths);
   const ignored = new Set(manifest.ignoredPaths);
@@ -508,12 +510,12 @@ async function planRemovals(
   for await (const candidate of paths) {
     if (blocked.has(candidate)) continue;
     const path = repo ? gitWorkspacePath(workspace, repo, candidate) : candidate;
-    if (!path || known.has(path)) continue;
+    if (!path || known.has(path) || (scope && !scope.has(path))) continue;
     const entry = await observedEntry(workspace.root, path);
     if (!isRegular(entry) || aliases.has(entry.actualPath)) continue;
     const existingPath = actualRelative(workspace.root, entry);
     if (repo && blocked.has(repo.prefix + existingPath)) continue;
-    if (withinWorkspace(workspace, existingPath) && !known.has(existingPath) && !wasIgnored(ignored, existingPath)) {
+    if (withinWorkspace(workspace, existingPath) && !known.has(existingPath) && (!scope || scope.has(existingPath)) && !wasIgnored(ignored, existingPath)) {
       removals.set(existingPath, entry);
     }
   }
@@ -567,6 +569,48 @@ async function restoreFile(root: string, { file, target, source }: RestoreFile) 
   }
 }
 
+// A snapshot is not evidence of authorship. A completed tool can name files for
+// review. Undo also needs an unbroken chain of exact before/after versions.
+export class RunEdits {
+  private readonly reports = new Map<string, { before?: Buffer | null; after?: string | null }>();
+  private total = 0;
+
+  constructor(readonly runId: string, readonly root: string) {}
+
+  record({ path, before, after }: ReportedEdit) {
+    const key = relative(this.root, resolve(this.root, path)).split(sep).join("/");
+    if (!allowedPath(key) || (!this.reports.has(key) && this.reports.size >= 300)) return;
+    const previous = this.reports.get(key);
+    if (after === undefined || this.total > 32 * MIB) {
+      if (!previous) this.reports.set(key, {});
+      return;
+    }
+    this.total += (before?.length ?? 0) + (after?.length ?? 0);
+    const original = before == null ? before : Buffer.from(before);
+    const connected = !previous || (previous.after !== undefined && previous.after ===
+      (original == null ? original : digest(original)));
+    this.reports.set(key, {
+      before: connected && this.total <= 32 * MIB ? (previous ? previous.before : original) : undefined,
+      after: after === null ? null : digest(Buffer.from(after)),
+    });
+  }
+
+  has(path: string) {
+    return this.reports.has(path);
+  }
+
+  verified(change: z.infer<typeof runChangeSchema>, write?: RestoreFile) {
+    const report = this.reports.get(change.path);
+    if (!report || report.after !== (change.after?.hash ?? null)) return false;
+    if (!write) return report.before === null && change.status === "added";
+    if (change.after && (write.file.mode !== change.after.mode || change.after.path !== change.path)) return false;
+    if (!report.before) return false;
+    if (typeof write.source !== "string") return write.source.equals(report.before);
+    const hash = createHash(write.source.length === 40 ? "sha1" : "sha256");
+    return hash.update("blob " + report.before.length + "\0").update(report.before).digest("hex") === write.source;
+  }
+}
+
 export class CheckpointManager {
   private pending: Promise<void> = Promise.resolve();
 
@@ -607,55 +651,63 @@ export class CheckpointManager {
     return this.history.listCheckpoints(await canonicalDirectory(workspacePath), limit);
   }
 
-  finalizeRun(id: string, workspacePath: string): Promise<RunFileChange[]> {
+  finalizeRun(id: string, workspacePath: string, edits: RunEdits) {
     return this.serialize(async () => {
-      const { workspace, checkpoint, manifest, writes, removals } = await this.plan(id, workspacePath);
-      if (!checkpoint.summary.runId || manifest.runChanges) throw invalidCheckpoint();
+      const { workspace, checkpoint, manifest, writes, removals } = await this.plan(id, workspacePath, edits);
+      if (!checkpoint.summary.runId || checkpoint.summary.runId !== edits.runId ||
+        workspace.root !== edits.root || manifest.runChanges) throw invalidCheckpoint();
       const changes = await runChanges(workspace.root, writes, removals);
+      const byPath = new Map(writes.map((write) => [write.file.path, write]));
+      const verified = changes.every((change) => edits.verified(change, byPath.get(change.path)));
       this.history.saveCheckpoint({
-        summary: checkpoint.summary, metadata: JSON.stringify({ ...manifest, runChanges: changes }),
+        summary: checkpoint.summary, metadata: JSON.stringify({
+          ...manifest, runChanges: changes, verifiedRunId: verified ? edits.runId : undefined,
+        }),
       });
-      return changes.map(({ path, status }) => ({ path, status }));
+      return {
+        changedFiles: changes.map(({ path, status }) => ({ path, status })),
+        changeTracking: verified ? "verified" as const : "reported" as const,
+      };
     });
   }
 
-  private async plan(id: string, workspacePath: string) {
+  private async plan(id: string, workspacePath: string, edits?: RunEdits) {
     const workspace = await this.workspace(workspacePath);
     const checkpoint = checkpointId.test(id) ? this.history.getCheckpoint(id) : undefined;
     if (!checkpoint || checkpoint.summary.workspacePath !== workspace.root) {
       throw new RpcError(-32004, "Checkpoint not found.");
     }
     const manifest = readManifest(workspace, checkpoint.metadata);
+    if (!edits && checkpoint.summary.runId && manifest.verifiedRunId !== checkpoint.summary.runId) {
+      throw new WorkspaceError("CONFLICT", "Не удалось подтвердить авторство всех правок. Откат недоступен.");
+    }
+    const scope = edits ?? (checkpoint.summary.runId ? new Set(manifest.runChanges?.map((item) => item.path)) : undefined);
     const blobs = join(workspace.dataDir, "checkpoints", id, "files");
     await directoryAt(blobs);
     const repo = manifest.git ? await repositoryAt(workspace.root) : undefined;
     if (manifest.git && !repo) throw new WorkspaceError("CONFLICT", "The checkpoint's Git workspace is unavailable.");
     const blocked = repo ? await protectedRenameTargets(repo, manifest.headCommit) : new Set<string>();
-    const writes = await planRestore(workspace, manifest, blobs, repo, blocked);
-    const removals = await planRemovals(workspace, manifest, repo, writes, blocked);
+    const scoped = scope ? { ...manifest, cleanFiles: manifest.cleanFiles.filter((f) => scope.has(f.path)),
+      files: manifest.files.filter((f) => scope.has(f.path)) } : manifest;
+    const writes = await planRestore(workspace, scoped, blobs, repo, blocked);
+    const removals = await planRemovals(workspace, scoped, repo, writes, blocked, scope);
     return { workspace, checkpoint, manifest, writes, removals };
   }
 
   restore(id: string, workspacePath: string): Promise<CheckpointRestoreResult> {
     return this.serialize(async () => {
       const { workspace, checkpoint, manifest, writes, removals } = await this.plan(id, workspacePath);
-      let targets = writes;
       if (checkpoint.summary.runId) {
-        if (!manifest.runChanges) {
-          throw new WorkspaceError("CONFLICT", "This checkpoint has no verified record of the run's changes.");
-        }
+        if (!manifest.runChanges) throw invalidCheckpoint();
         if (checkpoint.summary.restoredAt) return { id, restoredFiles: [], removedFiles: [] };
-        const paths = new Set(manifest.runChanges.map(({ path }) => path));
-        targets = writes.filter(({ file }) => paths.has(file.path));
-        for (const path of removals.keys()) if (!paths.has(path)) removals.delete(path);
-        const current = await runChanges(workspace.root, targets, removals);
+        const current = await runChanges(workspace.root, writes, removals);
         if (JSON.stringify(current) !== JSON.stringify(manifest.runChanges)) {
           throw new WorkspaceError("CONFLICT", "Files changed after this run. Review the changes before undoing.");
         }
       }
       const restoredFiles: string[] = [];
       const removedFiles: string[] = [];
-      for (const write of targets) {
+      for (const write of writes) {
         await restoreFile(workspace.root, write);
         restoredFiles.push(write.file.path);
       }

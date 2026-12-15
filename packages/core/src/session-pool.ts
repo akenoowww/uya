@@ -41,6 +41,7 @@ export interface AcpSession {
   availableModes?: string[];
   currentMode?: string;
   availableModelIds: Set<string>;
+  supportsSteering?: boolean;
   promptCapabilities?: Readonly<Record<string, unknown>>;
   busy: boolean;
   lastUsedAt: number;

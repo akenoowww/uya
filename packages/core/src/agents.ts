@@ -202,6 +202,7 @@ async function executeCli(request: AdapterRequest, invocation: CliInvocation, co
     }
   } finally {
     ended = true;
+    if (invocation.dialog) request.output.setSteering?.(undefined);
     clearTimeout(startup);
     clearTimeout(cleanup);
     signal.removeEventListener("abort", terminate);

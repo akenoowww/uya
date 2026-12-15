@@ -40,6 +40,7 @@ import {
 import type { RunMediaPreview } from "../workbenchStore";
 
 type GroupedEvent =
+  | { seq: number; type: "steer"; text: string }
   | { seq: number; type: "text"; text: string }
   | { seq: number; type: "thinking"; text: string }
   | { seq: number; type: "tool"; text: string; meta?: ToolMeta }
@@ -53,6 +54,10 @@ function groupRunEvents(events: RunEvent[]): GroupedEvent[] {
   const synapseIndexById = new Map<string, number>();
 
   for (const event of events) {
+    if (event.type === "steer") {
+      groups.push({ seq: event.seq, type: "steer", text: event.text });
+      continue;
+    }
     if (event.type === "text" || event.type === "thinking") {
       const last = groups.at(-1);
       if (last?.type === event.type) last.text += event.text;
@@ -501,6 +506,7 @@ function ActivitySequence({
   }
 
   const summary = summarizeActivitySteps(steps, active);
+  const failed = steps.filter((step) => step.type === "tool" && step.meta?.status === "error").length;
   const elapsedText = elapsedMs !== undefined ? formatThinkingElapsed(elapsedMs, Boolean(runRunning)) : null;
 
   return (
@@ -517,6 +523,7 @@ function ActivitySequence({
           {summary.label}
         </span>
         <span className="activity-count">· {stepCount(steps.length)}</span>
+        {failed > 0 && <span className="activity-count" style={{ color: "var(--uya-danger)" }}>Ошибок {failed}</span>}
         {elapsedText && <span className="activity-elapsed">· {elapsedText}</span>}
         <CaretRight size={11} aria-hidden="true" className="activity-chevron" />
       </summary>
@@ -612,24 +619,11 @@ function AgentTurn({
   const waitingForUser = pendingApprovalsFor(detail).length > 0 || pendingInputsFor(detail).length > 0;
 
   const providerName = run.providerName ?? providers.find((p) => p.id === run.providerId)?.name ?? run.providerId;
-  const [nowTick, setNowTick] = useState(() => Date.now());
-  useEffect(() => {
-    if (run.status !== "running") return;
-    setNowTick(Date.now());
-    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [run.id, run.status]);
   const elapsedMs = run.finishedAt ? Math.max(1, run.finishedAt - run.startedAt) : 0;
-  const totalElapsedMs = run.status === "running"
-    ? Math.max(0, nowTick - run.startedAt)
-    : typeof run.finishedAt === "number"
-      ? Math.max(0, run.finishedAt - run.startedAt)
-      : undefined;
   const lastActivityGroupIndex = visibleGroups.reduce((acc, group, idx) => (
     group.type === "activity" ? idx : acc
   ), -1);
-  const hasActiveWorkflow = run.status === "running" && visibleGroups.at(-1)?.type === "activity";
-  const changedFiles = run.status !== "running" && !checkpoint?.restoredAt ? run.changedFiles : undefined;
+  const changedFiles = run.status !== "running" && run.changeTracking && !checkpoint?.restoredAt ? run.changedFiles : undefined;
   const review = useMemo(() => changedFiles && gitChanges ? reviewEntries(changedFiles, gitChanges) : [], [changedFiles, gitChanges]);
 
   const hasBubbleAttachments = Boolean((run.attachments && run.attachments.length > 0) || (mediaPreviews && mediaPreviews.length > 0));
@@ -665,6 +659,13 @@ function AgentTurn({
         <RunProgress detail={detail} />
         <div className="agent-stream-events">
           {visibleGroups.map((group, groupIndex) => {
+            if (group.type === "steer") {
+              return <div key={group.seq} className="agent-user-row">
+                <div className="agent-user-bubble" aria-label="Уточнение в текущем ходе">
+                  <div data-chat-prompt className="agent-user-prompt-text">{group.text}</div>
+                </div>
+              </div>;
+            }
             if (group.type === "text") {
               return (
                 <MarkdownView
@@ -731,7 +732,7 @@ function AgentTurn({
                   steps={group.steps}
                   active={isActiveGroup}
                   defaultExpanded={isActiveGroup || (!hasText && !waitingForUser)}
-                  elapsedMs={isLastActivity && !waitingForUser ? totalElapsedMs : undefined}
+                  elapsedMs={isLastActivity && elapsedMs > 0 ? elapsedMs : undefined}
                   runRunning={run.status === "running" && !waitingForUser}
                   callerProviderId={run.providerId}
                   callerName={providerName}
@@ -755,18 +756,6 @@ function AgentTurn({
 
           <ApprovalList detail={detail} respond={core.respondApproval} />
 
-          {!hasText && !hasActiveWorkflow && !waitingForUser && run.status === "running" && (
-            <Group gap={8} py={6}>
-              <Loader size={12} type="dots" />
-              <Text size="xs" c="dimmed">
-                {groups.length ? "Модели работают…" : "Думает над задачей…"}
-              </Text>
-              {totalElapsedMs !== undefined && (
-                <span className="activity-elapsed">{formatThinkingElapsed(totalElapsedMs, true)}</span>
-              )}
-            </Group>
-          )}
-
           {isModelFailure(run) ? <ModelRecovery run={run} /> : run.error && (
             <Text size="xs" c="var(--uya-danger)" mt={6} role="status">{run.error}</Text>
           )}
@@ -787,7 +776,7 @@ function AgentTurn({
         {changedFiles && changedFiles.length > 0 && (
           <ChangedFilesCard
             files={changedFiles}
-            checkpointId={checkpoint?.id}
+            checkpointId={run.changeTracking === "verified" && checkpoint?.runId === run.id ? checkpoint.id : undefined}
             hasGitChanges={review.length > 0}
             onReviewFile={(file) => {
               const current = file ? review.find((entry) => entry.path === file.path) : review[0];

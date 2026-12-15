@@ -17,7 +17,7 @@ export type ToolKind = "read" | "search" | "edit" | "write" | "shell" | "fetch" 
 export type ToolStatus = "running" | "done" | "error";
 /** A remembered choice is only valid for the exact option the user picked in this request. */
 export type RememberedDecision = { kind: "allow_always" | "reject_always"; optionId: string };
-export type ApprovalDecision = "allow_once" | "allow_session" | "reject" | RememberedDecision;
+export type ApprovalDecision = "allow_once" | "allow_search" | "allow_session" | "reject" | RememberedDecision;
 export type ApprovalSource = "user" | "policy" | "agent" | "cancel";
 /** A per-run choice. It never changes the workspace access level. */
 export type ApprovalPolicy = "ask" | "accept-edits" | "auto" | "allow-all";
@@ -115,7 +115,7 @@ export interface ToolMeta {
 export interface ApprovalOption {
   id: string;
   label: string;
-  kind: "allow_once" | "allow_session" | "reject_once" | RememberedDecision["kind"];
+  kind: "allow_once" | "allow_search" | "allow_session" | "reject_once" | RememberedDecision["kind"];
 }
 
 export interface AgentQuestion {
@@ -258,7 +258,7 @@ export interface RunInput {
 
 export type RunStatus = "running" | "succeeded" | "failed" | "cancelled";
 
-/** Working files changed between the pre-run checkpoint and the final status. */
+/** Paths reported by completed write tools and changed relative to the checkpoint. */
 export interface RunFileChange {
   path: string;
   status: "added" | "modified" | "deleted";
@@ -293,6 +293,8 @@ export interface RunSummary {
   estimatedCostUsd?: number;
   checkpointId?: string;
   changedFiles?: RunFileChange[];
+  /** Absent on older, workspace-wide snapshots. Only verified writes can be undone. */
+  changeTracking?: "reported" | "verified";
   arenaId?: string;
   arenaSlotId?: string;
   providerSessionId?: string;
@@ -318,6 +320,7 @@ export interface NativeCatalog {
 }
 
 export type AgentUpdate =
+  | { type: "steering"; available: boolean; restart?: boolean }
   | { type: "access_update"; accessMode: ExecutionMode }
   | { type: "agent_plan"; entries: PlanEntry[] }
   | ({ type: "native_commands" } & NativeCatalog)
@@ -325,6 +328,7 @@ export type AgentUpdate =
 
 export type RunEventPayload =
   | AgentUpdate
+  | { type: "steer"; text: string }
   | { type: "text" | "thinking"; text: string }
   | { type: "tool"; text: string; meta?: ToolMeta }
   | { type: "approval_request"; request: ApprovalRequest }
@@ -799,6 +803,7 @@ export interface RpcMethods extends StudioRpc, TaskRpc, InspectorRpc, Integratio
   "runs.deleteConversation": [{ id: string; workspacePath: string | null }, null];
   "runs.renameConversation": [{ id: string; workspacePath: string | null; title: string }, { id: string; title: string }];
   "runs.usage": [{ days?: number }, UsageStats];
+  "runs.steer": [{ runId: string; text: string; restart?: boolean }, RunEvent];
   "runs.cancel": [{ id: string }, null];
   "runs.respondApproval": [{ runId: string; requestId: string; decision: ApprovalDecision }, RunEvent];
   "runs.respondInput": [{ runId: string; requestId: string; answers: AgentAnswers }, RunEvent];

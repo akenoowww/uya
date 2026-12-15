@@ -10,11 +10,12 @@ import type {
 import { supportsNativeEditPolicy } from "@ide/protocol";
 import type { CapabilityHub } from "./capability-hub";
 import type { CapabilityMatrixEngine } from "./capability-matrix";
-import type { CheckpointManager } from "./checkpoints";
+import { type CheckpointManager, RunEdits } from "./checkpoints";
 import { CONVERSATION_HISTORY_LIMIT, conversationMessages } from "./conversation";
 import { GEMINI_ISOLATED_MEDIA_ERROR } from "./gemini";
 import { gitDiff } from "./git";
 import { projectMemoryContext } from "./studio";
+import { runWithGuidance } from "./steering";
 import { reviewApproval } from "./approval-review";
 import { AttemptDeadline } from "./attempt-deadline";
 import { estimateRunCostUsd, History, type RunEventPayload } from "./history";
@@ -349,6 +350,8 @@ type ArenaRunScope = {
 };
 
 type ActiveRun = {
+  steer?: (text: string) => void;
+  restart?: boolean;
   controller: AbortController;
   done: Promise<void>;
   conversationId?: string;
@@ -655,6 +658,25 @@ export class Runs {
     };
   }
 
+  steer(runId: string, text: string, restart = false) {
+    const active = this.active.get(runId);
+    if (!active?.steer || !!active.restart !== restart || active.controller.signal.aborted || this.closing) {
+      throw new RpcError(-32009, "Этот ход уже завершён или не принимает уточнения.");
+    }
+    const message = text.trim();
+    if (!message || message.length > 8000 || message.startsWith("/") || message.includes("\0")) {
+      throw new RpcError(-32602, "Отправьте текст уточнения до 8000 символов без команды.");
+    }
+    try {
+      active.steer(message);
+    } catch (reason) {
+      throw new RpcError(-32009, reason instanceof AdapterError ? reason.message : "Не удалось передать уточнение.");
+    }
+    const event = this.history.append(runId, { type: "steer", text: message });
+    this.publish(event);
+    return event;
+  }
+
   cancel(id: string) {
     if (!this.history.summary(id)) throw new RpcError(-32004, "Run not found.");
     this.rejectApprovalsForRun(id);
@@ -781,20 +803,25 @@ export class Runs {
   private createApprovalHandler(run: RunSummary, provider: Provider, ctx: ExecutionContext, parent: AbortSignal) {
     const runId = run.id;
     const policy = ctx.accessMode === "agent" && !ctx.depth ? run.approvalPolicy : undefined;
+    let allowSearch = false;
     return async (prompt: AdapterApprovalPrompt, cancelled?: AbortSignal): Promise<ApprovalDecision> => {
       const signal = cancelled ? AbortSignal.any([parent, cancelled]) : parent;
       if (signal.aborted) return "reject";
       const requestId = crypto.randomUUID().replaceAll("-", "");
       let automatic: ApprovalDecision | undefined;
+      let reviewed = false;
       // Never turn a single-use approval into a persistent grant inside the CLI.
       if (!prompt.manualOnly && prompt.options.some((option) => option.kind === "allow_once")) {
-        if (policy === "allow-all") automatic = "allow_once";
-        if (policy === "auto") {
+        if (policy === "allow-all" || (allowSearch && prompt.options.some((o) => o.kind === "allow_search"))) {
+          automatic = "allow_once";
+        }
+        if (!automatic && policy === "auto") {
           const tool = { id: "review-" + requestId, name: "approval_review", kind: "other" as const };
           this.event(runId, { type: "tool", text: "Агент проверяет действие", meta: { ...tool, status: "running" } });
           const review = await reviewApproval(provider, run, prompt, signal, (request) => this.providers.run(request));
           if (signal.aborted) return "reject";
           automatic = review.decision;
+          reviewed = true;
           if (review.usage) {
             const usage = ctx.reviewUsage ??= {};
             for (const key of ["inputTokens", "cachedInputTokens", "outputTokens"] as const) {
@@ -816,6 +843,7 @@ export class Runs {
           runId,
           options: prompt.options,
           resolve: (decision) => {
+            if (decision === "allow_search") allowSearch = true;
             resume?.();
             signal.removeEventListener("abort", onAbort);
             resolve(decision);
@@ -837,7 +865,7 @@ export class Runs {
           },
         });
         if (automatic && this.pendingApprovals.has(requestId)) {
-          this.respondApproval(runId, requestId, automatic, policy === "auto" ? "agent" : "policy");
+          this.respondApproval(runId, requestId, automatic, reviewed ? "agent" : "policy");
         }
       });
     };
@@ -1345,7 +1373,7 @@ export class Runs {
             ? { ...msg, content: `${awarenessHeader}\n\n${msg.content}` }
             : msg)
           : messages;
-        return this.providers.run({
+        return runWithGuidance((request) => this.providers.run(request), {
           provider,
           prompt: effectivePrompt,
           nativeCommand: ctx.nativeCommand?.providerId === provider.id && providerMode !== "isolated" ? ctx.nativeCommand : undefined,
@@ -1563,11 +1591,14 @@ export class Runs {
       }
 
       let run = await this.maybeCreateCheckpoint(initial, ctx);
+      const edits = run.checkpointId && ctx.workspacePath ? new RunEdits(run.id, ctx.workspacePath) : undefined;
       const finish = async (result: RunSummary) => {
+        const active = this.active.get(result.id);
+        if (active) active.steer = undefined;
         // Freeze the file list before publishing the terminal status or releasing the workspace lock.
-        if (result.checkpointId && ctx.workspacePath && this.checkpoints) {
+        if (edits && result.checkpointId && ctx.workspacePath && this.checkpoints) {
           try {
-            result.changedFiles = await this.checkpoints.finalizeRun(result.checkpointId, ctx.workspacePath);
+            Object.assign(result, await this.checkpoints.finalizeRun(result.checkpointId, ctx.workspacePath, edits));
           } catch {
             // Missing or unsafe snapshots must not turn a completed provider call into a retry.
             this.event(result.id, { type: "tool", text: "Не удалось проверить изменения файлов. Откат этого запуска недоступен." });
@@ -1607,7 +1638,21 @@ export class Runs {
         const failedTools = new Map<string, string>();
         let emittedArtifactsCount = 0;
         const latestUpdates = new Map<string, string>();
+        const writes = effectiveProviderMode(provider, ctx.accessMode) === "agent" ? edits : undefined;
         const output: AdapterOutput = {
+          setSteering: (send, restart = false) => {
+            const active = this.active.get(run.id);
+            if (!active || ctx.depth || ctx.arena || ctx.originActor || attempt.aborted) return;
+            if (!send && !active.steer) return;
+            active.restart = restart;
+            active.steer = send ? (text) => {
+              send(text);
+              deadline.acted = true;
+              deadline.touch();
+            } : undefined;
+            this.event(run.id, { type: "steering", available: !!send, restart });
+          },
+          edited: (edit) => { if (!attempt.aborted) writes?.record(edit); },
           activity: () => { if (!attempt.aborted) deadline.touch(); },
           submitted: () => {
             deadline.acted = true;
@@ -1642,6 +1687,7 @@ export class Runs {
                 failedTools.set(toolKey, meta.output ?? text);
               } else if (meta?.status === "done") {
                 failedTools.delete(toolKey);
+                if (meta.path && (meta.kind === "edit" || meta.kind === "write")) writes?.record({ path: meta.path });
               }
               if (imageWorkspace && meta?.path && meta.status === "done") {
                 const native = meta.name === "image_generation";
@@ -1732,6 +1778,8 @@ export class Runs {
           });
           return;
         } finally {
+          const active = this.active.get(run.id);
+          if (active) active.steer = undefined;
           deadline.stop();
         }
       }

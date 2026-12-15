@@ -2,9 +2,13 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Collapse, Group, Text, UnstyledButton } from "@mantine/core";
 import {
   ArrowSquareOut, CaretRight, ChatCircleDots, Check, GitBranch, PlugsConnected,
-  Scales, ShieldCheck, Warning,
+  Scales, ShieldCheck, StopCircle, Warning,
 } from "@phosphor-icons/react";
-import type { SynapseCallInfo } from "@ide/protocol";
+import type { RunDetail, SynapseCallInfo } from "@ide/protocol";
+import { activeSpecialists } from "../agentActivity";
+import { useWorkbench, useWorkbenchState } from "../workbenchContext";
+import { pendingApprovalsFor, pendingInputsFor } from "../approvals";
+import { ApprovalList } from "./ApprovalCard";
 import { EFFORT_META } from "./EffortPicker";
 import { MarkdownView } from "./MarkdownView";
 import type { ApplyPreviewRequest } from "./MarkdownView";
@@ -39,6 +43,51 @@ function compactReplyPreview(call: SynapseCallInfo): string | undefined {
     if (trimmed && !/^Consulted [^.]+\.?$/i.test(trimmed)) return trimmed;
   }
   return undefined;
+}
+
+function SpecialistRequests({ id, title }: { id: string; title: string }) {
+  const { core } = useWorkbench();
+  const detail = useWorkbenchState((state) => state.details[id]);
+  useEffect(() => {
+    void core.readRun(id).catch(() => core.reportError("Не удалось загрузить действия субагента."));
+  }, [core, id]);
+  if (!detail || !(pendingApprovalsFor(detail).length || pendingInputsFor(detail).length)) return null;
+  return <section aria-label={title}>
+    <Text size="sm" fw={600}>{title}</Text>
+    <ApprovalList detail={detail} respond={core.respondApproval} />
+  </section>;
+}
+
+// Keep permissions reachable even when the parent activity group is collapsed.
+export function SubagentRequests({ detail }: { detail: RunDetail }) {
+  return <>{activeSpecialists(detail).map((call) => call.childRunId &&
+    <SpecialistRequests key={call.childRunId} id={call.childRunId} title={call.title || call.providerName || call.target} />)}</>;
+}
+
+function LiveSpecialist({ id, title }: { id: string; title: string }) {
+  const { core } = useWorkbench();
+  const detail = useWorkbenchState((state) => state.details[id]);
+  const [stopping, setStopping] = useState(false);
+  const text = detail?.events.flatMap((event) => event.type === "text" ? [event.text] : []).join("").trim();
+  const tool = detail?.events.findLast((event) => event.type === "tool");
+  const waiting = pendingApprovalsFor(detail).length || pendingInputsFor(detail).length;
+  return <>
+    <div className="handoff-branch-waiting">
+      <span className="handoff-status-dot running" aria-hidden="true" />
+      <Text size="xs" truncate="end" style={{ flex: 1 }}>{
+        waiting ? "Требуется ваше решение" : stopping ? "Останавливаю…" :
+          tool?.meta?.status === "running" ? tool.meta.summary || tool.text : "В работе"
+      }</Text>
+      <UnstyledButton className="specialist-stop" disabled={stopping} aria-label={`Остановить субагента ${title}`}
+        onClick={async () => {
+          setStopping(true);
+          try { await core.cancelRun(id); } finally { setStopping(false); }
+        }}>
+        <StopCircle size={15} />Остановить
+      </UnstyledButton>
+    </div>
+    {text && <div className="handoff-reply-markdown"><MarkdownView text={text} /></div>}
+  </>;
 }
 
 export function SynapseCallCard({
@@ -160,7 +209,8 @@ export function SynapseCallCard({
             {call.status === "done" && (
               <Check size={12} weight="bold" className="handoff-status-check" aria-label="Готово" />
             )}
-            {call.status === "error" && (
+            {call.cancelled && <Text size="xs" c="dimmed">Остановлен</Text>}
+            {call.status === "error" && !call.cancelled && (
               <Warning size={12} weight="bold" className="handoff-status-error" aria-label="Ошибка" />
             )}
           </span>
@@ -197,13 +247,14 @@ export function SynapseCallCard({
               </p>
             )}
 
-            {call.status === "running" && !isRichDialogue && (
+            {call.status === "running" && call.childRunId && <LiveSpecialist id={call.childRunId} title={headingTitle} />}
+            {call.status === "running" && !isRichDialogue && !call.childRunId && (
               <div className="handoff-branch-waiting" role="status">
                 <span className="handoff-status-dot running" aria-hidden="true" />
                 <span>
                   {call.kind === "red_team"
                     ? "Независимые модели проверяют код и ищут слабые места…"
-                    : `Ждём ответ от ${targetName}`}
+                    : call.queued ? "Ожидает запуска" : `Ждём ответ от ${targetName}`}
                 </span>
               </div>
             )}
@@ -249,7 +300,7 @@ export function SynapseCallCard({
               </div>
             )}
 
-            {(!isRichDialogue || call.status === "error") && call.summary && (
+            {!call.cancelled && (!isRichDialogue || call.status === "error") && call.summary && (
               <p className={call.status === "error" ? "handoff-branch-error" : "handoff-branch-note"}>
                 {call.summary}
               </p>

@@ -188,14 +188,38 @@ async function forwardMessage(text: string, config: McpBridgeConfig): Promise<un
 
 export async function runMcpStdioBridge(configPath: string): Promise<void> {
   await readConfig(configPath);
-  for await (const frame of readFrames(process.stdin)) {
-    const config = await readConfig(configPath);
+  const pending = new Set<Promise<void>>();
+  let failure: unknown;
+  async function respond(frame: MessageFrame, config: McpBridgeConfig) {
     const reply = await forwardMessage(frame.text, config);
-    if (reply === undefined) continue;
+    if (reply === undefined) return;
     const json = JSON.stringify(reply);
     const output = frame.contentLength ? `Content-Length: ${Buffer.byteLength(json)}\r\n\r\n${json}` : `${json}\n`;
     await new Promise<void>((resolve, reject) => {
       process.stdout.write(output, (error) => error ? reject(error) : resolve());
     });
   }
+  // A long tool request (in particular wait) must not hold up another
+  // specialist's launch or cancellation. Each reply is one complete frame.
+  try {
+    for await (const frame of readFrames(process.stdin)) {
+      if (pending.size >= 8) await Promise.race(pending);
+      if (failure) throw failure;
+      const config = await readConfig(configPath);
+      let parallel = false;
+      try {
+        parallel = JSON.parse(frame.text)?.method === "tools/call";
+      } catch { /* forwardMessage returns the protocol parse error. */ }
+      const task = respond(frame, config);
+      if (!parallel) {
+        await task;
+        continue;
+      }
+      const tracked = task.catch((error) => { failure = error; }).finally(() => pending.delete(tracked));
+      pending.add(tracked);
+    }
+  } finally {
+    await Promise.all(pending);
+  }
+  if (failure) throw failure;
 }

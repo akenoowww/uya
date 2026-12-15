@@ -26,11 +26,26 @@ Stateless providers and local HTTP models (`Ollama`, `llama.cpp`, `MLX`, `LM Stu
 | `uya_open_file` | Open a confined workspace-relative file in Uya's Monaco editor (optional 1-based line) | Path-confined; live runs only |
 | `uya_run_verify` | Execute the workspace verification preset (or an approved custom command) and record empirical pass/fail telemetry | Custom commands require inline user approval |
 | `uya_consult_specialist` | Ask an explicit specialist or let Uya choose an available provider and model for the domain. If a requested CLI is unavailable before a new run begins, Uya can choose another team provider with that provider's model. A failed run reports its error and available alternatives | Root turns only (`depth === 0`). A child cannot exceed the caller's access |
+| `uya_subagents` | List jobs, check status, send guidance, wait for results or cancel a single assignment | Only the team lead can manage jobs from its current run |
 | `uya_red_team` | Spawn up to 3 independent reviewers in parallel across Security, Edge-Case, and Architecture lenses | Root turns only (`depth === 0`); `read-only` / `isolated` |
 | `uya_propose_mission` | Propose a multi-step **Mission** (`agent`, `capability`, and `verify` steps) rendered as an interactive Gatekeeper card in the transcript | Never auto-executes; waits for explicit user approval |
 | `uya_use_capability` | Invoke an enabled multimodal or external pack (`elevenlabs-tts`, `suno-music`, `fal-image`, `openai-speech`, custom REST, or custom MCP) | Requires inline approval when `requiresApproval: true` |
 
-Each run is capped at `MAX_CALLS_PER_RUN = 8` and `MAX_SYNAPSE_DEPTH = 2`.
+### Background specialists
+
+In Team mode, `uya_consult_specialist` acknowledges an assignment with a stable `subagentId` as soon as Uya queues it. The same behavior applies to native MCP and `uya-action` blocks. `uya_red_team` returns a handle for each reviewer. The lead can launch several independent jobs and continue its own work. Read-only and isolated jobs may run together, including jobs on the same provider. Specialists request `accessMode: "agent"` for edits. Uya runs writers in one working directory in sequence and enforces the parent's access and team selection.
+
+The lead can end a response while jobs are running. Uya keeps the turn open, streams each specialist's activity and resumes the lead with newly available results. A user clarification can also wake the lead. Once it has processed the results, the lead gives the final answer. Resuming the lead may incur additional provider usage. Stopping the parent cancels its outstanding assignments, including queued writers, before releasing the workspace lock.
+
+| Arguments for `uya_subagents` | Effect |
+| --- | --- |
+| `{"action":"list"}` | Show the current assignments, their handles and whether a user decision is needed. |
+| `{"action":"status","subagentId":"review"}` | Read one job's status and any finished result. |
+| `{"action":"send","subagentId":"review","message":"Check menus too"}` | Deliver live guidance if supported, otherwise continue in the same specialist's context after success. A finished specialist can receive another task. |
+| `{"action":"wait","timeoutMs":5000}` | Wait up to 20 seconds for any unread result. Supply a handle to wait for a specific specialist. |
+| `{"action":"cancel","subagentId":"review"}` | Stop one job without interrupting its peers. |
+
+A result read through `status` or `wait` remains accessible by handle and does not trigger a duplicate automatic continuation. To return to a specialist in a later turn of the same conversation, pass its ID to `uya_consult_specialist`. Single-model mode does not expose delegation. The tool budget is 24 calls per team lead run and 8 for other runs. Only root turns may launch specialists. The continuation loop is bounded at six rounds and collects all remaining results before the last synthesis.
 
 ---
 

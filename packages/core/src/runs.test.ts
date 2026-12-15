@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { expect, spyOn, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -238,6 +238,18 @@ test("agent review is isolated, separately metered, and never grants a persisten
   });
 });
 
+// Windows may keep a fixture open until the test callback and its spies
+// have gone out of scope. A persistent lock must still fail the suite.
+const busyFixtures: string[] = [];
+const removeFixture = (directory: string) =>
+  rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+
+afterAll(async () => {
+  if (!busyFixtures.length) return;
+  Bun.gc(true);
+  await Promise.all(busyFixtures.map(removeFixture));
+});
+
 async function withRuns(check: (fixture: {
   runs: Runs; workspace: Workspace; history: History; arenas: WorktreeArenaManager; providers: Providers;
   enableSynapse: (mcpUrl?: string) => { broker: SynapseBroker; missions: MissionCoordinator };
@@ -277,9 +289,13 @@ async function withRuns(check: (fixture: {
   } finally {
     await runs.shutdown();
     history.close();
-    // Release any SQLite statements awaiting collection before unlinking the fixture on Windows.
     if (process.platform === "win32") Bun.gc(true);
-    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    try {
+      await removeFixture(directory);
+    } catch (error) {
+      if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EBUSY") throw error;
+      busyFixtures.push(directory);
+    }
   }
 }
 
@@ -699,6 +715,252 @@ test("Arena subagents and reviewers use the lead worktree while the lead owns it
     } finally {
       finishChild.resolve();
     }
+  });
+});
+
+test("team MCP yields two sequential launch calls immediately and resumes the lead on each completion", async () => {
+  await withRuns(async ({ runs, providers, workspace, directory, history, enableSynapse }) => {
+    const { path } = await workspace.open({ path: directory });
+    const endpoint = "http://127.0.0.1:28193/mcp";
+    const { broker } = enableSynapse(endpoint);
+    const register = broker.registerSession.bind(broker);
+    let invoke!: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    spyOn(broker, "registerSession").mockImplementation((ctx) => {
+      const session = register(ctx);
+      if (!ctx.depth) invoke = async (name, args) => {
+        const res = await broker.handleHttp(new Request(endpoint, {
+          method: "POST", headers: { "X-Uya-Mcp-Token": session.token },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+        }));
+        const data = await res.json() as { result: { content: Array<{ text: string }>; isError?: boolean } };
+        if (data.result.isError) throw new Error(data.result.content[0].text);
+        return JSON.parse(data.result.content[0].text);
+      };
+      return session;
+    });
+    providers.list = async () => [{ ...provider, supportsMcp: true, supportsPersistentSession: true }, textProvider];
+    const started = Promise.withResolvers<void>();
+    const yielded = Promise.withResolvers<void>();
+    const left = Promise.withResolvers<void>();
+    const right = Promise.withResolvers<void>();
+    const leadPrompts: string[] = [];
+    const children: AdapterRequest[] = [];
+    const forwarded: string[] = [];
+    const receipts: unknown[] = [];
+    let runId = "";
+    providers.run = async (request) => {
+      if (request.provider.id === textProvider.id) {
+        children.push(request);
+        request.output.setSteering?.((text) => forwarded.push(text));
+        if (children.length === 2) started.resolve();
+        const first = request.prompt.endsWith("architecture");
+        await (first ? left : right).promise;
+        request.output.emit("text", first ? "architecture result" : "frontend result");
+        return {};
+      }
+      leadPrompts.push(request.prompt);
+      if (leadPrompts.length === 1) {
+        for (const task of ["architecture", "frontend"]) {
+          receipts.push(await invoke("uya_consult_specialist", { domain: "code", providerId: textProvider.id,
+            task, title: task, subagentId: task }));
+        }
+        await started.promise;
+        receipts.push(await invoke("uya_subagents", { action: "list" }));
+        receipts.push(await invoke("uya_subagents", { action: "send", subagentId: "frontend", message: "Check menus" }));
+        request.output.emit("text", "Independent lead work");
+        yielded.resolve();
+      } else if (leadPrompts.length === 2) {
+        request.output.emit("text", "First result processed");
+        right.resolve();
+      } else request.output.emit("text", "Final synthesis");
+      return { providerSessionId: "team-turn", inputTokens: 5, outputTokens: 2 };
+    };
+    const result = runs.startAndWait({ workspacePath: path, conversationId: "team-mcp", providerId: provider.id,
+      prompt: "Review this project", accessMode: "agent", orchestratorMode: "team", teamProviderIds: [textProvider.id] },
+      undefined, { onStarted: (run) => { runId = run.id; } });
+    try {
+      await Promise.race([yielded.promise, result.then(() => { throw new Error("lead ended too early"); }),
+        Bun.sleep(1800).then(() => { throw new Error("second specialist was blocked"); })]);
+      expect(history.events(runId).find((event) => event.type === "text")).toMatchObject({ text: "Independent lead work" });
+      expect(history.summary(runId)?.status).toBe("running");
+      expect(receipts).toMatchObject([
+        { subagentId: "architecture" }, { subagentId: "frontend" },
+        { agents: [{ status: "running" }, { status: "running" }] }, { delivery: "live" },
+      ]);
+      expect(forwarded).toEqual(["Check menus"]);
+      expect(children.map((r) => r.accessMode)).toEqual(["read-only", "read-only"]);
+      expect(new Set(children.map((r) => r.conversationKey)).size).toBe(2);
+      expect(history.events(runId).filter((e) => e.type === "synapse_call" && e.call.childRunId && e.call.status === "running")).toHaveLength(2);
+      left.resolve();
+      const finished = await result;
+      expect(finished.run).toMatchObject({ status: "succeeded", inputTokens: 15, outputTokens: 6 });
+      expect(leadPrompts[1]).toContain("architecture result");
+      expect(leadPrompts[1]).not.toContain("frontend result");
+      expect(leadPrompts[2]).toContain("frontend result");
+      expect(leadPrompts[2]).not.toContain("architecture result");
+      expect(finished.text).toContain("Final synthesis");
+      const events = history.events(runId);
+      expect(events.filter((e) => e.type === "synapse_call" && e.call.status === "done")).toHaveLength(2);
+      expect(events.at(-1)).toMatchObject({ type: "status", run: { status: "succeeded" } });
+    } finally {
+      left.resolve();
+      right.resolve();
+    }
+  });
+});
+
+test("a team lead can stop one running specialist and continue a different one in its own context", async () => {
+  await withRuns(async ({ runs, providers, history, enableSynapse }) => {
+    enableSynapse();
+    const allStarted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const children: AdapterRequest[] = [];
+    const prompts: string[] = [];
+    providers.run = async (request) => {
+      if (request.provider.id === textProvider.id) {
+        children.push(request);
+        if (children.length === 2) allStarted.resolve();
+        if (request.prompt.endsWith("cancel-me")) {
+          await new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true }));
+          request.signal.throwIfAborted();
+        } else {
+          await release.promise;
+          request.output.emit("text", request.prompt.endsWith("follow-up") ? "second pass" : "first pass");
+        }
+      } else {
+        prompts.push(request.prompt);
+        if (prompts.length === 1) {
+          request.output.emit("text", ["keep", "cancel-me"].map((task) => action("uya_consult_specialist",
+            { domain: "code", task, subagentId: task, providerId: textProvider.id })).join("\n"));
+        } else if (prompts.length === 2) {
+          await allStarted.promise;
+          request.output.emit("text", [
+            action("uya_subagents", { action: "cancel", subagentId: "cancel-me" }),
+            action("uya_subagents", { action: "send", subagentId: "keep", message: "follow-up" }),
+          ].join("\n"));
+        } else {
+          release.resolve();
+          request.output.emit("text", "summary");
+        }
+      }
+      return {};
+    };
+    const { run } = await runs.startAndWait({ providerId: provider.id, prompt: "check", accessMode: "isolated",
+      synapseEnabled: true, orchestratorMode: "team" }, AbortSignal.timeout(3000));
+    expect(run.status).toBe("succeeded");
+    expect(children).toHaveLength(3);
+    expect(children[2].messages).toMatchObject([{ role: "user" }, { role: "assistant", content: "first pass" }, { role: "user" }]);
+    expect(prompts.some((p) => p.includes("second pass"))).toBe(true);
+    expect(history.events(run.id)).toContainEqual(expect.objectContaining({ type: "synapse_call",
+      call: expect.objectContaining({ subagentId: "cancel-me", cancelled: true, status: "error" }) }));
+  });
+});
+
+test("cancelling the orchestrator stops readers, pending approvals and queued writers before releasing the lock", async () => {
+  await withRuns(async ({ runs, workspace, directory, providers, history, enableSynapse }) => {
+    const { missions } = enableSynapse();
+    const { path } = await workspace.open({ path: directory });
+    const started = Promise.withResolvers<void>();
+    const children: string[] = [];
+    let calls = 0;
+    providers.run = async (request) => {
+      if (request.provider.id === textProvider.id) {
+        children.push(request.prompt.split("\n\n").at(-1)!);
+        if (children.length === 2) started.resolve();
+        if (request.requestApproval) await request.requestApproval(permissionFixture);
+        else await new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true }));
+        request.signal.throwIfAborted();
+        return {};
+      }
+      if (++calls === 1) {
+        request.output.emit("text", ["write-one", "write-two", "read"].map((task) => action("uya_consult_specialist", {
+          task, title: task, providerId: textProvider.id, domain: "code", accessMode: task === "read" ? "read-only" : "agent",
+        })).join("\n"));
+      } else request.output.emit("text", "I can work while they run.");
+      return {};
+    };
+    let id = "";
+    const completed = runs.startAndWait({ prompt: "parallel", workspacePath: path, accessMode: "agent",
+      providerId: provider.id, orchestratorMode: "team" }, AbortSignal.timeout(3500), { onStarted: (run) => { id = run.id; } });
+    await Promise.race([started.promise, completed.then(() => { throw new Error("Workers did not start"); })]);
+    let unlocked = false;
+    const next = missions.workspaceLock.acquire(path).then((release) => { unlocked = true; release(); });
+    await Promise.resolve();
+    expect(unlocked).toBe(false);
+    runs.cancel(id);
+    expect((await completed).run.status).toBe("cancelled");
+    await next;
+    expect(children.sort()).toEqual(["read", "write-one"]);
+    expect(history.list(10).filter((row) => row.originActor?.kind === "consult").map((row) => row.status))
+      .toEqual(["cancelled", "cancelled"]);
+    const events = history.events(id);
+    expect(events.filter((e) => e.type === "synapse_call" && e.call.cancelled)).toHaveLength(3);
+    expect(events.at(-1)?.type).toBe("status");
+  });
+});
+
+test("a team review returns separate handles before either reviewer finishes", async () => {
+  await withRuns(async ({ runs, providers, enableSynapse, history }) => {
+    enableSynapse();
+    const release = Promise.withResolvers<void>();
+    let reviewed = 0;
+    const prompts: string[] = [];
+    providers.run = async (request) => {
+      if (request.prompt.startsWith("Subagent task")) {
+        reviewed++;
+        await release.promise;
+        request.output.emit("text", "Review complete");
+      } else {
+        prompts.push(request.prompt);
+        if (prompts.length === 1) request.output.emit("text", action("uya_red_team", { subject: "Check changes" }));
+        else {
+          release.resolve();
+          request.output.emit("text", "Summary");
+        }
+      }
+      return {};
+    };
+    const running = runs.startAndWait({ providerId: provider.id, accessMode: "read-only", prompt: "Review",
+      orchestratorMode: "team", synapseEnabled: true });
+    try {
+      await Promise.race([release.promise, Bun.sleep(1800).then(() => { throw new Error("Review blocked the lead"); })]);
+      const { run } = await running;
+      expect(run.status).toBe("succeeded");
+      expect(reviewed).toBe(2);
+      expect(prompts[1]).toContain('"agents":[{');
+      const jobs = history.events(run.id).flatMap((e) =>
+        e.type === "synapse_call" && e.call.status === "done" ? [e.call] : []);
+      expect(new Set(jobs.map((j) => j.subagentId)).size).toBe(2);
+      expect(jobs.every((j) => j.accessMode === "read-only")).toBe(true);
+    } finally {
+      release.resolve();
+    }
+  });
+});
+
+test("the team reports a failed specialist and still delivers a sibling's successful result", async () => {
+  await withRuns(async ({ runs, providers, enableSynapse }) => {
+    enableSynapse();
+    const prompts: string[] = [];
+    let children = 0;
+    providers.run = async ({ provider: actor, prompt, output }) => {
+      if (actor.id === textProvider.id) {
+        children++;
+        if (prompt.endsWith("bad")) throw new AdapterError("fixture failed");
+        output.emit("text", "good result");
+      } else {
+        prompts.push(prompt);
+        output.emit("text", prompts.length === 1 ? ["bad", "good"].map((task) => action("uya_consult_specialist",
+          { task, domain: "code", providerId: textProvider.id })).join("\n") : "lead");
+      }
+      return {};
+    };
+    const { run } = await runs.startAndWait({ providerId: provider.id, prompt: "check", orchestratorMode: "team",
+      accessMode: "read-only", synapseEnabled: true });
+    expect(run.status).toBe("succeeded");
+    expect(children).toBe(2);
+    expect(prompts.slice(1).join(" ")).toContain("fixture failed");
+    expect(prompts.slice(1).join(" ")).toContain("good result");
   });
 });
 

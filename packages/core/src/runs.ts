@@ -16,6 +16,7 @@ import { GEMINI_ISOLATED_MEDIA_ERROR } from "./gemini";
 import { gitDiff } from "./git";
 import { projectMemoryContext } from "./studio";
 import { runWithGuidance } from "./steering";
+import { TeamAgents } from "./team-agents";
 import { reviewApproval } from "./approval-review";
 import { AttemptDeadline } from "./attempt-deadline";
 import { estimateRunCostUsd, History, type RunEventPayload } from "./history";
@@ -82,7 +83,7 @@ function resolveProviderAlias(raw: string | undefined, providers: readonly Provi
 
 function sanitizeSubagentSlug(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
-  const cleaned = raw.trim().replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
+  const cleaned = raw.trim().replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
   return cleaned || undefined;
 }
 
@@ -905,7 +906,7 @@ export class Runs {
     const roomKey = conversationScopeKey(ctx.workspacePath, roomId);
     const isolated = ctx.accessMode === "isolated";
     const executionRoot = isolated ? undefined : ctx.arena?.worktreePath ?? ctx.workspacePath;
-    let agentWriteQueue = Promise.resolve();
+    const writer = new WorkspaceTurnLock();
     const lifetime = new AbortController();
     const signal = AbortSignal.any([attempt, lifetime.signal]);
     const operations = new Set<Promise<unknown>>();
@@ -918,15 +919,9 @@ export class Runs {
       return operation;
     };
 
-    const startChild = (input: RunInput, options: InternalRunOptions) => track(this.startAndWait({
+    const startChild = (input: RunInput, options: InternalRunOptions, childSignal = signal) => track(this.startAndWait({
       ...input, workspacePath: ctx.workspacePath ?? null, teamProviderIds: ctx.teamProviderIds,
-    }, signal, { ...options, parentArena: ctx.arena }));
-
-    const serializeAgentWrite = <T>(fn: () => Promise<T>): Promise<T> => {
-      const next = agentWriteQueue.then(fn, fn);
-      agentWriteQueue = next.then(() => undefined, () => undefined);
-      return next;
-    };
+    }, childSignal, { ...options, parentArena: ctx.arena }));
 
     const runVerify = async (customCommand?: string) => {
       const root = ctx.workspacePath;
@@ -966,7 +961,8 @@ export class Runs {
       }
     };
 
-    const consultSpecialist: SynapseRunSessionContext["consultSpecialist"] = async (consultInput) => {
+    const consultSpecialist: SynapseRunSessionContext["consultSpecialist"] = async (consultInput, hooks) => {
+      const childSignal = hooks?.signal ?? signal;
       const { domain, providerId: requestedProviderId, model: requestedModel } = consultInput;
       if (isolated && (consultInput.attachDiff || consultInput.attachPaths?.length)) {
         throw new RpcError(-32003, "An isolated consultation cannot attach additional workspace files or diffs.");
@@ -978,8 +974,10 @@ export class Runs {
         throw new RpcError(-32602, `Provider ${requestedProviderId} is outside the selected team.`);
       }
 
-      const childAccessMode = clampChildAccessMode(consultInput.accessMode, ctx.accessMode);
-      const subagentId = sanitizeSubagentSlug(consultInput.subagentId) ?? crypto.randomUUID();
+      const childAccessMode = clampChildAccessMode(
+        consultInput.accessMode ?? (hooks && domain !== "image" ? "read-only" : undefined), ctx.accessMode,
+      );
+      const subagentId = consultInput.subagentId ?? crypto.randomUUID();
       const conversationId = "sub_" + createHash("sha256").update(JSON.stringify([roomId, subagentId])).digest("hex");
       if (activeConsultations.has(subagentId)) {
         throw new RpcError(-32005, `Wait for subagent ${subagentId} to finish its current turn.`);
@@ -993,7 +991,7 @@ export class Runs {
         return rank(availableSpecialists(discovered, ctx.teamProviderIds).filter(({ id }) => id !== providerId));
       };
       const execute = async (): ReturnType<SynapseRunSessionContext["consultSpecialist"]> => {
-        signal.throwIfAborted();
+        childSignal.throwIfAborted();
         const allProviders = await this.providers.list();
         const candidates = availableSpecialists(allProviders, ctx.teamProviderIds);
         const previous = consultInput.subagentId ? this.history.conversation(conversationId, ctx.workspacePath, 1)[0]?.run : undefined;
@@ -1054,7 +1052,7 @@ export class Runs {
           }
         }
 
-        signal.throwIfAborted();
+        childSignal.throwIfAborted();
         const sharedRoom = this.formatRoomContext(roomKey);
         const imageTask = domain === "image" && targetProvider.nativeCapabilities?.includes("image");
         const specialistPrompt = [
@@ -1105,10 +1103,10 @@ export class Runs {
             contextPaths: consultInput.attachPaths,
             attachments: attachments.length ? attachments : undefined,
             prompt: specialistPrompt,
-          }, { depth: consultInput.depth, skipWorkspaceLock: true, specialistDomain: domain });
+          }, { depth: consultInput.depth, skipWorkspaceLock: true, specialistDomain: domain, onStarted: hooks?.onStarted }, childSignal);
         } catch (error) {
           if (!(error instanceof ProviderRouteError)) throw error;
-          signal.throwIfAborted();
+          childSignal.throwIfAborted();
           return {
             ...specialist,
             status: "failed",
@@ -1118,7 +1116,7 @@ export class Runs {
           };
         }
 
-        signal.throwIfAborted();
+        childSignal.throwIfAborted();
         const status = finished.run.status === "succeeded" ? "succeeded"
           : finished.run.status === "cancelled" ? "cancelled" : "failed";
         const error = status === "succeeded" ? undefined : finished.run.error
@@ -1137,7 +1135,7 @@ export class Runs {
 
         // A started provider may have used tools even if it never emitted a reply.
         const alternatives = error ? await alternativesFor(finished.run.providerId) : undefined;
-        signal.throwIfAborted();
+        childSignal.throwIfAborted();
 
         return {
           ...specialist,
@@ -1156,14 +1154,42 @@ export class Runs {
       };
       activeConsultations.add(subagentId);
       try {
-        return await track(childAccessMode === "agent" ? serializeAgentWrite(execute) : execute());
+        const release = childAccessMode === "agent" && executionRoot
+          ? await writer.acquire(executionRoot, childSignal) : undefined;
+        try {
+          return await track(execute());
+        } finally {
+          release?.();
+        }
       } finally {
         activeConsultations.delete(subagentId);
       }
     };
 
     const board = !isolated && !ctx.depth && !ctx.arena && ctx.workspacePath ? synapse.board : undefined;
+    const agents = ctx.depth === 0 && ctx.orchestratorMode === "team" ? new TeamAgents(
+      signal, consultSpecialist,
+      (call) => {
+        if (ctx.deadline) {
+          ctx.deadline.acted = true;
+          ctx.deadline.touch();
+        }
+        this.event(run.id, { type: "synapse_call", call });
+      },
+      (childId, text) => {
+        const child = this.active.get(childId);
+        if (!child?.steer || child.restart || child.controller.signal.aborted || text.trimStart().startsWith("/")) return false;
+        this.steer(childId, text);
+        return true;
+      },
+      (childId) => {
+        const { tool, approvals, inputs } = this.history.liveDetails(childId);
+        return { lastTool: tool, needsUser: !!(approvals.length || inputs.length) };
+      },
+    ) : undefined;
+
     const session = synapse.broker.registerSession({
+      agents,
       listTasks: board ? () => board.list(ctx.workspacePath!) : undefined,
       createTask: board && ctx.accessMode === "agent" ? (title, description) =>
         board.create(ctx.workspacePath!, title, description) : undefined,
@@ -1226,6 +1252,18 @@ export class Runs {
           reviewer: ordered[idx % ordered.length]!,
         }));
 
+        const reviewTask = (lens: string) => [
+          `Adversarial Red Team Review — Lens: ${lens}`,
+          "Identify concrete bugs, race conditions, trust-boundary bypasses, or design flaws. Cite exact files/symbols when possible. Skip praise.",
+          redTeamInput.subject,
+        ].join("\n\n");
+        if (agents) {
+          return { agents: reviewers.map(({ reviewer, lens }) => agents.spawn({
+            depth: redTeamInput.depth, title: lens, providerId: reviewer.id, domain: "code", task: reviewTask(lens),
+            accessMode: isolated ? "isolated" : "read-only", attachDiff: redTeamInput.includeGitDiff,
+          })) };
+        }
+
         const attachments: TextContext[] = [];
         if (redTeamInput.includeGitDiff && executionRoot) {
           const diffRes = await gitDiff(executionRoot, { staged: false }).catch(() => undefined);
@@ -1235,11 +1273,6 @@ export class Runs {
         }
 
         const critiques = await Promise.all(reviewers.map(async ({ lens, reviewer }) => {
-          const critiquePrompt = [
-            `Adversarial Red Team Review — Lens: ${lens}`,
-            "Identify concrete bugs, race conditions, trust-boundary bypasses, or design flaws. Cite exact files/symbols when possible. Skip praise.",
-            redTeamInput.subject,
-          ].join("\n\n");
           const finished = await startChild({
             providerId: reviewer.id,
             accessMode: ctx.accessMode === "isolated" ? "isolated" : "read-only",
@@ -1251,7 +1284,7 @@ export class Runs {
               kind: "red_team",
             },
             attachments: attachments.length ? attachments : undefined,
-            prompt: critiquePrompt,
+            prompt: reviewTask(lens),
           }, { depth: redTeamInput.depth });
           return {
             reviewer: `${reviewer.name}${finished.run.model ? ` (${finished.run.model})` : ""}`,
@@ -1281,9 +1314,11 @@ export class Runs {
     });
     return {
       token: session.token,
+      agents,
       close: async () => {
         session.close();
         lifetime.abort();
+        await agents?.join();
         await Promise.allSettled(operations);
       },
     };
@@ -1315,7 +1350,7 @@ export class Runs {
       synapse && ctx.orchestratorMode !== "direct" && ctx.synapseEnabled !== false
         && (ctx.synapseEnabled === true || providerMode !== "isolated"),
     );
-    let synapseSession: { token: string; close: () => Promise<void> } | undefined;
+    let synapseSession: ReturnType<Runs["createSynapseSession"]> | undefined;
     let mcpScratchDir: string | undefined;
     let mcpServers: readonly McpStdioServerSpec[] | undefined;
     let hasNativeMcp = false;
@@ -1365,10 +1400,12 @@ export class Runs {
       }
 
       const invoke = (providerSessionId?: string) => {
-        const effectivePrompt = !providerSessionId && awarenessHeader
+        // Warm sessions may predate the current team's tools or lifecycle.
+        const includeHeader = !providerSessionId || !!synapseSession?.agents;
+        const effectivePrompt = includeHeader && awarenessHeader
           ? `${awarenessHeader}\n\n${prompt}`
           : prompt;
-        const effectiveMessages = !providerSessionId && awarenessHeader && messages.length > 0
+        const effectiveMessages = includeHeader && awarenessHeader && messages.length > 0
           ? messages.map((msg, idx) => idx === messages.length - 1 && msg.role === "user"
             ? { ...msg, content: `${awarenessHeader}\n\n${msg.content}` }
             : msg)
@@ -1415,21 +1452,24 @@ export class Runs {
         }
       }
 
-      if (synapse && synapseSession && !hasNativeMcp && ctx.depth === 0 && !attempt.aborted) {
-        const allProviders = await this.providers.list();
+      if (synapse && synapseSession && (!hasNativeMcp || synapseSession.agents) && ctx.depth === 0 && !attempt.aborted) {
+        const { agents } = synapseSession;
+        const allProviders = hasNativeMcp ? [] : await this.providers.list();
         const maxPerRound = ctx.orchestratorMode === "team" ? TEAM_MAX_CALLS_PER_RUN : MAX_CALLS_PER_RUN;
         let roundStartOffset = 0;
-        let roundMessages: ConversationMessage[] = [...messages];
+        let roundMessages: ConversationMessage[] = messages.map((message, index) =>
+          agents && awarenessHeader && index === messages.length - 1 && message.role === "user"
+            ? { ...message, content: awarenessHeader + "\n\n" + message.content } : message);
 
         for (let round = 0; round < MAX_FALLBACK_ROUNDS; round += 1) {
           if (attempt.aborted) break;
           const fullText = readAttemptText();
           const roundText = fullText.slice(roundStartOffset);
           roundStartOffset = fullText.length;
-          const rawActions = extractSynapseFallbackActions(roundText).slice(0, maxPerRound);
-          if (!rawActions.length) break;
+          const rawActions = hasNativeMcp ? [] : extractSynapseFallbackActions(roundText).slice(0, maxPerRound);
+          if (!rawActions.length && !agents?.pending) break;
 
-          // Run all independent subagents / tool calls in this round concurrently in parallel!
+          // Text-only providers can submit multiple independent tool calls per response.
           const settled = await Promise.all(rawActions.map(async (rawAction) => {
             if (attempt.aborted) return null;
             const action = normalizeFallbackAction(rawAction, allProviders);
@@ -1495,15 +1535,30 @@ export class Runs {
           }));
 
           const toolReplies = settled.filter((item): item is string => Boolean(item));
-          if (!toolReplies.length || attempt.aborted) break;
-
           const remainingRounds = MAX_FALLBACK_ROUNDS - round - 1;
+          if (agents && (agents.pending || !remainingRounds) && !attempt.aborted) {
+            const resume = ctx.deadline?.pauseForApproval();
+            try {
+              const { results, active, guidance } = await agents.receive(!toolReplies.length, !remainingRounds, output.setSteering);
+              for (const result of results) toolReplies.push("Subagent result " + JSON.stringify(result));
+              if (active.length) toolReplies.push("Still running " + JSON.stringify(active));
+              for (const text of guidance) toolReplies.push("User clarification " + JSON.stringify(text));
+            } finally {
+              resume?.();
+            }
+          }
+          if (!toolReplies.length || attempt.aborted) break;
+          const continuation = hasNativeMcp
+            ? "Use your Uya MCP tools to manage or launch more specialists as needed."
+            : "For more collaboration emit one or more `uya-action` blocks. Reuse subagentId for follow-ups.";
           const followUpPrompt = [
             `Subagent / tool replies (round ${round + 1}):`,
             ...toolReplies,
             remainingRounds > 0
-              ? "Review the replies above. If more collaboration, fixes, review, or verification is needed, emit one or more `uya-action` blocks (reusing `subagentId` to message an existing subagent or launching new ones in parallel). Otherwise, present your clear summary to the user."
-              : "All subagent rounds are complete. Present your final synthesized summary to the user without emitting further uya-action blocks.",
+              ? continuation + (agents?.running
+                ? " Work independently or yield. Remaining results will be delivered automatically. Do not poll or duplicate running tasks."
+                : " Otherwise synthesize the results for the user.")
+              : "All subagent rounds are complete. Give the final answer without further tool calls.",
           ].join("\n\n");
 
           const activeSessionId = usage.providerSessionId ?? savedSessionId;
@@ -1514,7 +1569,7 @@ export class Runs {
           ];
           output.emit("text", "\n\n");
           roundStartOffset = readAttemptText().length;
-          const followUpUsage = await this.providers.run({
+          const followUpUsage = await runWithGuidance((request) => this.providers.run(request), {
             provider,
             prompt: followUpPrompt,
             model: run.model,
@@ -1525,7 +1580,7 @@ export class Runs {
             workingDirectory: providerMode === "isolated" ? undefined : ctx.workingDirectory,
             conversationKey,
             providerSessionId: activeSessionId,
-            mcpServers: undefined,
+            mcpServers,
             requestApproval: providerMode === "agent" ? this.createApprovalHandler(run, provider, ctx, attempt) : undefined,
             requestInput: providerMode !== "isolated" ? this.createInputHandler(run.id, ctx, attempt) : undefined,
             signal: attempt,
@@ -1642,7 +1697,7 @@ export class Runs {
         const output: AdapterOutput = {
           setSteering: (send, restart = false) => {
             const active = this.active.get(run.id);
-            if (!active || ctx.depth || ctx.arena || ctx.originActor || attempt.aborted) return;
+            if (!active || attempt.aborted || (ctx.originActor?.kind !== "consult" && (ctx.depth || ctx.arena || ctx.originActor))) return;
             if (!send && !active.steer) return;
             active.restart = restart;
             active.steer = send ? (text) => {

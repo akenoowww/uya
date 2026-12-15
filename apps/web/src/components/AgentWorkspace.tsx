@@ -30,7 +30,7 @@ import { ProviderIcon } from "./ProviderIcon";
 import { PromptStarters } from "./PromptStarters";
 import { WelcomeLandscape } from "./WelcomeLandscape";
 import { HintTooltip } from "./Tooltip";
-import { SynapseCallCard } from "./SynapseCallCard";
+import { SubagentRequests, SynapseCallCard } from "./SynapseCallCard";
 import { formatBytesCompact, workspaceAttachmentPath } from "../fileAttachments";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import { toolActivity } from "../toolActivity";
@@ -100,7 +100,10 @@ function groupRunEvents(events: RunEvent[]): GroupedEvent[] {
       groups.push({ seq: event.seq, type: "mission_proposed", mission: event.mission });
     }
   }
-  return groups;
+  // The MCP launch acknowledgment is not the specialist's final result.
+  if (!synapseIndexById.size) return groups;
+  return groups.filter((group) => group.type !== "tool" || !group.meta || group.meta.status === "error" ||
+    !/(?:^|__|_|[:/])uya_(?:consult_specialist|subagents|red_team)$/i.test(group.meta.name));
 }
 
 function QuietToolIcon({ kind, size = 14 }: { kind: ToolKind; size?: number }) {
@@ -506,7 +509,8 @@ function ActivitySequence({
   }
 
   const summary = summarizeActivitySteps(steps, active);
-  const failed = steps.filter((step) => step.type === "tool" && step.meta?.status === "error").length;
+  const failed = steps.filter((step) => step.type === "tool" ? step.meta?.status === "error"
+    : step.type === "synapse_call" && step.call.status === "error" && !step.call.cancelled).length;
   const elapsedText = elapsedMs !== undefined ? formatThinkingElapsed(elapsedMs, Boolean(runRunning)) : null;
 
   return (
@@ -725,7 +729,8 @@ function AgentTurn({
             }
             if (group.type === "activity") {
               const isLastActivity = groupIndex === lastActivityGroupIndex;
-              const isActiveGroup = run.status === "running" && !waitingForUser && groupIndex === visibleGroups.length - 1;
+              const isActiveGroup = run.status === "running" && !waitingForUser && (groupIndex === visibleGroups.length - 1
+                || group.steps.some((step) => step.type === "synapse_call" && step.call.status === "running"));
               return (
                 <ActivitySequence
                   key={group.seq}
@@ -755,6 +760,7 @@ function AgentTurn({
           })}
 
           <ApprovalList detail={detail} respond={core.respondApproval} />
+          <SubagentRequests detail={detail} />
 
           {isModelFailure(run) ? <ModelRecovery run={run} /> : run.error && (
             <Text size="xs" c="var(--uya-danger)" mt={6} role="status">{run.error}</Text>

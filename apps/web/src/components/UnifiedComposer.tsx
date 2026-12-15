@@ -1,6 +1,6 @@
 import { HintTooltip } from "./Tooltip";
 import { pendingApprovalsFor, pendingInputsFor } from "../approvals";
-import { nativeCatalog, nativeCommandList } from "../agentActivity";
+import { activeSpecialists, nativeCatalog, nativeCommandList } from "../agentActivity";
 import { attachmentCount } from "../followUps";
 import { SessionTools } from "./SessionTools";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -15,7 +15,7 @@ import {
   ListPlus, PencilSimple, PlugsConnected, Plus, Scroll, ShieldCheck, Stop, TerminalWindow, TreeStructure,
   UploadSimple, UsersThree, X,
 } from "@phosphor-icons/react";
-import type { EffortLevel, SynapseCallInfo } from "@ide/protocol";
+import type { EffortLevel } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
 import { useSteering } from "../hooks/useSteering";
 import { browserOnly } from "../bridge";
@@ -171,8 +171,12 @@ export function UnifiedComposer() {
     return () => window.clearInterval(timer);
   }, [runningRun?.run.id]);
 
-  const waiting = useMemo(() => (workMode === "race" ? activeRaceRuns : activeConvRuns)
-    .flatMap((item) => [...pendingApprovalsFor(item), ...pendingInputsFor(item)])[0], [activeRaceRuns, activeConvRuns, workMode]);
+  const specialists = useMemo(() => activeSpecialists(runningRun), [runningRun]);
+  const waiting = useMemo(() => {
+    const participants = workMode === "race" ? activeRaceRuns : [...activeConvRuns,
+      ...specialists.flatMap((call) => call.childRunId ? [details[call.childRunId]] : [])];
+    return participants.flatMap((item) => [...pendingApprovalsFor(item), ...pendingInputsFor(item)])[0];
+  }, [activeRaceRuns, activeConvRuns, workMode, specialists, details]);
 
   const dockedStatus = useMemo(() => {
     if (!runningRun) return null;
@@ -186,20 +190,15 @@ export function UnifiedComposer() {
       };
     }
 
-    const calls = new Map<string, SynapseCallInfo>();
-    for (const event of runningRun.events) {
-      if (event.type === "synapse_call") calls.set(event.call.id, event.call);
-    }
-    const activeCall = [...calls.values()].reverse().find((call) =>
-      call.status === "running" && (call.kind === "consult" || call.kind === "red_team"),
-    );
     const leadName = runningRun.run.providerName ?? runningRun.run.providerId;
+    const active = specialists.filter((item) => !item.queued);
+    const queued = specialists.length - active.length;
     return {
-      title: activeCall ? `${leadName} → ${activeCall.providerName ?? activeCall.target}` : `${leadName} работает`,
-      detail: activeCall?.task,
+      title: specialists.length ? `${leadName} · Субагенты в работе: ${active.length}` : `${leadName} работает`,
+      detail: queued ? `В очереди: ${queued}` : active.map((item) => item.title || item.providerName || item.target).join(" · "),
       startedAt: runningRun.run.startedAt,
     };
-  }, [runningRun, workMode, activeRaceRuns, waiting]);
+  }, [runningRun, workMode, activeRaceRuns, waiting, specialists]);
 
   const cachedCatalog = useWorkbenchState((state) => state.cliCatalog);
   const catalog = useMemo(() => workMode !== "race" && lead && root && resolveAccessMode(lead, permissionMode, true) !== "isolated"

@@ -1,4 +1,4 @@
-import type { NativeCatalog, NativeCommand, RunDetail, RunEvent } from "@ide/protocol";
+import type { NativeCatalog, NativeCommand, RunDetail, RunEvent, SynapseCallInfo } from "@ide/protocol";
 import type { WorkbenchState } from "./workbenchStore";
 
 export function latestUpdate<T extends "agent_plan" | "usage_update" | "native_commands" | "access_update">(
@@ -10,6 +10,20 @@ export function latestUpdate<T extends "agent_plan" | "usage_update" | "native_c
     const update = details[i].events.findLast((event) => event.type === type);
     if (update) return update as Extract<RunEvent, { type: T }>;
   }
+}
+
+export function activeSpecialists(detail: RunDetail | undefined) {
+  const calls = new Map<string, SynapseCallInfo>();
+  if (detail?.run.status === "running") {
+    for (const event of detail.events) {
+      if (event.type !== "synapse_call") continue;
+      const { call } = event;
+      if (call.kind !== "consult" && call.kind !== "red_team") continue;
+      if (call.status === "running") calls.set(call.id, call);
+      else calls.delete(call.id);
+    }
+  }
+  return [...calls.values()];
 }
 
 export function sessionUsage(details: readonly RunDetail[]) {

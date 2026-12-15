@@ -31,7 +31,7 @@ import { MissionCard } from "./components/MissionCard";
 import { ModelPicker } from "./components/ModelPicker";
 import { ProviderIcon } from "./components/ProviderIcon";
 import { ProviderPicker } from "./components/ProviderPicker";
-import { SynapseCallCard } from "./components/SynapseCallCard";
+import { SubagentRequests, SynapseCallCard } from "./components/SynapseCallCard";
 import { HintTooltip } from "./components/Tooltip";
 import { ThreadFind, ThreadFindButton } from "./components/ThreadFind";
 import { useComposerInput } from "./hooks/useComposerInput";
@@ -421,6 +421,7 @@ export function Transcript({
             </section>
           );
         })}
+        <SubagentRequests detail={detail} />
         {run.error && <Text size="xs" c="var(--uya-danger)" mt={8} role="status">{modelFailureText(run)}</Text>}
         {run.changeTracking === "verified" && run.checkpointId && !!run.changedFiles?.length && run.status !== "running" && onRestoreCheckpoint && (
           <Group gap={6} mt={6} px={8} py={4} className="checkpoint-banner">

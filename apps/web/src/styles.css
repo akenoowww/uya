@@ -2390,6 +2390,21 @@
     color: var(--uya-text-subtle);
   }
 
+  .specialist-stop {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 6px;
+    font-size: var(--uya-text-xs);
+    color: var(--uya-text-secondary);
+    border-radius: var(--uya-radius-sm);
+  }
+
+  .specialist-stop:hover {
+    background: var(--uya-bg-hover);
+    color: var(--uya-danger);
+  }
+
   .handoff-branch-waiting {
     display: inline-flex;
     align-items: center;

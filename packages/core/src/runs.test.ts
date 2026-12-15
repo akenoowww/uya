@@ -279,7 +279,17 @@ async function withRuns(check: (fixture: {
     history.close();
     // Release any SQLite statements awaiting collection before unlinking the fixture on Windows.
     if (process.platform === "win32") Bun.gc(true);
-    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    // Windows can briefly hold a directory handle after close. Bun can
+    // surface EBUSY before the recursive rm retry window has elapsed.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+        break;
+      } catch (error) {
+        if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EBUSY" || attempt >= 3) throw error;
+        await Bun.sleep(50 * 2 ** attempt);
+      }
+    }
   }
 }
 

@@ -36,13 +36,13 @@ export interface HexPalette {
 
 const PALETTES: Record<ResolvedColorScheme, HexPalette> = {
   dark: {
-    background: "#15161c",
-    panel: "#21222c",
-    surface: "#292b36",
-    border: "#353744",
+    background: "#19191b",
+    panel: "#232428",
+    surface: "#2d2e34",
+    border: "#393a41",
     text: "#f0f1f4",
     accent: "#8895ff",
-    codeLineNumber: "#9398ad",
+    codeLineNumber: "#95979f",
     codeSelection: "#3a4068",
     codeSelectionInactive: "#2a2e46",
     terminalBackground: "#131416",

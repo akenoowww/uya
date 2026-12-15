@@ -12,5 +12,5 @@
     || (stored === null && window.matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.dataset.mantineColorScheme = isDark ? "dark" : "light";
   const themeColor = document.querySelector('meta[name="theme-color"]');
-  if (themeColor) themeColor.setAttribute("content", isDark ? "#15161c" : "#ffffff");
+  if (themeColor) themeColor.setAttribute("content", isDark ? "#19191b" : "#ffffff");
 })();

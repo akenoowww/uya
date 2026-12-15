@@ -92,6 +92,8 @@ export interface SynapseCallInfo {
   durationMs?: number;
   critiques?: SynapseCallCritique[];
   childRunId?: string;
+  queued?: boolean;
+  cancelled?: boolean;
 }
 
 export interface UiCommand {

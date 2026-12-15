@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ApprovalRequest, Provider, RunDetail, RunEvent, RunInput, RunSummary } from "@ide/protocol";
 import { approvalText, pendingApprovalsFor } from "./approvals";
-import { compactTranscript, latestUpdate, nativeCommandList, sessionUsage } from "./agentActivity";
+import { activeSpecialists, compactTranscript, latestUpdate, nativeCommandList, sessionUsage } from "./agentActivity";
 import { type Bridge } from "./bridge";
 import { resumeIdFor, terminalArgsFor } from "./nativeCli";
 import { createRunStreams } from "./runStreams";
@@ -28,6 +28,20 @@ const resolved: RunEvent = {
   runId: run.id, seq: 2, type: "approval_resolved", requestId: "check", decision: "allow_once", source: "user",
 };
 const finished = { ...run, status: "succeeded" } as const;
+
+test("live specialists are keyed by call, not provider or the position of the last lead message", () => {
+  const call = { kind: "consult" as const, target: "codex", status: "running" as const };
+  const events: RunEvent[] = [
+    { type: "synapse_call", runId: run.id, seq: 1, call: { ...call, id: "one", queued: true } },
+    { type: "synapse_call", runId: run.id, seq: 2, call: { ...call, id: "two", childRunId: "b" } },
+    { type: "synapse_call", runId: run.id, seq: 3, call: { ...call, id: "one", childRunId: "a" } },
+    { type: "text", runId: run.id, seq: 4, text: "I am still working" },
+  ];
+  expect(activeSpecialists({ run, events }).map((c) => c.childRunId)).toEqual(["a", "b"]);
+  events.push({ type: "synapse_call", runId: run.id, seq: 5, call: { ...call, id: "two", status: "error", cancelled: true } });
+  expect(activeSpecialists({ run, events }).map((c) => c.childRunId)).toEqual(["a"]);
+  expect(activeSpecialists({ run: finished, events })).toEqual([]);
+});
 
 test("CLI suggestions and pickers share metadata only, without sending the draft or crossing workspaces", async () => {
   const calls: unknown[] = [];

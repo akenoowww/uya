@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { expect, spyOn, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -238,6 +238,18 @@ test("agent review is isolated, separately metered, and never grants a persisten
   });
 });
 
+// Windows may keep a fixture open until the test callback and its spies
+// have gone out of scope. A persistent lock must still fail the suite.
+const busyFixtures: string[] = [];
+const removeFixture = (directory: string) =>
+  rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+
+afterAll(async () => {
+  if (!busyFixtures.length) return;
+  Bun.gc(true);
+  await Promise.all(busyFixtures.map(removeFixture));
+});
+
 async function withRuns(check: (fixture: {
   runs: Runs; workspace: Workspace; history: History; arenas: WorktreeArenaManager; providers: Providers;
   enableSynapse: (mcpUrl?: string) => { broker: SynapseBroker; missions: MissionCoordinator };
@@ -277,18 +289,12 @@ async function withRuns(check: (fixture: {
   } finally {
     await runs.shutdown();
     history.close();
-    // Release any SQLite statements awaiting collection before unlinking the fixture on Windows.
     if (process.platform === "win32") Bun.gc(true);
-    // Windows can briefly hold a directory handle after close. Bun can
-    // surface EBUSY before the recursive rm retry window has elapsed.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-        break;
-      } catch (error) {
-        if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EBUSY" || attempt >= 3) throw error;
-        await Bun.sleep(50 * 2 ** attempt);
-      }
+    try {
+      await removeFixture(directory);
+    } catch (error) {
+      if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EBUSY") throw error;
+      busyFixtures.push(directory);
     }
   }
 }

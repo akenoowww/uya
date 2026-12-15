@@ -102,6 +102,50 @@ const claude = `
   }
 `;
 
+test.each(["codex", "claude"] as const)("%s accepts live input over the same child pipe", async (id) => {
+  const dir = await mkdtemp(join(tmpdir(), "uya-steer-"));
+  const { request, controller, messages, tools } = requestFor(id, dir);
+  const timer = setTimeout(() => controller.abort(), 5000);
+  let active = false;
+  request.output.setSteering = (send) => {
+    active = !!send;
+    send?.("correction");
+  };
+  const file = join(dir, "fixture.mjs");
+  const source = id === "codex" ? `
+    if (msg.method === "initialize") send({id:msg.id,result:{}});
+    if (msg.method === "thread/start") send({id:msg.id,result:{thread:{id:"th-1234"},cwd:msg.params.cwd,sandbox:{type:"workspaceWrite"}}});
+    if (msg.method === "turn/start") send({id:msg.id,result:{turn:{id:"original"}}});
+    if (msg.method === "turn/steer") {
+      assert.equal(msg.params.threadId,"th-1234");
+      assert.equal(msg.params.expectedTurnId,"original");
+      assert.equal(msg.params.input[0].text,"correction");
+      send({id:msg.id,result:{turnId:"original"}});
+      send({method:"item/agentMessage/delta",params:{threadId:"th-1234",turnId:"original",itemId:"a",delta:"updated"}});
+      send({method:"turn/completed",params:{threadId:"th-1234",turn:{id:"original",status:"completed"}}});
+    }` : `
+    if (msg.type === "control_request") send({type:"control_response",response:{request_id:msg.request_id,subtype:"success",response:{}}});
+    if (msg.type === "user" && msg.uuid) {
+      assert.equal(msg.priority,"now");
+      assert.deepEqual(msg.message.content,[{type:"text",text:"correction"}]);
+      send({...msg,isReplay:true});
+      send({type:"result",subtype:"success",result:"updated"});
+    }`;
+  try {
+    await writeFile(file, prelude + source + "\n}");
+    await runCli(request, async (...args) => {
+      const invocation = await (id === "codex" ? prepareCodex : prepareClaude)(...args);
+      return { ...invocation, args: ["--no-env-file", file, ...invocation.args] };
+    });
+    expect(messages).toEqual(["updated"]);
+    expect(tools).toEqual([]);
+    expect(active).toBe(false);
+  } finally {
+    clearTimeout(timer);
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 8000);
+
 test("Claude forwards native edit mode and still asks for other tools", async () => {
   const dir = await mkdtemp(join(tmpdir(), "uya-claude-modes-"));
   try {

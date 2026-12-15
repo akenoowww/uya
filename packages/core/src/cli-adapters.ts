@@ -213,6 +213,12 @@ function codexParser(output: AdapterOutput, usage: Usage, args: readonly string[
       emitText(event, item, itemId, line);
       if (event.type === "item.started" || event.type === "item.completed") {
         const meta = codexToolMeta(item, itemId, event.type === "item.completed");
+        if (meta?.status === "done" && item.type === "file_change" && Array.isArray(item.changes)) {
+          for (const change of item.changes) {
+            const path = stringValue(record(change).path);
+            if (path) output.edited?.({ path });
+          }
+        }
         if (meta) output.emit("tool", meta.summary ?? meta.name.replaceAll("_", " "), meta);
       }
     } else if (event.type === "image_generation_begin" || event.type === "image_generation_end") {
@@ -608,7 +614,7 @@ export const prepareClaude: CliPrepare = async (request, scratchDir, usage) => {
     ...(request.cliAgent && !isolated ? ["--agent", request.cliAgent] : []),
     "-p", "--output-format", "stream-json", "--verbose",
     ...(media?.length || interactive ? ["--input-format", "stream-json"] : []),
-    ...(interactive ? ["--permission-prompt-tool", "stdio"] : []),
+    ...(interactive ? ["--permission-prompt-tool", "stdio", "--replay-user-messages"] : []),
     "--include-partial-messages", ...accessArgs,
     ...(sessionId ? ["--resume", sessionId] : []),
   ];

@@ -472,6 +472,15 @@
     text-wrap: pretty;
   }
 
+  .markdown .katex-display {
+    overflow-x: auto;
+    padding-block: 0.2em;
+  }
+
+  .markdown .katex-display > .katex {
+    min-inline-size: max-content;
+  }
+
   .markdown :is(h1, h2, h3) {
     font-weight: 600;
     line-height: var(--uya-lh-tight);
@@ -2629,6 +2638,21 @@
     gap: 8px;
     min-inline-size: 0;
     padding: 5px 8px 8px;
+  }
+
+  .composer-run-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--uya-text-md);
+    font-weight: 620;
+    color: var(--uya-text-primary);
+  }
+
+  .composer-docked-status .mini-dot.running {
+    inline-size: 8px;
+    block-size: 8px;
+    background: var(--uya-accent-text);
   }
 
   .composer-docked-status .mini-dot,

@@ -10,6 +10,7 @@ import type {
 import { migrateHistory } from "./history-migrations";
 import { RpcError } from "./validation";
 
+import { readRunEvent } from "./tool-result";
 export type { RunEventPayload } from "@ide/protocol";
 
 export interface ModelOutcomeRow {
@@ -259,7 +260,7 @@ export class History {
   events(id: string, after = 0): RunEvent[] {
     return this.db.query<StoredValue, [string, number]>(
       "SELECT value FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq",
-    ).all(id, after).map(({ value }) => JSON.parse(value));
+    ).all(id, after).map(({ value }) => readRunEvent(value));
   }
 
   get(id: string): RunDetail | undefined {

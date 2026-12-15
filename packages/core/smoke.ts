@@ -151,14 +151,18 @@ try {
   });
   assert.equal(routed.providerId, "codex");
   const routedEvents = await stream(routed.id);
-  assert.deepEqual(routedEvents.map(({ seq }) => seq), [1, 2, 3]);
-  assert.equal(routedEvents[1]!.type, "text");
+  assert.deepEqual(routedEvents.map(({ seq, type }) => [seq, type]), [
+    [1, "status"], [2, "steering"], [3, "text"], [4, "steering"], [5, "status"],
+  ]);
+  assert.deepEqual(routedEvents.flatMap((event) => event.type === "steering"
+    ? [[event.available, event.restart]] : []), [[true, true], [false, false]]);
   const routedRun = await rpc("runs.get", { id: routed.id });
   assert.equal(routedRun.run.status, "succeeded");
   assert.equal(routedRun.run.promptVersion, "fixture-v1");
   assert.equal(routedRun.run.inputTokens, 21);
   assert.equal(typeof routedRun.run.ttftMs, "number");
-  assert.deepEqual(await stream(routed.id, 2), [routedEvents[2]]);
+  assert.deepEqual(await stream(routed.id, 2), routedEvents.slice(2));
+  await assert.rejects(rpc("runs.steer", { runId: routed.id, text: "late", restart: true }), /ход уже завершён/);
   const followup = await rpc("runs.start", { providerId: "codex", conversationId, workspacePath: project.path, prompt: "follow up" });
   await stream(followup.id);
   assert.equal((await rpc("runs.get", { id: followup.id })).run.status, "succeeded");

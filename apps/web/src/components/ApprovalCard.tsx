@@ -72,6 +72,8 @@ export function ApprovalCard({ request, onRespond }: {
     {error && <div className="uya-approval-error" role="alert">{error}</div>}
     <div className="uya-approval-actions" aria-live="polite">
       {once && action("allow_once", "Разрешить один раз")}
+      {request.options.some((o) => o.kind === "allow_search") &&
+        action("allow_search", "Разрешить поиск до конца хода")}
       {session && action("allow_session", "Разрешить на сеанс")}
       {action("reject", "Отклонить")}
     </div>

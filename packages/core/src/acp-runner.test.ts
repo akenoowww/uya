@@ -24,6 +24,7 @@ interface FixturePermission {
 }
 
 interface Fixture {
+  steer?: boolean;
   initialMode?: string;
   ignoreModeChange?: boolean;
   tools?: FixturePermission[];
@@ -102,6 +103,7 @@ const methods = {
   initialize(message) {
     reply(message.id, {
       protocolVersion: 1,
+      ...(fixture.steer && { agentInfo: { name: "Antigravity ACP Server", version: "1.5.18" } }),
       agentCapabilities: fixture.omitPromptCapabilities ? {} : { promptCapabilities: { image: fixture.imageSupport } },
     });
   },
@@ -125,6 +127,11 @@ const methods = {
     reply(message.id, {});
   },
   "session/prompt"(message) {
+    if (fixture.steer && !promptId) {
+      promptId = message.id;
+      return;
+    }
+    if (fixture.steer) reply(promptId, { stopReason: "end_turn" });
     if (fixture.exitDuringPrompt) process.exit(17);
     promptId = message.id;
     permissionIndex = 0;
@@ -150,7 +157,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 type FixtureRequest = Partial<Omit<AdapterRequest, "provider" | "output">>;
 const pools = new Set<AcpSessionPool>();
 
-function startFixture(fixture: Fixture, request: FixtureRequest = {}, pool?: AcpSessionPool) {
+function startFixture(fixture: Fixture, request: FixtureRequest = {}, pool?: AcpSessionPool,
+  setSteering?: AdapterRequest["output"]["setSteering"]) {
   if (pool) pools.add(pool);
   const toolEvents: { title: string; meta: ToolMeta | undefined }[] = [];
   const messages: string[] = [];
@@ -163,6 +171,7 @@ function startFixture(fixture: Fixture, request: FixtureRequest = {}, pool?: Acp
     },
     prompt: "Fixture prompt", signal: AbortSignal.timeout(2_500), ...request,
     output: {
+      setSteering,
       raw() {},
       emit(type, text, meta) {
         if (type === "tool") toolEvents.push({ title: text, meta });
@@ -599,6 +608,52 @@ test("ACP replaces a warm session when the MCP server setup changes or is remove
   ]);
   expect(removed.log.requests.find(({ method }) => method === "session/new")?.params.mcpServers).toEqual([]);
   expect(removed.log.decisions).toEqual(selected("deny"));
+});
+
+test("an ACP steering prompt keeps the original turn alive for later permissions, text and usage", async () => {
+  const states: boolean[] = [];
+  const { run, messages } = startFixture({ steer: true, tools: [{ toolCall: { kind: "execute",
+    rawInput: { command: "grep -n hello ." } } }] }, {
+    workspacePath: workspace, accessMode: "agent", requestApproval: async ({ options }) =>
+      options.some((o) => o.kind === "allow_search") ? "allow_search" : "reject",
+  }, undefined, (send) => { states.push(!!send); send?.("correction"); });
+  const usage = await run;
+  expect(states).toEqual([true, false]);
+  expect(usage.outputTokens).toBe(9);
+  const log: FixtureLog = JSON.parse(messages.join(""));
+  expect(log.decisions).toEqual(selected("permit-once"));
+  const prompts = log.requests.filter((r) => r.method === "session/prompt");
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1].params).toEqual({ sessionId: prompts[0].params.sessionId, prompt: [{ type: "text", text: "correction" }] });
+});
+
+test("search grants exclude wrappers, shell operators, external targets and persistent-only choices", async () => {
+  const commands = ["rg -n MarkdownView .", "grep -rin 'test' .", "rg query . | tee out", "rg --pre other pattern",
+    "grep -f /tmp/pattern .", "rg test ../other", "grep term . >log", "echo grep", "rg $(pwd)", "rg -n words ."];
+  const offered: string[] = [];
+  await runFixture({ tools: commands.map((command, i) => ({ toolCall: { kind: "execute", rawInput: { command } },
+    ...(i === commands.length - 1 ? { options: permissionOptions.slice(1) } : {}) })) }, {
+    workspacePath: workspace, accessMode: "agent", requestApproval: async (prompt) => {
+      if (prompt.options.some((o) => o.kind === "allow_search")) offered.push(prompt.command!);
+      return "reject";
+    },
+  });
+  expect(offered).toEqual(commands.slice(0, 2));
+});
+
+test("a nonzero command exit overrides ACP completion and empty errors have a useful fallback", async () => {
+  const { toolEvents } = await runFixture({ updates: [
+    { sessionUpdate: "tool_call", toolCallId: "s", kind: "execute", rawInput: { command: "grep test src" } },
+    { sessionUpdate: "tool_call_update", toolCallId: "s", status: "completed",
+      rawOutput: { stdout: "partial", stderr: "sandbox errors", exit_code: 2 } },
+    { sessionUpdate: "tool_call_update", toolCallId: "s", status: "completed" },
+    { sessionUpdate: "tool_call_update", toolCallId: "b", status: "failed", rawOutput: { output: "" } },
+    { sessionUpdate: "tool_call_update", toolCallId: "a", name: "grep", status: "completed",
+      rawOutput: { output: "sandbox errors\nExit code: 2" } },
+  ] });
+  expect(toolEvents[2].meta).toMatchObject({ status: "error", output: "Код выхода 2\nsandbox errors\npartial" });
+  expect(toolEvents[3].meta).toMatchObject({ status: "error", output: expect.stringContaining("не передал причину") });
+  expect(toolEvents[4].meta?.status).toBe("error");
 });
 
 test("structured tool updates carry forward metadata and cap output at 4 KiB", async () => {

@@ -4,6 +4,9 @@ import { ActionIcon, Button, Group, Popover, useMantineColorScheme } from "@mant
 import { useClipboard } from "@mantine/hooks";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import rehypeKatex from "rehype-katex";
+import { remarkChatMath } from "../remarkChatMath";
+import "katex/dist/katex.min.css";
 import { ArrowSquareOut, Check, Copy, GitDiff, TerminalWindow, TextAlignLeft } from "@phosphor-icons/react";
 import { highlightCode } from "../codeHighlight";
 import { extractTargetPath, isShellLanguage, isUnifiedDiff, parseMultiFileUnifiedDiff } from "../patchApply";
@@ -205,7 +208,11 @@ const renderers: Components = {
 };
 
 const MessageBody = memo(function MessageBody({ text }: { text: string }) {
-  return <Markdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={["img"]} components={renderers}>
+  return <Markdown
+    remarkPlugins={[remarkGfm, remarkChatMath]}
+    rehypePlugins={[[rehypeKatex, { trust: false, maxSize: 10, strict: "ignore" }]]}
+    skipHtml disallowedElements={["img"]} components={renderers}
+  >
     {text}
   </Markdown>;
 });

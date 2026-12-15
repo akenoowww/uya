@@ -386,6 +386,12 @@
     cursor: pointer;
   }
   .queue-add:hover { color: var(--uya-accent-text); }
+  .steer-now { color: var(--uya-accent-text); font-weight: 600; }
+  .steer-now:disabled { color: var(--uya-text-muted); cursor: default; }
+  @container composer (max-width: 530px) {
+    .composer-docked-status { flex-wrap: wrap; }
+    .composer-run-title { max-inline-size: calc(100% - 74px); }
+  }
   .uya-approval {
     margin-block: 12px;
     padding: 14px;

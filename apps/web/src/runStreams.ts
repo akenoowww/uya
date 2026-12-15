@@ -101,6 +101,8 @@ export function createRunStreams(
       pending.push(event);
       if (
         event.type === "status"
+        || event.type === "steering"
+        || event.type === "steer"
         || event.type === "approval_request"
         || event.type === "approval_resolved"
         || event.type === "input_request"

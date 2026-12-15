@@ -21,6 +21,7 @@ import type { Bridge } from "./bridge";
 import { modelFailureText } from "./modelRecovery";
 import { CHAT_MODE_META, PermissionMenu } from "./components/AccessModePicker";
 import { currentChatMode, modeForRun } from "./sessionControls";
+import { useSteering } from "./hooks/useSteering";
 import { useWorkbenchState } from "./workbenchContext";
 import { ArtifactCard } from "./components/ArtifactCard";
 import { EFFORT_META, EffortPicker } from "./components/EffortPicker";
@@ -51,6 +52,7 @@ export function RunStatus({ run }: { run: RunSummary | undefined }) {
 }
 
 type GroupedEvent =
+  | { seq: number; type: "steer"; text: string }
   | { seq: number; type: "text" | "thinking"; text: string }
   | { seq: number; type: "tool"; text: string; meta?: ToolMeta }
   | { seq: number; type: "synapse_call"; call: SynapseCallInfo }
@@ -63,6 +65,10 @@ function groupEvents(events: RunEvent[]): GroupedEvent[] {
   const synapseIndexById = new Map<string, number>();
 
   for (const event of events) {
+    if (event.type === "steer") {
+      groups.push({ seq: event.seq, type: "steer", text: event.text });
+      continue;
+    }
     if (event.type === "text" || event.type === "thinking") {
       const last = groups.at(-1);
       if (last?.type === event.type) last.text += event.text;
@@ -357,7 +363,11 @@ export function Transcript({
                   </Badge>
                 )}
               </Group>
-              {groups.map((group) => group.type === "text" ? (
+              {groups.map((group) => group.type === "steer" ? (
+                <Paper key={group.seq} p="8px 11px" className="prompt-turn" style={{ whiteSpace: "pre-wrap" }}>
+                  <strong>Уточнение</strong> · {group.text}
+                </Paper>
+              ) : group.type === "text" ? (
                 <MarkdownView
                   key={group.seq}
                   text={group.text}
@@ -412,7 +422,7 @@ export function Transcript({
           );
         })}
         {run.error && <Text size="xs" c="var(--uya-danger)" mt={8} role="status">{modelFailureText(run)}</Text>}
-        {run.checkpointId && !!run.changedFiles?.length && run.status !== "running" && onRestoreCheckpoint && (
+        {run.changeTracking === "verified" && run.checkpointId && !!run.changedFiles?.length && run.status !== "running" && onRestoreCheckpoint && (
           <Group gap={6} mt={6} px={8} py={4} className="checkpoint-banner">
             <ArrowCounterClockwise size={12} weight="bold" color="var(--muted)" aria-hidden="true" />
             <Text size="11px" c="dimmed">Перед запуском создана контрольная точка</Text>
@@ -645,6 +655,10 @@ export function RunPane({
   }
 
   const attachedCount = contextCount + (hasSelection ? 1 : 0);
+  const [steerError, setSteerError] = useState("");
+  const steering = useSteering(!choosingProject ? last : undefined, bridge, draft, attachedCount > 0,
+    () => { onDraftChange(""); setSteerError(""); input.resetHistory(); inputRef.current?.focus(); }, setSteerError);
+  useEffect(() => setSteerError(""), [lastRun?.id]);
   const canSend = Boolean(
     draft.trim().startsWith("/")
     || ((draft.trim() || attachedCount > 0) && connected && provider?.structured && !busy && !choosingProject),
@@ -891,6 +905,9 @@ export function RunPane({
           </div>
 
           <div className="pane-composer-wrap">
+            {steerError && <Text size="xs" c="red" role="alert">{steerError}</Text>}
+            {steering.available && <button type="button" className="queue-add steer-now" title={steering.title}
+              disabled={!steering.ready} onClick={() => void steering.send()}>{steering.label}</button>}
             {input.suggestions}
             <Paper withBorder radius="md" bg="var(--uya-bg-sidebar)" className="pane-composer-card">
               <form
@@ -905,6 +922,7 @@ export function RunPane({
                 <div className="growable-textarea" data-replicated-value={draft}>
                   <textarea
                     {...input.bindings}
+                    onKeyDown={(event) => { if (!steering.handleKey(event)) input.bindings.onKeyDown(event); }}
                     rows={1}
                     className="pane-input"
                     data-pane-input={id}

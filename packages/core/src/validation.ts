@@ -47,7 +47,7 @@ const broadcastGroupId = text("Broadcast group ID", 100)
 const effortLevel = z.enum(["minimal", "low", "medium", "high", "xhigh", "max"], { error: "Unknown effort level." });
 const executionMode = z.enum(["isolated", "read-only", "agent"], { error: "Unknown execution mode." });
 const approvalDecision = z.union([
-  z.enum(["allow_once", "allow_session", "reject"]),
+  z.enum(["allow_once", "allow_search", "allow_session", "reject"]),
   z.strictObject({ kind: z.enum(["allow_always", "reject_always"]), optionId: text("Approval option ID", 512) }),
 ], { error: "Unknown approval decision." });
 const capabilityDomain = z.enum(
@@ -342,6 +342,7 @@ const rpcParams: { [Method in RpcMethod]: z.ZodType<RpcParams<Method>> } = {
   "runs.deleteConversation": z.object({ id: conversationId, workspacePath: projectPath.nullable() }),
   "runs.renameConversation": z.object({ id: conversationId, workspacePath: projectPath.nullable(), title: text("Conversation title", 120) }),
   "runs.usage": z.object({ days: integer("Usage window in days", 1, Number.MAX_SAFE_INTEGER).optional() }),
+  "runs.steer": z.strictObject({ runId, text: text("Steering message", 8000), restart: z.boolean().optional() }),
   "runs.cancel": z.object({ id: runId }),
   "runs.respondApproval": z.object({
     runId,

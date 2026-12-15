@@ -22,7 +22,16 @@ export interface Usage {
   providerSessionId?: string;
 }
 
+/** Full contents from a completed provider edit. Never persisted in the event stream. */
+export interface ReportedEdit {
+  path: string;
+  before?: string | null;
+  after?: string | null;
+}
+
 export interface AdapterOutput {
+  edited?(edit: ReportedEdit): void;
+  setSteering?(send: ((text: string) => void) | undefined, restart?: boolean): void;
   /** The process can now execute the request, even if its next reply is lost. */
   submitted?(): void;
   /** Progress without a new journal entry, e.g. a throttled stdout chunk. */

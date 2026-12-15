@@ -125,6 +125,7 @@ function rpcHandlers(
     "runs.renameConversation": ({ id, workspacePath: requestedPath, title }) =>
       history.renameConversation(id, requestedPath ?? undefined, title),
     "runs.usage": ({ days }) => history.usage(days),
+    "runs.steer": ({ runId, text, restart }) => runs.steer(runId, text, restart),
     "runs.cancel": ({ id }) => {
       runs.cancel(id);
       return null;

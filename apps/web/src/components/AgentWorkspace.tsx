@@ -3,7 +3,7 @@ import { RunProgress } from "./RunProgress";
 import { pendingApprovalsFor, pendingInputsFor } from "../approvals";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Badge, Button, Group, Loader, Menu, Modal, Text, TextInput, UnstyledButton,
+  Badge, Button, Group, Loader, Menu, Modal, Text, TextInput, UnstyledButton, VisuallyHidden,
 } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
 import {
@@ -33,6 +33,7 @@ import { HintTooltip } from "./Tooltip";
 import { SubagentRequests, SynapseCallCard } from "./SynapseCallCard";
 import { formatBytesCompact, workspaceAttachmentPath } from "../fileAttachments";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
+import { toolActivity } from "../toolActivity";
 import { reviewEntries } from "../editorTabs";
 import {
   conversationKey, formatDurationCompact, shortModelName, workspaceLabel,
@@ -305,17 +306,15 @@ function QuietToolRow({ text, meta, onOpenFile, running }: {
 }) {
   const [opened, setOpened] = useState(false);
   const clipboard = useClipboard({ timeout: 1200 });
-  const message = text.trim();
-  const label = meta?.summary?.trim() || meta?.command?.trim() || meta?.name ||
-    message.split("\n")[0]?.slice(0, 100) || "Действие инструмента";
-  const command = meta?.command?.trim() || (meta?.kind === "shell" && message !== label ? message : "");
-  const output = meta?.output?.trim() || (message !== label && message !== command ? message : "");
-  const expandable = !!(command || output || label.length > 70);
+  const { label, summary, command, output, path, file } = toolActivity(text, meta);
+  const expandable = !!(command || output || summary.length > 70);
   const labelContent = (
     <>
-      <QuietToolIcon kind={meta?.kind ?? "other"} />
-      <span className="activity-label" title={label}>{label}</span>
-      {expandable && <CaretRight size={11} aria-hidden="true" className={opened ? "activity-chevron expanded" : "activity-chevron"} />}
+      <span className="quiet-tool-symbol">
+        <QuietToolIcon kind={meta?.kind ?? "other"} />
+        {expandable && <CaretRight size={12} aria-hidden="true" className={opened ? "activity-chevron expanded" : "activity-chevron"} />}
+      </span>
+      <span className="activity-label" title={summary}>{label}</span>
     </>
   );
 
@@ -323,29 +322,30 @@ function QuietToolRow({ text, meta, onOpenFile, running }: {
     <div className="quiet-tool-row">
       <div className="quiet-tool-head">
         {expandable ? (
-          <UnstyledButton className="quiet-tool-trigger" aria-expanded={opened} onClick={() => setOpened(!opened)}>
+          <UnstyledButton className="quiet-tool-trigger" aria-label={file ? `${label} ${file}` : label}
+            aria-expanded={opened} onClick={() => setOpened(!opened)}>
             {labelContent}
           </UnstyledButton>
         ) : <span className="quiet-tool-trigger">{labelContent}</span>}
-        {meta?.path && (
-          <UnstyledButton className="quiet-file-link" title={meta.path} onClick={() => onOpenFile(meta.path!)}>
-            {workspaceLabel(meta.path)}
+        {path && (
+          <UnstyledButton className="quiet-file-link" title={path} aria-label={`Открыть ${path}`} onClick={() => onOpenFile(path)}>
+            {file}
           </UnstyledButton>
         )}
         {running && meta?.status === "running" && <Loader size={11} aria-label="Выполняется" />}
-        {meta?.status === "done" && <Check size={12} aria-label="Выполнено" color="var(--uya-positive)" />}
+        {meta?.status === "done" && <VisuallyHidden>Выполнено</VisuallyHidden>}
         {meta?.status === "error" && <Text size="xs" c="var(--uya-danger)">Ошибка</Text>}
       </div>
       {opened && expandable && <div className="run-tool-details">
         <div className="run-tool-bar"><span>{command ? "Команда" : "Подробности"}</span>
           <button type="button" title="Копировать" aria-label="Копировать подробности"
-            onClick={() => clipboard.copy([command, output].filter(Boolean).join("\n") || label)}>
+            onClick={() => clipboard.copy([command, output].filter(Boolean).join("\n") || summary)}>
             {clipboard.copied ? <Check size={14} /> : <Copy size={14} />}
           </button>
         </div>
         {command && <pre className="run-command">{command}</pre>}
         {output && <pre>{output}</pre>}
-        {!command && !output && <pre>{label}</pre>}
+        {!command && !output && <pre>{summary}</pre>}
       </div>}
     </div>
   );

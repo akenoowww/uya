@@ -355,7 +355,7 @@ export function AgentSidebar({ hidden = false, onNavigate }: { hidden?: boolean;
                     ) : (
                       <Folder size={15} aria-hidden="true" />
                     )}
-                    <Text size="sm" fw={500} truncate="end" className="safe-truncate">
+                    <Text size="md" truncate="end" className="safe-truncate">
                       {group.label}
                     </Text>
                   </UnstyledButton>
@@ -424,7 +424,10 @@ export function AgentSidebar({ hidden = false, onNavigate }: { hidden?: boolean;
                               <HintTooltip side="right" label={<span className="sidebar-chat-hint">
                                 <strong>{conv.title}</strong>
                                 <span>{[conv.providerName || conv.providerId, conv.model].filter(Boolean).join(" · ")}</span>
-                                <span>{Number.isFinite(conv.lastRunAt) && chatTime.format(conv.lastRunAt)}{waiting ? " · " + waiting : isRunning ? " · В работе" : ""}</span>
+                                <span>
+                                  {Number.isFinite(conv.lastRunAt) && `${chatTime.format(conv.lastRunAt)} · ${formatRelativeAge(conv.lastRunAt)}`}
+                                  {waiting ? " · " + waiting : isRunning ? " · В работе" : ""}
+                                </span>
                               </span>}>
                                 <UnstyledButton
                                   className="sidebar-thread-btn"
@@ -440,18 +443,13 @@ export function AgentSidebar({ hidden = false, onNavigate }: { hidden?: boolean;
                                   }}
                                 >
                                   <Group gap={6} wrap="nowrap" justify="space-between" style={{ width: "100%", minWidth: 0 }}>
-                                    <Text size="sm" fw={isActive ? 550 : undefined} c="inherit" truncate="end" className="safe-truncate" style={{ flex: 1, minWidth: 0 }}>
+                                    <Text size="md" c="inherit" truncate="end" className="safe-truncate" style={{ flex: 1, minWidth: 0 }}>
                                       {conv.title}
                                     </Text>
-                                    <Group gap={5} wrap="nowrap" style={{ flexShrink: 0 }}>
-                                      {waiting ? (
-                                        <ShieldCheck size={15} weight="duotone" color="var(--uya-warning)" role="img"
-                                          aria-label={waiting} alt={waiting} />
-                                      ) : isRunning && <span className="mini-dot running" title="Выполняется" />}
-                                      <Text size="xs" c="dimmed" className="sidebar-thread-age">
-                                        {formatRelativeAge(conv.lastRunAt)}
-                                      </Text>
-                                    </Group>
+                                    {waiting ? (
+                                      <ShieldCheck size={15} weight="duotone" color="var(--uya-warning)" role="img"
+                                        aria-label={waiting} style={{ flexShrink: 0 }} />
+                                    ) : isRunning && <span className="mini-dot running" role="img" aria-label="В работе" />}
                                   </Group>
                                 </UnstyledButton>
                               </HintTooltip>

@@ -1,6 +1,14 @@
 import { Checkbox, Combobox, createTheme, defaultVariantColorsResolver, Radio, Select, Table, TextInput } from "@mantine/core";
 import type { CSSVariablesResolver, MantineColorsTuple, VariantColorsResolver } from "@mantine/core";
 
+// The new-chat composer sits near the middle of the window. Limit floating content
+// to the remaining space on its chosen side, including when the window is resized.
+const fitToWindow = {
+  flip: { padding: 10 },
+  shift: { padding: 10 },
+  size: { padding: 10 },
+};
+
 /**
  * Pure neutral charcoal ramp calibrated to Mantine's dark-mode semantic slots:
  * 0: primary text, 1: secondary text, 2: dimmed, 3: placeholder,
@@ -106,6 +114,14 @@ const uyaVariantColorResolver: VariantColorsResolver = (input) => {
     };
   }
   if (input.color === "ink") {
+    if (input.variant === "outline" || input.variant === "transparent") {
+      return {
+        ...defaultResolved,
+        color: "var(--uya-accent-text)",
+        hoverColor: "var(--uya-text-primary)",
+        border: input.variant === "outline" ? "1px solid var(--uya-accent-border)" : "1px solid transparent",
+      };
+    }
     if (input.variant === "filled") {
       return {
         ...defaultResolved,
@@ -284,9 +300,14 @@ export const uyaTheme = createTheme({
         radius: "md",
         shadow: "lg",
         withinPortal: true,
+        middlewares: fitToWindow,
+        preventPositionChangeWhenVisible: false,
       },
       styles: {
         dropdown: {
+          overflowY: "auto",
+          overscrollBehavior: "contain",
+          scrollbarWidth: "thin",
           backgroundColor: "var(--uya-bg-elevated)",
           borderColor: "var(--uya-border-default)",
           boxShadow: "var(--uya-shadow-popover)",
@@ -326,18 +347,23 @@ export const uyaTheme = createTheme({
     },
     Tooltip: {
       defaultProps: {
-        openDelay: 380,
+        openDelay: 340,
         closeDelay: 80,
+        middlewares: { flip: { padding: 8, fallbackAxisSideDirection: "start" } },
         withArrow: false,
         offset: 6,
       },
       styles: {
         tooltip: {
-          backgroundColor: "var(--uya-bg-control)",
-          border: "1px solid var(--uya-border-default)",
+          backgroundColor: "var(--uya-bg-elevated)",
+          border: "1px solid var(--uya-border-subtle)",
           color: "var(--uya-text-primary)",
           fontSize: "var(--uya-text-xs)",
-          padding: "4px 8px",
+          padding: "5px 9px",
+          borderRadius: "7px",
+          width: "max-content",
+          maxWidth: "min(22rem, calc(100vw - 20px))",
+          overflowWrap: "anywhere",
           boxShadow: "var(--uya-shadow-tooltip)",
         },
       },
@@ -383,6 +409,9 @@ export const uyaTheme = createTheme({
           color: "var(--uya-text-primary)",
         },
       },
+    },
+    HoverCard: {
+      defaultProps: { middlewares: fitToWindow, preventPositionChangeWhenVisible: false },
     },
     Popover: {
       defaultProps: {

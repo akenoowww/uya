@@ -92,6 +92,26 @@ test("summarizes complete conversations by workspace and filters by any matching
   });
 });
 
+test("pages a conversation by a scoped cursor, including equal timestamps and concurrent inserts", () => {
+  withHistory((history) => {
+    const id = "paged";
+    for (let i = 0; i < 26; i++) {
+      addRun(history, { id: "turn-" + i, conversationId: id, startedAt: Math.floor(i / 4) }, project);
+    }
+    const page = (before?: string) => history.conversation(id, project, 12, false, before).map(({ run }) => run.id);
+    const recent = page();
+    expect(recent).toHaveLength(12);
+    addRun(history, { id: "new", conversationId: id, startedAt: 12 }, project);
+    const middle = page(recent[0]);
+    const first = page(middle[0]);
+    expect([...first, ...middle, ...recent]).toEqual(Array.from({ length: 26 }, (_, i) => "turn-" + i));
+    expect(page(first[0])).toEqual([]);
+    addRun(history, { id: "foreign", conversationId: id, startedAt: 10 }, otherProject);
+    addRun(history, { id: "different", conversationId: "another", startedAt: 10 }, project);
+    for (const cursor of ["unknown", "foreign", "different"]) expect(page(cursor)).toEqual([]);
+  });
+});
+
 test("forks through the selected run and rewrites run IDs in persisted events", () => {
   withHistory((history, filepath) => {
     const conversationId = "source";
@@ -114,9 +134,9 @@ test("forks through the selected run and rewrites run IDs in persisted events", 
       const copy = fork.runs[index]!;
       expect(copy.run.id).toMatch(/^[a-f0-9-]{36}$/);
       expect(copy.run.id).not.toBe(original.id);
-      expect(copy.run).toEqual({ ...history.summary(original.id)!, id: copy.run.id, conversationId: fork.conversationId });
+      expect(copy.run).toEqual({ ...history.summary(original.id)!, id: copy.run.id, conversationId: fork.conversationId, forkedFromRunId: original.id });
       expect(copy.events).toEqual(history.events(original.id).map((event) => event.type === "status"
-        ? { ...event, runId: copy.run.id, run: { ...event.run, id: copy.run.id, conversationId: fork.conversationId } }
+        ? { ...event, runId: copy.run.id, run: { ...event.run, id: copy.run.id, conversationId: fork.conversationId, forkedFromRunId: original.id } }
         : { ...event, runId: copy.run.id }));
     }
     expect(history.conversation(fork.conversationId, project, 10)).toEqual(fork.runs);
@@ -130,6 +150,29 @@ test("forks through the selected run and rewrites run IDs in persisted events", 
     expect(db.query("SELECT json_extract(input, '$.conversationId') AS conversationId FROM runs WHERE id = ?").get(firstCloneId))
       .toEqual({ conversationId: fork.conversationId });
     expect(db.query("SELECT run_id FROM raw_events").all()).toEqual([{ run_id: second.id }]);
+  });
+});
+
+test("conversation usage includes earlier pages, scopes by workspace and never bills a fork twice", () => {
+  withHistory((history) => {
+    const conversationId = "long-chat";
+    const startedAt = Date.now();
+    for (let i = 0; i < 27; i++) addRun(history, {
+      id: "run" + i, conversationId, startedAt, inputTokens: 100, cachedInputTokens: 10, outputTokens: 15,
+      providerSessionId: "session-from-source", checkpointId: "source-checkpoint", estimatedCostUsd: 0.25,
+    }, project);
+    addRun(history, { id: "other", conversationId, startedAt, inputTokens: 2 }, otherProject);
+    addRun(history, { id: "missing", conversationId, startedAt }, project);
+    expect(history.conversationUsage(conversationId, project)).toEqual({
+      runs: 28, measured: 27, priced: 27, amount: 6.75, input: 2700, cached: 270, output: 405, total: 3105,
+    });
+    expect(history.conversationUsage(conversationId, otherProject)).toMatchObject({ total: 2, runs: 1 });
+    expect(history.conversationUsage(conversationId, undefined)).toMatchObject({ total: 0, runs: 0 });
+    const fork = history.forkConversation(conversationId, project);
+    expect(history.usage().totalRuns).toBe(29);
+    expect(fork.runs[0].run.providerSessionId).toBeUndefined();
+    expect(fork.runs[0].run.checkpointId).toBeUndefined();
+    expect(history.conversationUsage(fork.conversationId, project)).toMatchObject({ runs: 0, total: 0 });
   });
 });
 

@@ -42,9 +42,9 @@
   }
   .ut-board svg { flex-shrink: 0; font-size: var(--uya-text-lg); vertical-align: middle; }
   .ut-board button:has(> svg:only-child) { padding-inline: 9px; }
-  .ut-board button:hover:not(:disabled) { background: var(--uya-bg-hover); border-color: var(--uya-border-strong); }
+  .ut-board button:hover:not(:disabled) { color: var(--uya-text-primary); background: var(--uya-bg-hover); border-color: var(--uya-border-strong); }
   .ut-board button.ut-primary { background: var(--uya-action-bg); color: var(--uya-action-fg); border-color: transparent; }
-  .ut-board button.ut-primary:hover:not(:disabled) { background: var(--uya-action-bg-hover); }
+  .ut-board button.ut-primary:hover:not(:disabled) { color: var(--uya-action-fg); background: var(--uya-action-bg-hover); }
   .ut-board button.ut-danger {
     color: color-mix(in oklab, var(--uya-danger) 85%, var(--uya-text-primary));
     background: color-mix(in oklab, var(--uya-danger) 12%, var(--uya-bg-elevated));
@@ -197,6 +197,9 @@
   .ut-split label:not(.mantine-Checkbox-label) { display: flex; flex-flow: column; gap: 6px; font-size: var(--uya-text-xs); font-weight: 500; }
   .ut-split :where(input:not([type="checkbox"]):not([type="radio"]), textarea, select) { font-size: var(--uya-text-sm); font-weight: 400; }
   .ut-split textarea { resize: vertical; min-height: 80px; }
+  @media (min-height: 650px) and (min-width: 1000px) {
+    .ut-form .ut-split > section:first-child textarea { min-height: clamp(12rem, 35dvh, 24rem); }
+  }
   .ut-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); grid-auto-flow: row; gap: 10px; align-items: end; }
   .ut-check { align-self: center; min-height: 36px; display: flex; align-items: center; }
   .ut-split .ut-row :is(select, input) { flex: 1; }

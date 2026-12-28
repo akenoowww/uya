@@ -49,14 +49,22 @@ const test = base.extend<{ app: { button: (name: string) => Locator; project: st
             metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
             transformCallback(callback: unknown) { callbacks.set(++next, callback); return next; },
             unregisterCallback(id: number) { callbacks.delete(id); },
-            async invoke(command: string, args: { event: string; handler: number }) {
+            async invoke(command: string, args: { event?: string; handler?: number; request?: { method: string; params: unknown } }) {
               switch (command) {
                 case "get_core_connection": return { token, port };
                 case "get_app_update_info": return { version: "test", enabled: false };
                 case "select_workspace": case "prepare_recent_workspace": return project;
                 case "list_recent_workspaces": return [project];
+                case "run_control": {
+                  const res = await fetch("http://127.0.0.1:" + port + "/rpc", {
+                    method: "POST",
+                    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+                    body: JSON.stringify({ jsonrpc: "2.0", id: ++next, method: args.request?.method, params: args.request?.params }),
+                  });
+                  return res.json();
+                }
                 case "plugin:event|listen":
-                  if (args.event === "tauri://close-requested") {
+                  if (args.event === "tauri://close-requested" && args.handler !== undefined) {
                     window.addEventListener("test-close", () => callbacks.get(args.handler)({ event: args.event, id: 1 }));
                   }
                   return ++next;
@@ -107,7 +115,8 @@ test("autopilot shows its full reply and returns to the task without replacing t
   await button("Закрыть студию").click();
   await expect(composer).toHaveValue("unsent draft");
   await button("Новый чат").click();
-  await button("Продолжить правку").click();
+  await expect(composer).toHaveValue("");
+  await page.getByRole("complementary", { name: "Проекты и задачи" }).getByRole("button", { name: /unsent draft/ }).click();
   await expect(composer).toHaveValue("unsent draft");
 });
 

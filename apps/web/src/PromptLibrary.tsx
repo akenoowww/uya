@@ -11,6 +11,7 @@ interface PromptLibraryProps {
   api: RpcCall;
   onUse(prompt: RenderedPrompt): void;
   refreshKey?: number;
+  onEditing?(editing: boolean): void;
 }
 
 type SourceDraft = {
@@ -31,7 +32,7 @@ const ROUTING_MODE_LABELS = {
 
 const blankPrompt = "---\ntitle: Новый шаблон\neffort: medium\nvariables:\n  topic: \"этот проект\"\n---\n\nПодготовь краткую сводку по {{topic}}.\n";
 
-function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps) {
+function PromptLibraryView({ root, api, onUse, refreshKey, onEditing }: PromptLibraryProps) {
   const [prompts, setPrompts] = useState<PromptSummary[] | null>(null);
   const [choice, setChoice] = useState("");
   const [document, setDocument] = useState<PromptDocument | null>(null);
@@ -43,6 +44,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
     store.setState({ promptDirty: editing });
     return () => { store.setState({ promptDirty: false }); };
   }, [store, editing]);
+  useEffect(() => { onEditing?.(editing); }, [editing, onEditing]);
   const [busy, setBusy] = useState(false);
   const [listError, setListError] = useState("");
   const [documentError, setDocumentError] = useState("");
@@ -190,7 +192,7 @@ function PromptLibraryView({ root, api, onUse, refreshKey }: PromptLibraryProps)
                 prompts ? (
                   <Stack align="center" gap="xs" py="xl">
                     <BookOpen size={22} weight="duotone" color="var(--uya-text-muted)" />
-                    <Text size="xs" c="dimmed">Шаблонов пока нет</Text>
+                    <Text size="xs" c="dimmed">Шаблонов пока нет. Нажмите «+», чтобы создать первый.</Text>
                   </Stack>
                 ) : (
                   <Group gap={6} role="status">

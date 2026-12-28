@@ -10,6 +10,43 @@ interface SessionBuffer {
 
 const sessions = new Map<string, SessionBuffer>();
 
+/** ConPTY can ask xterm for a cursor report before pty_open resolves. Dropping
+ * the early reply blocks the Windows CLI at startup. Drain in arrival order,
+ * and discard any pending writes when this particular PTY closes. */
+export function terminalInput(
+  send: (id: string, data: string) => Promise<void>,
+  report: (error: unknown) => void,
+) {
+  let id: string | undefined;
+  let ended = false;
+  let queued: string[] = [];
+  let writes = Promise.resolve();
+  function write(data: string) {
+    if (ended || !data) return;
+    if (id === undefined) {
+      queued.push(data);
+      return;
+    }
+    const sessionId = id;
+    writes = writes.then(() => ended ? undefined : send(sessionId, data)).catch((error) => {
+      if (!ended) report(error);
+    });
+  }
+  return {
+    write,
+    start(sessionId: string) {
+      if (ended || id !== undefined) return;
+      id = sessionId;
+      queued.forEach(write);
+      queued = [];
+    },
+    end() {
+      ended = true;
+      queued = [];
+    },
+  };
+}
+
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_ESCAPE, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }

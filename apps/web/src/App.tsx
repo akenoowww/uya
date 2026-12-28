@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
-import { ActionIcon, Group, MantineProvider, Select, Text, Tooltip } from "@mantine/core";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { ActionIcon, Center, Drawer, Group, Loader, MantineProvider, Select, Text, Tooltip } from "@mantine/core";
 import { ArrowsOutSimple, CaretRight, TerminalWindow, X } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
 import { useMediaQuery } from "@mantine/hooks";
-import { COMPACT_TERMINAL_QUERY } from "./workbenchStore";
+import { COMPACT_TERMINAL_QUERY, NARROW_WINDOW } from "./workbenchStore";
 import { AppUpdateDialog, useAppUpdate } from "./AppUpdate";
 import { AgentSidebar } from "./components/AgentSidebar";
 import { AgentTitlebar } from "./components/AgentTitlebar";
@@ -11,6 +11,7 @@ import { AgentWorkspace } from "./components/AgentWorkspace";
 import { CommandPalette, openCommandPalette, toggleCommandPalette } from "./components/CommandPalette";
 import { HandoffModal } from "./components/HandoffModal";
 import { QuickOpenModal } from "./components/QuickOpenModal";
+import { AgentPromptLibrary } from "./components/PromptStarters";
 import { RightInspector } from "./components/RightInspector";
 import { UnifiedComposer } from "./components/UnifiedComposer";
 import { WorkbenchToasts } from "./components/WorkbenchToasts";
@@ -18,15 +19,16 @@ import { Composer } from "./Composer";
 import { useProtectEditorDrafts } from "./editorDrafts";
 import { uyaCssVariablesResolver, uyaTheme } from "./mantineTheme";
 import { useWorkbenchShortcuts } from "./shortcuts";
-import { TerminalPanel } from "./TerminalPanel";
+import { TerminalPanel } from "./LazyTerminalPanel";
 import { useColorScheme } from "./theme";
 import { ActivityRail, WorkbenchDialogs, WorkbenchSidebar, WorkbenchStatus, WorkbenchTitlebar } from "./WorkbenchChrome";
 import { StudioHost } from "./studio/StudioHost";
 import { WorkbenchConnection } from "./WorkbenchConnection";
-import { WorkbenchDock } from "./WorkbenchDock";
 import { WindowCloseGuard } from "./WindowCloseGuard";
 import { createWorkbench } from "./workbench";
 import { WorkbenchContext, useTopModal, useWorkbench, useWorkbenchState } from "./workbenchContext";
+
+const WorkbenchDock = lazy(() => import("./WorkbenchDock").then((module) => ({ default: module.WorkbenchDock })));
 
 function QuickOpenHost({ opened, onClose }: { opened: boolean; onClose: () => void }) {
   const { openFileInApp } = useWorkbench();
@@ -141,15 +143,25 @@ function WorkbenchShell({
 }: {
   update: ReturnType<typeof useAppUpdate>;
 }) {
-  const { uiMode, leftSidebarOpen, terminalOpen, agentSidebarWidth } = useWorkbenchState(useShallow((state) => ({
+  const { store, closeRightSidePane } = useWorkbench();
+  const { uiMode, leftSidebarOpen, mobileSidebarOpen, terminalOpen, rightPanelOpen, agentSidebarWidth } = useWorkbenchState(useShallow((state) => ({
     uiMode: state.uiMode,
     leftSidebarOpen: state.leftSidebarOpen,
+    mobileSidebarOpen: state.mobileSidebarOpen,
+    rightPanelOpen: state.rightPanelOpen,
     terminalOpen: state.terminalOpen,
     agentSidebarWidth: state.agentSidebarWidth,
   })));
-  const compact = useMediaQuery(COMPACT_TERMINAL_QUERY);
+  const compact = useMediaQuery(COMPACT_TERMINAL_QUERY, undefined, { getInitialValueInEffect: false });
+  const narrow = useMediaQuery(NARROW_WINDOW, undefined, { getInitialValueInEffect: false });
+  const closeNavigation = () => store.setState({ mobileSidebarOpen: false });
   const compactTerminal = terminalOpen && Boolean(compact);
   const classic = uiMode === "classic";
+  const showInspector = terminalOpen || rightPanelOpen;
+  const floatNavigation = !classic && (narrow || (compact && showInspector));
+  useEffect(() => {
+    if (mobileSidebarOpen && !floatNavigation) store.setState({ mobileSidebarOpen: false });
+  }, [mobileSidebarOpen, floatNavigation, store]);
   const restart = update.pendingVersion ? () => void update.restart() : undefined;
 
   if (classic) {
@@ -160,7 +172,9 @@ function WorkbenchShell({
           <ActivityRail />
           <WorkbenchSidebar hidden={compactTerminal} />
           <main className="workbench">
-            <WorkbenchDock />
+            <Suspense fallback={<Center className="dock-host" role="status" aria-label="Загрузка рабочей области"><Loader size="sm" /></Center>}>
+              <WorkbenchDock />
+            </Suspense>
             <Composer />
           </main>
           <WorkspaceTerminalPanel />
@@ -176,13 +190,20 @@ function WorkbenchShell({
       data-terminal-open={terminalOpen}
       style={{ "--agent-rail-width": `${agentSidebarWidth}px` } as CSSProperties}
     >
-      <div className="agent-main-column">
-        <AgentTitlebar sidebarVisible={leftSidebarOpen && !compactTerminal} onOpenPalette={openCommandPalette} onRestartToUpdate={restart} />
+      <div className="agent-main-column" inert={Boolean(narrow && showInspector)}>
+        <AgentTitlebar sidebarVisible={leftSidebarOpen && !floatNavigation} onOpenPalette={openCommandPalette} onRestartToUpdate={restart} />
         <div className="agent-body">
-          {leftSidebarOpen && <AgentSidebar hidden={compactTerminal} />}
+          {floatNavigation ? (
+            <Drawer opened={mobileSidebarOpen} onClose={closeNavigation} title="Uya" size="min(19rem, 88vw)"
+              padding={0} className="mobile-navigation" closeButtonProps={{ "aria-label": "Закрыть боковую панель" }}>
+              <AgentSidebar onNavigate={closeNavigation} />
+            </Drawer>
+          ) : leftSidebarOpen && <AgentSidebar />}
           <AgentWorkspace><UnifiedComposer /></AgentWorkspace>
         </div>
       </div>
+      {narrow && showInspector && <button type="button" className="inspector-backdrop"
+        onClick={closeRightSidePane} aria-label="Вернуться к чату" />}
       <RightInspector />
     </div>
   );
@@ -210,6 +231,7 @@ export function App() {
         <WorkbenchShell update={update} />
         <WorkbenchDialogs />
         <HandoffHost />
+        <AgentPromptLibrary />
         <QuickOpenHost opened={quickOpen} onClose={() => setQuickOpen(false)} />
         <CommandPalette
           onOpenQuickOpen={() => setQuickOpen(true)}

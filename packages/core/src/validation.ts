@@ -41,7 +41,10 @@ const conversationId = text("Conversation ID", 100)
   .regex(/^[A-Za-z0-9_-]+$/, { error: "Invalid conversation ID." });
 const broadcastGroupId = text("Broadcast group ID", 100)
   .regex(/^[A-Za-z0-9_-]+$/, { error: "Invalid broadcast group ID." });
-const approvalDecision = z.enum(["allow_once", "allow_session", "reject"], { error: "Unknown approval decision." });
+const approvalDecision = z.union([
+  z.enum(["allow_once", "allow_search", "allow_session", "reject"]),
+  z.strictObject({ kind: z.enum(["allow_always", "reject_always"]), optionId: text("Approval option ID", 512) }),
+], { error: "Unknown approval decision." });
 const capabilityOutputKind = z.enum(
   ["text", "json", "audio", "image", "video", "file"],
   { error: "Unknown capability output kind." },
@@ -152,6 +155,10 @@ const runInput = z.object({
   model: modelName.optional(),
   effort: effortLevel.optional(),
   accessMode: executionMode.optional(),
+  approvalPolicy: z.enum(["ask", "accept-edits", "auto", "allow-all"]).optional(),
+  cliAgent: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}$/, "Invalid CLI agent name.").optional(),
+  planMode: z.boolean().optional(),
+  nativeCommand: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}$/).optional(),
   includeWorkspaceMap: z.boolean({ error: "Include workspace map must be a boolean." }).optional(),
   activeFilePath: filePath.optional(),
   arenaId: entityId("Arena ID").optional(),
@@ -316,24 +323,32 @@ const rpcParams: { [Method in RpcMethod]: z.ZodType<RpcParams<Method>> } = {
   ...inspectorSchemas, ...integrationSchemas, ...taskSchemas, ...studioSchemas,
   "app.activity": z.strictObject({}),
   "providers.list": z.object({ refresh: z.boolean({ error: "Refresh must be a boolean." }).optional() }),
+  "providers.catalog": z.object({ providerId, workspacePath: projectPath }),
   "providers.add": customProvider,
   "providers.update": customProvider.extend({ id: providerId }),
   "providers.remove": z.object({ id: providerId }),
   "runs.start": runInput,
   "runs.get": z.object({ id: runId }),
   "runs.list": historyList,
-  "runs.conversation": z.object({ id: conversationId, workspacePath: projectPath.nullable() }),
+  "runs.conversation": z.object({ id: conversationId, workspacePath: projectPath.nullable(), beforeRunId: runId.optional() }),
+  "runs.conversationUsage": z.object({ id: conversationId, workspacePath: projectPath.nullable() }),
   "runs.conversations": historyList,
   "runs.fork": z.object({ conversationId, workspacePath: projectPath.nullable(), upToRunId: runId.optional() }),
   "runs.delete": z.object({ id: runId }),
   "runs.deleteConversation": z.object({ id: conversationId, workspacePath: projectPath.nullable() }),
   "runs.renameConversation": z.object({ id: conversationId, workspacePath: projectPath.nullable(), title: text("Conversation title", 120) }),
   "runs.usage": z.object({ days: integer("Usage window in days", 1, Number.MAX_SAFE_INTEGER).optional() }),
+  "runs.steer": z.strictObject({ runId, text: text("Steering message", 8000), restart: z.boolean().optional() }),
   "runs.cancel": z.object({ id: runId }),
   "runs.respondApproval": z.object({
     runId,
     requestId: entityId("Approval request ID"),
     decision: approvalDecision,
+  }),
+  "runs.respondInput": z.object({
+    runId,
+    requestId: entityId("Agent question ID"),
+    answers: z.array(z.array(z.string().min(1).max(4096)).min(1).max(12)).min(1).max(8).nullable(),
   }),
   "runs.closeSession": z.object({
     conversationId,

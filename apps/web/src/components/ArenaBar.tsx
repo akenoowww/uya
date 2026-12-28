@@ -77,17 +77,20 @@ export function ArenaBar({
   onInspectFile: (arenaId: string, slotId: string, path: string, label: string) => void;
   onVerifySlot: (arenaId: string, slotId: string, command: string) => void;
   onApplySlot: (arenaId: string, slotId: string, mode: "workspace" | "branch", branchName?: string) => Promise<void>;
-  onDiscard: (arenaId: string) => Promise<void>;
+  onDiscard: (arenaId: string) => void;
   onJudgePatches: () => void;
 }) {
   const bridge = useOptionalBridge();
   const [expanded, setExpanded] = useState(true);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [pruning, setPruning] = useState(false);
   const [health, setHealth] = useState<ArenaWorktreeHealth | null>(null);
-  const [verifyCmd, setVerifyCmd] = useState(() => verifyPresets[0]?.command ?? "bun run typecheck");
-  const defaultVerifyCommand = verifyCmd.trim() || verifyPresets[0]?.command || "bun run typecheck";
+  const [customCommand, setVerifyCmd] = useState<string>();
+  const verifyCmd = customCommand ?? verifyPresets[0]?.command ?? "";
+  const defaultVerifyCommand = verifyCmd.trim();
+  const busy = Boolean(busyAction) || arena.slots.some((slot) => slot.status === "running" || slot.verify?.status === "running");
+  const canVerify = (slot: ArenaSlot) => Boolean(defaultVerifyCommand) && !busyAction
+    && !["running", "applied", "discarded"].includes(slot.status) && slot.verify?.status !== "running";
   const slotsWithChanges = arena.slots.filter((slot) => slot.filesChanged > 0);
   const slotSignature = arena.slots.map((slot) => `${slot.id}:${slot.status}:${slot.filesChanged}`).join("|");
 
@@ -127,17 +130,17 @@ export function ArenaBar({
             size="xs"
             variant="subtle"
             color="gray"
-            aria-label={expanded ? "Свернуть арену веток" : "Развернуть арену веток"}
+            aria-label={expanded ? "Свернуть сравнение" : "Развернуть сравнение"}
             aria-expanded={expanded}
             onClick={() => setExpanded((current) => !current)}
           >
             {expanded ? <CaretDown size={12} weight="bold" /> : <CaretRight size={12} weight="bold" />}
           </ActionIcon>
           <Badge size="xs" variant="light" color="teal" leftSection={<GitBranch size={11} weight="duotone" />}>
-            Арена веток ({arena.slots.length})
+            Изолированные ветки ({arena.slots.length})
           </Badge>
-          <Text size="xs" c="dimmed" truncate="end" maw={260} title={arena.prompt}>
-            база {arena.baseBranch} · {arena.baseCommit.slice(0, 7)}
+          <Text fz="var(--uya-text-2xs)" c="dimmed" truncate="end" maw={260} title={arena.prompt}>
+            от {arena.baseBranch} · {arena.baseCommit.slice(0, 7)}
           </Text>
           {showHealthBadge && health && (
             <Badge
@@ -159,7 +162,7 @@ export function ArenaBar({
               variant="light"
               color="orange"
               loading={pruning}
-              disabled={busyAction !== null}
+              disabled={busy}
               leftSection={<Broom size={12} weight="duotone" />}
               title={`Освободить ${formatBytesCompact(health.orphanedBytes)} от неактивных изолированных веток`}
               onClick={() => {
@@ -177,45 +180,22 @@ export function ArenaBar({
             size="compact-xs"
             variant="light"
             color="brand"
-            disabled={slotsWithChanges.length < 2}
+            disabled={busy || slotsWithChanges.length < 2}
             leftSection={<Scales size={12} weight="duotone" />}
             onClick={onJudgePatches}
           >
-            Сравнить патчи
+            Сравнить изменения
           </Button>
-          {confirmDiscard ? (
-            <Group gap={4} wrap="nowrap">
-              <Button
-                size="compact-xs"
-                variant="light"
-                color="red"
-                loading={busyAction === "discard"}
-                onClick={() => {
-                  setBusyAction("discard");
-                  void onDiscard(arena.id).finally(() => {
-                    setBusyAction(null);
-                    setConfirmDiscard(false);
-                    void refreshHealth();
-                  });
-                }}
-              >
-                Подтвердить сброс
-              </Button>
-              <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setConfirmDiscard(false)}>
-                Отмена
-              </Button>
-            </Group>
-          ) : (
-            <Button
-              size="compact-xs"
-              variant="subtle"
-              color="red"
-              leftSection={<Trash size={12} />}
-              onClick={() => setConfirmDiscard(true)}
-            >
-              Сбросить арену
-            </Button>
-          )}
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="red"
+            disabled={busy}
+            leftSection={<Trash size={12} />}
+            onClick={() => onDiscard(arena.id)}
+          >
+            Сбросить
+          </Button>
         </Group>
       </Group>
 
@@ -225,7 +205,7 @@ export function ArenaBar({
             <TextInput
               size="xs"
               style={{ flex: "1 1 160px", maxWidth: 260 }}
-              aria-label="Команда проверки арены"
+              aria-label="Команда проверки вариантов"
               placeholder="Команда проверки (например, bun test)"
               value={verifyCmd}
               onChange={(event) => setVerifyCmd(event.currentTarget.value)}
@@ -246,13 +226,14 @@ export function ArenaBar({
               variant="subtle"
               color="teal"
               leftSection={<Play size={11} weight="fill" />}
+              disabled={!arena.slots.some(canVerify)}
               onClick={() => {
                 for (const slot of arena.slots) {
-                  if (slot.status !== "running") onVerifySlot(arena.id, slot.id, defaultVerifyCommand);
+                  if (canVerify(slot)) onVerifySlot(arena.id, slot.id, defaultVerifyCommand);
                 }
               }}
             >
-              Проверить все слоты
+              Проверить готовые
             </Button>
           </Group>
 
@@ -344,7 +325,7 @@ export function ArenaBar({
                       size="compact-xs"
                       variant="subtle"
                       color="gray"
-                      disabled={slot.status === "running" || verifyStatus === "running"}
+                      disabled={!canVerify(slot)}
                       leftSection={<Play size={11} weight="fill" />}
                       onClick={() => onVerifySlot(arena.id, slot.id, defaultVerifyCommand)}
                     >
@@ -358,9 +339,9 @@ export function ArenaBar({
                           variant="filled"
                           color="ink"
                           loading={isApplying}
-                          disabled={slot.filesChanged === 0 || slot.status === "running"}
+                          disabled={slot.filesChanged === 0 || busy}
                         >
-                          Применить победителя
+                          Применить
                         </Button>
                       </Menu.Target>
                       <Menu.Dropdown>

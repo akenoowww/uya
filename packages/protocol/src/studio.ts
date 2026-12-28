@@ -1,4 +1,4 @@
-import type { ApprovalRequest, RunStatus, RunSummary } from "./index";
+import type { AgentInputRequest, ApprovalRequest, RunStatus, RunSummary } from "./index";
 
 export interface ProjectNotes {
   architecture: string;
@@ -28,6 +28,7 @@ export interface AgentActivity {
   errorCode?: RunSummary["errorCode"];
   tool?: string;
   approvals: ApprovalRequest[];
+  inputs?: AgentInputRequest[];
 }
 
 export interface StudioRpc {

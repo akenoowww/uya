@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   ActionIcon, Badge, Box, Button, Group, Indicator, Kbd, Loader, Menu, Modal,
   Stack, Text, UnstyledButton,
 } from "@mantine/core";
 import {
   BookOpen, Brain, ChartBar, Check, ClockCounterClockwise, ColumnsPlusRight,
-  Files, GearSix, GitBranch, Keyboard, MagnifyingGlass,
-  TerminalWindow,
+  Files, GearSix, GitBranch, Keyboard, MagnifyingGlass, TerminalWindow,
 } from "@phosphor-icons/react";
 import { isTauri } from "@tauri-apps/api/core";
 import type { GitBranch as GitBranchInfo } from "@ide/protocol";
@@ -20,7 +19,6 @@ import { TeamModal } from "./components/TeamModal";
 import { HintTooltip } from "./components/Tooltip";
 import { VerifyPopover } from "./components/VerifyPopover";
 import { GitPanel } from "./GitPanel";
-import { HistoryPanel } from "./HistoryPanel";
 import { ProjectExplorer } from "./ProjectExplorer";
 import { Transcript } from "./RunPane";
 import { SearchPanel } from "./SearchPanel";
@@ -32,6 +30,7 @@ import { useTopModal, useWorkbench, useWorkbenchState } from "./workbenchContext
 import { unavailable } from "./workbenchStore";
 
 const SIDEBAR_WIDTH_KEY = "uya:sidebar-width:v1";
+const HistoryPanel = lazy(() => import("./HistoryPanel").then((module) => ({ default: module.HistoryPanel })));
 
 function loadSidebarWidth(): number {
   try {
@@ -360,7 +359,7 @@ export function WorkbenchSidebar({ hidden = false }: { hidden?: boolean }) {
             ? <WorkspaceSearch />
             : sidebar === "git"
               ? <WorkspaceGit />
-              : <HistoryPanel />}
+              : <Suspense fallback={<Loader size="sm" m="md" aria-label="Загрузка истории" />}><HistoryPanel /></Suspense>}
       </div>
       <div
         className="sidebar-resizer"
@@ -509,11 +508,12 @@ export function WorkbenchDialogs() {
   const [judgeOpen, setJudgeOpen] = useState(false);
   const [synapseOpen, setSynapseOpen] = useState(false);
   const [synapseTab, setSynapseTab] = useState<SynapseModalTab>("matrix");
-  const [teamOpen, setTeamOpen] = useState(false);
+  const [roster, setRoster] = useState<"team" | "race" | null>(null);
+  useTopModal(Boolean(historyRunId));
   useTopModal(Boolean(confirmRequest));
   useTopModal(judgeOpen);
   useTopModal(synapseOpen);
-  useTopModal(teamOpen);
+  useTopModal(roster !== null);
   const { providers, rules, rpc, workspacePath, lastBroadcastRunIds, details, activeArena } = useWorkbenchState(useShallow((state) => ({
     providers: state.providers,
     rules: state.rules,
@@ -549,7 +549,7 @@ export function WorkbenchDialogs() {
   }, [synapseDialog]);
 
   useEffect(() => {
-    teamDialog.current = () => setTeamOpen(true);
+    teamDialog.current = setRoster;
     return () => { teamDialog.current = null; };
   }, [teamDialog]);
 
@@ -557,7 +557,7 @@ export function WorkbenchDialogs() {
     <>
       {historyRunId && <RunHistoryDialog key={historyRunId} id={historyRunId} />}
       <SettingsDialog controls={settings} providers={providers} rules={rules} rpc={rpc} onRefresh={core.refreshProviders} onRules={setRules} />
-      <TeamModal opened={teamOpen} onClose={() => setTeamOpen(false)} />
+      <TeamModal opened={roster !== null} race={roster === "race"} onClose={() => setRoster(null)} />
       <SynapseModal
         opened={synapseOpen}
         initialTab={synapseTab}
@@ -582,15 +582,21 @@ export function WorkbenchDialogs() {
         title={confirmRequest.title}
         size="sm"
       >
-        <Text size="xs" c="dimmed" mb="md">
+        <Text size="sm" c="dimmed" mb="md" style={{ overflowWrap: "anywhere" }}>
           {confirmRequest.description}
         </Text>
         <Group justify="flex-end" gap="xs">
-          <Button variant="default" onClick={() => setConfirmRequest(null)} autoFocus>
+          <Button variant="default" onClick={() => setConfirmRequest(null)} autoFocus data-autofocus>
             {confirmRequest.cancelLabel ?? "Продолжить правку"}
           </Button>
+          {confirmRequest.alternative && (
+            <Button variant="subtle" color="red" onClick={() => {
+              setConfirmRequest(null);
+              confirmRequest.alternative?.action();
+            }}>{confirmRequest.alternative.label}</Button>
+          )}
           <Button
-            color={confirmRequest.confirmColor ?? "ink"}
+            color={confirmRequest.confirmColor ?? (confirmRequest.destructive ? "red" : "ink")}
             onClick={() => {
               setConfirmRequest(null);
               confirmRequest.onConfirm();

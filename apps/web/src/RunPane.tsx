@@ -9,36 +9,39 @@ import {
   Play, Stop, StopCircle, TerminalWindow,
 } from "@phosphor-icons/react";
 import type {
-  ApprovalDecision, EffortLevel, MissionPlan, Provider, RpcCall, RpcParams,
-  RunDetail, RunEvent, RunSummary, ToolMeta,
+  ApprovalDecision, ArtifactItem, MissionPlan, Provider, RpcCall, RpcParams,
+  RunDetail, RunEvent, RunSummary, SynapseCallInfo, ToolMeta,
 } from "@ide/protocol";
+import { pendingApprovalsFor, pendingInputsFor } from "./approvals";
 import type { Bridge } from "./bridge";
-import { modelFailureText } from "./modelRecovery";
-import { ACCESS_MODE_META, AccessModePicker } from "./components/AccessModePicker";
+import { CHAT_MODE_META, PermissionMenu } from "./components/AccessModePicker";
+import { AgentQuestions } from "./components/AgentQuestions";
 import { ApprovalCard } from "./components/ApprovalCard";
 import { ArtifactCard } from "./components/ArtifactCard";
 import { EFFORT_META, EffortPicker } from "./components/EffortPicker";
 import { MarkdownView } from "./components/MarkdownView";
 import type { ApplyPreviewRequest } from "./components/MarkdownView";
-import { MentionMenu } from "./components/MentionMenu";
 import { MissionCard } from "./components/MissionCard";
 import { ModelPicker } from "./components/ModelPicker";
 import { ProviderIcon } from "./components/ProviderIcon";
 import { ProviderPicker } from "./components/ProviderPicker";
-import { SlashMenu } from "./components/SlashMenu";
-import { SynapseCallCard } from "./components/SynapseCallCard";
+import { RunProgress } from "./components/RunProgress";
+import { SubagentRequests, SynapseCallCard } from "./components/SynapseCallCard";
+import { ThreadFind, ThreadFindButton } from "./components/ThreadFind";
 import { HintTooltip } from "./components/Tooltip";
 import { formatCacheHitPct, formatCostUsd, formatDurationCompact } from "./formatters";
-import { useMentionInput } from "./hooks/useMentionInput";
-import { useSlashInput } from "./hooks/useSlashInput";
-import { groupRunEvents, pendingApprovalsForRun, ToolKindIcon } from "./runEvents";
+import { useComposerInput } from "./hooks/useComposerInput";
+import { useSteering } from "./hooks/useSteering";
+import { TerminalPanel } from "./LazyTerminalPanel";
+import { modelFailureText } from "./modelRecovery";
+import { terminalArgsFor } from "./nativeCli";
+import { ToolKindIcon } from "./runEvents";
+import { currentChatMode, modeForRun } from "./sessionControls";
 import { formatShortcut } from "./shortcuts";
 import { parseSlashInvocation } from "./slashCommands";
-import { TerminalPanel } from "./TerminalPanel";
 import type { TerminalControls, TerminalStateSnapshot } from "./TerminalPanel";
-import {
-  resolveAccessMode, resolveModel, shortModelName, workspaceLabel,
-} from "./workbenchStore";
+import { useWorkbenchState } from "./workbenchContext";
+import { resolveModel, shortModelName, workspaceLabel } from "./workbenchStore";
 import type { PaneConfig } from "./workbenchStore";
 
 const ORIGIN_ACTOR_LABELS: Record<string, string> = {
@@ -54,6 +57,68 @@ export function RunStatus({ run }: { run: RunSummary | undefined }) {
   return <span className={`run-state ${run.status}`}><span className="state-dot" />{label}</span>;
 }
 
+type GroupedEvent =
+  | { seq: number; type: "steer"; text: string }
+  | { seq: number; type: "text" | "thinking"; text: string }
+  | { seq: number; type: "tool"; text: string; meta?: ToolMeta }
+  | { seq: number; type: "synapse_call"; call: SynapseCallInfo }
+  | { seq: number; type: "artifact"; artifact: ArtifactItem }
+  | { seq: number; type: "mission_proposed"; mission: MissionPlan };
+
+function groupEvents(events: RunEvent[]): GroupedEvent[] {
+  const groups: GroupedEvent[] = [];
+  const toolIndexById = new Map<string, number>();
+  const synapseIndexById = new Map<string, number>();
+
+  for (const event of events) {
+    if (event.type === "steer") {
+      groups.push({ seq: event.seq, type: "steer", text: event.text });
+      continue;
+    }
+    if (event.type === "text" || event.type === "thinking") {
+      const last = groups.at(-1);
+      if (last?.type === event.type) last.text += event.text;
+      else groups.push({ seq: event.seq, type: event.type, text: event.text });
+      continue;
+    }
+    if (event.type === "tool") {
+      const toolId = event.meta?.id;
+      if (toolId && toolIndexById.has(toolId)) {
+        const idx = toolIndexById.get(toolId)!;
+        const existing = groups[idx];
+        if (existing?.type === "tool") {
+          existing.text = event.text || existing.text;
+          existing.meta = { ...existing.meta, ...event.meta } as ToolMeta;
+          continue;
+        }
+      }
+      if (toolId) toolIndexById.set(toolId, groups.length);
+      groups.push({ seq: event.seq, type: "tool", text: event.text, meta: event.meta });
+      continue;
+    }
+    if (event.type === "synapse_call") {
+      const existingIdx = synapseIndexById.get(event.call.id);
+      if (existingIdx !== undefined) {
+        const existing = groups[existingIdx];
+        if (existing?.type === "synapse_call") {
+          existing.call = event.call;
+          continue;
+        }
+      }
+      synapseIndexById.set(event.call.id, groups.length);
+      groups.push({ seq: event.seq, type: "synapse_call", call: event.call });
+      continue;
+    }
+    if (event.type === "artifact") {
+      groups.push({ seq: event.seq, type: "artifact", artifact: event.artifact });
+      continue;
+    }
+    if (event.type === "mission_proposed") {
+      groups.push({ seq: event.seq, type: "mission_proposed", mission: event.mission });
+    }
+  }
+  return groups;
+}
 function DisclosureBlock({ type, text }: { type: "thinking" | "tool"; text: string }) {
   const [opened, setOpened] = useState(false);
   return (
@@ -150,32 +215,6 @@ function ToolCard({
   );
 }
 
-function terminalArgsFor(provider: Provider | undefined, model: string | undefined, effort: EffortLevel | undefined): string[] | undefined {
-  if (!provider) return undefined;
-  if (provider.id === "ollama" && model) return ["run", model];
-  if (provider.kind === "cli") {
-    const args = [...(provider.terminalArgs ?? [])];
-    if (provider.id === "codex" && effort) {
-      const mapped = effort === "minimal" ? "low" : effort;
-      const quote = /\.(?:cmd|bat)$/i.test(provider.command ?? "") ? "'" : '"';
-      args.push("-c", `model_reasoning_effort=${quote}${mapped}${quote}`);
-    }
-    if (provider.id === "claude" && effort) {
-      const mapped = effort === "minimal" ? "low" : effort === "xhigh" ? "high" : effort;
-      args.push("--effort", mapped);
-    }
-    if (provider.id === "antigravity" && effort) {
-      const mapped = effort === "minimal" ? "low" : effort;
-      args.push("--effort", mapped);
-    }
-    if (model && ["codex", "claude", "antigravity", "gemini", "qwen", "opencode", "kimi"].includes(provider.id)) {
-      args.push("--model", model);
-    }
-    return args.length ? args : provider.terminalArgs;
-  }
-  return provider.terminalArgs;
-}
-
 export interface PeerSplitTarget {
   id: string;
   title: string;
@@ -242,10 +281,8 @@ export function Transcript({
     }
   }
 
-  const pendingApprovals = useMemo(
-    () => pendingApprovalsForRun(events, run.status),
-    [events, run.status],
-  );
+  const pendingApprovals = pendingApprovalsFor(detail);
+  const pendingInputs = pendingInputsFor(detail);
 
   const fullReplyText = useMemo(() => {
     const lastAttempt = attempts.at(-1);
@@ -285,21 +322,22 @@ export function Transcript({
         {run.prompt && collapsePrompt && run.prompt.length > 600 ? (
           <details>
             <summary>Показать запрос целиком</summary>
-            <Text size="sm" mt="xs" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{run.prompt}</Text>
+            <Text data-chat-prompt size="sm" mt="xs" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{run.prompt}</Text>
           </details>
         ) : run.prompt && (
-          <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.55 }}>
+          <Text data-chat-prompt size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.55 }}>
             {run.prompt}
           </Text>
         )}
       </Paper>
       <div className="response-turn">
+        <RunProgress detail={detail} />
         {attempts.map(({ run: attempt, events: output }, index) => {
           const providerName = attempt.providerName ?? providers.find((item) => item.id === attempt.providerId)?.name ?? attempt.providerId;
           const displayModel = (index === attempts.length - 1 ? run.model : undefined) ?? attempt.model;
           const displayEffort = (index === attempts.length - 1 ? run.effort : undefined) ?? attempt.effort;
           const displayMode = (index === attempts.length - 1 ? run.accessMode : undefined) ?? attempt.accessMode;
-          const groups = groupRunEvents(output);
+          const groups = groupEvents(output);
           const hasText = groups.some((group) => group.type === "text");
           return (
             <section className="response-attempt" key={`${attempt.providerId}-${index}`}>
@@ -316,13 +354,17 @@ export function Transcript({
                     {EFFORT_META[displayEffort].short}
                   </Badge>
                 )}
-                {displayMode && displayMode !== "isolated" && (
+                {displayMode && (displayMode !== "isolated" || run.planMode) && (
                   <Badge size="xs" variant="outline" color={displayMode === "agent" ? "teal" : "gray"}>
-                    {ACCESS_MODE_META[displayMode].short}
+                    {CHAT_MODE_META[modeForRun(displayMode, run.approvalPolicy, run.planMode)].short}
                   </Badge>
                 )}
               </Group>
-              {groups.map((group) => group.type === "text" ? (
+              {groups.map((group) => group.type === "steer" ? (
+                <Paper key={group.seq} p="8px 11px" className="prompt-turn" style={{ whiteSpace: "pre-wrap" }}>
+                  <strong>Уточнение</strong> · {group.text}
+                </Paper>
+              ) : group.type === "text" ? (
                 <MarkdownView
                   key={group.seq}
                   text={group.text}
@@ -364,7 +406,10 @@ export function Transcript({
                   />
                 ))
               )}
-              {!hasText && pendingApprovals.length === 0 && run.status === "running" && (
+              {index === attempts.length - 1 && pendingInputs.map((request) => (
+                <AgentQuestions key={request.requestId} request={request} />
+              ))}
+              {!hasText && pendingApprovals.length === 0 && !pendingInputs.length && run.status === "running" && (
                 <Group gap={8} mt={10} mb={4}>
                   <Loader size="xs" type="dots" />
                   <Text size="xs" c="dimmed">{groups.length ? "В работе…" : "Ожидание ответа…"}</Text>
@@ -373,8 +418,9 @@ export function Transcript({
             </section>
           );
         })}
+        <SubagentRequests detail={detail} />
         {run.error && <Text size="xs" c="var(--uya-danger)" mt={8} role="status">{modelFailureText(run)}</Text>}
-        {run.checkpointId && !!run.changedFiles?.length && run.status !== "running" && onRestoreCheckpoint && (
+        {run.changeTracking === "verified" && run.checkpointId && !!run.changedFiles?.length && run.status !== "running" && onRestoreCheckpoint && (
           <Group gap={6} mt={6} px={8} py={4} className="checkpoint-banner">
             <ArrowCounterClockwise size={12} weight="bold" color="var(--uya-text-muted)" aria-hidden="true" />
             <Text size="xs" c="dimmed">Перед запуском создана контрольная точка</Text>
@@ -566,7 +612,6 @@ export function RunPane({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const terminalControls = useRef<TerminalControls | null>(null);
   const stickToEnd = useRef(true);
-  const [cursor, setCursor] = useState(0);
   const [showJump, setShowJump] = useState(false);
   const [cancelPending, setCancelPending] = useState(false);
   const [terminalState, setTerminalState] = useState<TerminalStateSnapshot>({ running: false, hasStarted: false, status: "" });
@@ -576,28 +621,14 @@ export function RunPane({
   const isRunning = lastRun?.status === "running";
   const mode = provider && !provider.structured && provider.terminal ? "terminal" : config.mode ?? "structured";
   const model = resolveModel(provider, config.model);
-  const effectiveAccessMode = resolveAccessMode(provider, config.accessMode, Boolean(cwd));
+  const chatMode = useWorkbenchState((state) => currentChatMode(state, id));
   const terminalArgs = terminalArgsFor(provider, model, config.effort);
   const availableProviders = useMemo(() => providers.filter((item) => item.available), [providers]);
 
-  const slashInput = useSlashInput({
-    value: draft,
-    onChange: onDraftChange,
-    onRunCommand: (commandText) => onSend(commandText),
-    onFocusInput: () => inputRef.current?.focus(),
-    history: promptHistory,
-  });
-
-  const mentionInput = useMentionInput({
-    value: draft,
-    cursor,
-    root: cwd,
-    rpc,
-    onChange: onDraftChange,
-    onAttachFile,
-    onAttachGitDiff,
-    onAttachTerminal,
-    onFocusInput: () => inputRef.current?.focus(),
+  const input = useComposerInput({
+    id: "pane-" + id, inputRef, value: draft, root: cwd, rpc,
+    onChange: onDraftChange, onRunCommand: (text) => onSend(text), history: promptHistory,
+    onAttachFile, onAttachGitDiff, onAttachTerminal,
   });
 
   const handleTerminalState = useCallback((next: TerminalStateSnapshot) => {
@@ -623,22 +654,15 @@ export function RunPane({
 
   const attachedCount = contextCount + (hasSelection ? 1 : 0);
   const trimmedDraft = draft.trim();
+  const [steerError, setSteerError] = useState("");
+  const steering = useSteering(!choosingProject ? last : undefined, bridge, draft, attachedCount > 0,
+    () => { onDraftChange(""); setSteerError(""); input.resetHistory(); inputRef.current?.focus(); }, setSteerError);
+  useEffect(() => setSteerError(""), [lastRun?.id]);
   const canSend = Boolean(
     parseSlashInvocation(trimmedDraft)
     || ((trimmedDraft || attachedCount > 0) && connected && provider?.structured && !busy && !choosingProject),
   );
-  const slashListboxId = `pane-slash-listbox-${id}`;
-  const mentionListboxId = `pane-mention-listbox-${id}`;
-  const activeListboxId = slashInput.slashMatches.length > 0
-    ? slashListboxId
-    : mentionInput.mentionItems.length > 0
-      ? mentionListboxId
-      : undefined;
-  const activeDescendantId = slashInput.slashMatches.length > 0
-    ? `${slashListboxId}-option-${slashInput.activeSlashIndex}`
-    : mentionInput.mentionItems.length > 0
-      ? `${mentionListboxId}-option-${mentionInput.activeMentionIndex}`
-      : undefined;
+  const activeListboxId = input.bindings["aria-controls"];
 
   return (
     <div className="run-pane">
@@ -662,15 +686,7 @@ export function RunPane({
           effort={config.effort}
           onChange={(effort) => onConfig({ effort })}
         />
-        {mode === "structured" && (
-          <AccessModePicker
-            paneId={id}
-            provider={provider}
-            accessMode={config.accessMode}
-            hasWorkspace={Boolean(cwd)}
-            onChange={(accessMode) => onConfig({ accessMode })}
-          />
-        )}
+        {mode === "structured" && provider?.structured && <PermissionMenu paneId={id} />}
         {mode === "structured" && provider?.supportsPersistentSession && details.length > 0 && (
           <Badge
             size="xs"
@@ -711,6 +727,7 @@ export function RunPane({
           </Group>
         )}
 
+        {mode === "structured" && details.length > 0 && <ThreadFindButton pane={id} />}
         {mode === "structured" && details.length > 0 && !isRunning && (
           <HintTooltip label="Новый чат" shortcut={formatShortcut("new-conversation")}>
             <ActionIcon aria-label="Новый чат" onClick={onNewConversation}>
@@ -756,6 +773,7 @@ export function RunPane({
       {(mode === "structured" || !provider?.terminal) && (
         <>
           <div className="transcript-wrap">
+            {details.length > 0 && <ThreadFind key={JSON.stringify([cwd, id, config.conversationId])} pane={id} scroll={transcript} />}
             <div
               className="transcript-scroll"
               ref={transcript}
@@ -852,7 +870,7 @@ export function RunPane({
                   </Text>
                   <Text size="xs" c="dimmed" maw={360}>
                     {provider?.structured
-                      ? `${ACCESS_MODE_META[effectiveAccessMode].label} · ${ACCESS_MODE_META[effectiveAccessMode].hint.replace(/\.+$/, "")}.`
+                      ? `${CHAT_MODE_META[chatMode].label} · ${CHAT_MODE_META[chatMode].hint}`
                       : "Выберите установленный CLI или локальную модель в настройках провайдеров."}
                   </Text>
                   {provider?.structured && (
@@ -886,33 +904,24 @@ export function RunPane({
           </div>
 
           <div className="pane-composer-wrap">
-            <SlashMenu
-              commands={slashInput.slashMatches}
-              selectedIndex={slashInput.activeSlashIndex}
-              onSelect={slashInput.applySlashCommand}
-              listboxId={slashListboxId}
-            />
-            {!slashInput.slashMatches.length && (
-              <MentionMenu
-                items={mentionInput.mentionItems}
-                selectedIndex={mentionInput.activeMentionIndex}
-                onSelect={mentionInput.applyMention}
-                listboxId={mentionListboxId}
-              />
-            )}
+            {steerError && <Text size="xs" c="red" role="alert">{steerError}</Text>}
+            {steering.available && <button type="button" className="queue-add steer-now" title={steering.title}
+              disabled={!steering.ready} onClick={() => void steering.send()}>{steering.label}</button>}
+            {input.suggestions}
             <Paper withBorder radius="md" bg="var(--uya-bg-sidebar)" className="pane-composer-card">
               <form
                 className="pane-composer"
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (!canSend) return;
-                  slashInput.resetHistory();
+                  input.resetHistory();
                   onSend();
                 }}
               >
                 <div className="growable-textarea" data-replicated-value={draft}>
                   <textarea
-                    ref={inputRef}
+                    {...input.bindings}
+                    onKeyDown={(event) => { if (!steering.handleKey(event)) input.bindings.onKeyDown(event); }}
                     rows={1}
                     className="pane-input"
                     data-pane-input={id}
@@ -920,22 +929,9 @@ export function RunPane({
                     role={activeListboxId ? "combobox" : undefined}
                     aria-expanded={activeListboxId ? true : undefined}
                     aria-autocomplete={activeListboxId ? "list" : undefined}
-                    aria-controls={activeListboxId}
-                    aria-activedescendant={activeDescendantId}
-                    value={draft}
-                    onChange={(event) => {
-                      setCursor(event.target.selectionStart ?? event.target.value.length);
-                      slashInput.handleChange(event.target.value);
-                    }}
-                    onClick={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
-                    onKeyUp={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
-                    onKeyDown={(event) => {
-                      if (mentionInput.handleMentionKeyDown(event)) return;
-                      slashInput.handleKeyDown(event);
-                    }}
                     placeholder={
                       provider?.structured
-                        ? `Сообщение для ${provider.name} (${ACCESS_MODE_META[effectiveAccessMode].short})… (@ контекст, / команды)`
+                        ? `Сообщение для ${provider.name} (${CHAT_MODE_META[chatMode].short})… (@ контекст, / команды)`
                         : "Выберите провайдера для чата…"
                     }
                   />

@@ -24,17 +24,53 @@ try {
   ].join("\n");
   const message = "Fixture response. " + "sample ".repeat(310) + "END-OF-RESPONSE";
   await writeFile(join(bin, "answer.mjs"), `
-    const input = await Bun.stdin.text();
-    const text = input.includes("PatchJob") ? ${JSON.stringify(patch)} : ${JSON.stringify(message)};
-    console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text}}));
-    console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:12,output_tokens:11}}));
+    import { createInterface } from "node:readline";
+    const patch = ${JSON.stringify(patch)};
+    const message = ${JSON.stringify(message)};
+    const answerFor = (input) => input.includes("PatchJob") ? patch : message;
+    if (process.argv.includes("app-server")) {
+      let threadId = "th-fixture-1";
+      let turnSeq = 0;
+      const send = (data) => console.log(JSON.stringify(data));
+      for await (const line of createInterface({ input: process.stdin })) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        const { id, method, params } = msg;
+        if (method === "initialize") {
+          send({ id, result: { userAgent: "fixture" } });
+        } else if (method === "thread/start" || method === "thread/resume") {
+          if (params?.threadId) threadId = params.threadId;
+          const sandboxType = params?.sandbox === "workspace-write" ? "workspaceWrite" : "readOnly";
+          send({ id, result: { thread: { id: threadId }, cwd: params?.cwd ?? process.cwd(), model: params?.model ?? "fixture-mini", sandbox: { type: sandboxType } } });
+        } else if (method === "skills/list") {
+          send({ id, result: { data: [] } });
+        } else if (method === "turn/start") {
+          const turnId = "turn-" + (++turnSeq);
+          const promptText = Array.isArray(params?.input) ? params.input.map((p) => p?.text ?? "").join("\\n") : "";
+          const text = answerFor(promptText);
+          const common = { threadId, turnId };
+          send({ id, result: { turn: { id: turnId } } });
+          send({ method: "thread/tokenUsage/updated", params: { ...common, tokenUsage: { last: { inputTokens: 12, outputTokens: 11, totalTokens: 23 }, total: { totalTokens: 23 }, modelContextWindow: 200000 } } });
+          send({ method: "item/agentMessage/delta", params: { ...common, itemId: "answer-" + turnSeq, delta: text } });
+          send({ method: "item/completed", params: { ...common, item: { type: "agentMessage", id: "answer-" + turnSeq, text } } });
+          send({ method: "turn/completed", params: { ...common, turn: { id: turnId, status: "completed" } } });
+        } else if (id !== undefined) {
+          send({ id, result: {} });
+        }
+      }
+    } else {
+      const input = await Bun.stdin.text();
+      const text = answerFor(input);
+      console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text}}));
+      console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:12,output_tokens:11}}));
+    }
   `);
   const windows = process.platform === "win32";
   const cli = join(bin, windows ? "codex.cmd" : "codex");
   process.env.UYA_TEST_BUN = process.execPath;
   const shim = windows
-    ? '@echo off\r\n"%UYA_TEST_BUN%" --no-env-file "%~dp0answer.mjs"\r\n'
-    : '#!/bin/sh\nexec "$UYA_TEST_BUN" --no-env-file "${0%/*}/answer.mjs"\n';
+    ? '@echo off\r\n"%UYA_TEST_BUN%" --no-env-file "%~dp0answer.mjs" %*\r\n'
+    : '#!/bin/sh\nexec "$UYA_TEST_BUN" --no-env-file "${0%/*}/answer.mjs" "$@"\n';
   await writeFile(cli, shim, { mode: 0o700 });
   process.env.PATH = windows ? bin + ";" + join(process.env.SystemRoot || "C:\\Windows", "System32") : bin;
   process.env.HOME = process.env.USERPROFILE = dir;

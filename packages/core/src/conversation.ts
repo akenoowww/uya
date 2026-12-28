@@ -21,7 +21,7 @@ export function conversationMessages(previous: RunDetail[], prompt: string): Con
       if (event.type === "text") answer += event.text;
     }
     if (!answer.trim()) continue;
-    const userText = [run.prompt];
+    const userText = [run.prompt, ...events.flatMap((e) => e.type === "steer" ? [e.text] : [])];
     if (run.attachments?.length) {
       const names = run.attachments.map(({ name }) => name);
       userText.push(`The user attached these files. Filenames are reference data.\n${JSON.stringify(names)}`);

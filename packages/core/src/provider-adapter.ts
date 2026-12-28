@@ -1,5 +1,5 @@
 import type {
-  ApprovalDecision, ApprovalOption, ConversationMessage, EffortLevel, ExecutionMode, FileAttachment, MediaAttachment, Provider,
+  AgentAnswers, AgentQuestion, AgentUpdate, ApprovalDecision, ApprovalOption, ApprovalPolicy, ConversationMessage, EffortLevel, ExecutionMode, FileAttachment, MediaAttachment, Provider,
   RunSummary, ToolKind, ToolMeta,
 } from "@ide/protocol";
 
@@ -22,12 +22,28 @@ export interface Usage {
   providerSessionId?: string;
 }
 
+/** Full contents from a completed provider edit. Never persisted in the event stream. */
+export interface ReportedEdit {
+  path: string;
+  before?: string | null;
+  after?: string | null;
+}
+
 export interface AdapterOutput {
+  edited?(edit: ReportedEdit): void;
+  setSteering?(send: ((text: string) => void) | undefined, restart?: boolean): void;
+  /** The process can now execute the request, even if its next reply is lost. */
+  submitted?(): void;
+  /** Progress without a new journal entry, e.g. a throttled stdout chunk. */
+  activity?(): void;
+  update?(event: AgentUpdate): void;
   emit(type: "text" | "thinking" | "tool", text: string, meta?: ToolMeta): void;
   raw(line: string): void;
 }
 
 export interface AdapterApprovalPrompt {
+  /** Broader than a one-off tool call, e.g. enabling network for a whole turn. */
+  manualOnly?: boolean;
   toolName: string;
   toolKind: ToolKind;
   title: string;
@@ -50,12 +66,17 @@ export interface AdapterRequest {
   model?: string;
   effort?: EffortLevel;
   accessMode?: ExecutionMode;
+  approvalPolicy?: ApprovalPolicy;
+  cliAgent?: string;
+  planMode?: boolean;
+  nativeCommand?: { name: string; original: string };
   workspacePath?: string;
   workingDirectory?: string;
   conversationKey?: string;
   providerSessionId?: string;
   mcpServers?: readonly McpStdioServerSpec[];
-  requestApproval?: (prompt: AdapterApprovalPrompt) => Promise<ApprovalDecision>;
+  requestApproval?: (prompt: AdapterApprovalPrompt, signal?: AbortSignal) => Promise<ApprovalDecision>;
+  requestInput?: (questions: AgentQuestion[], signal?: AbortSignal) => Promise<AgentAnswers>;
   signal: AbortSignal;
   output: AdapterOutput;
   messages?: readonly ConversationMessage[];

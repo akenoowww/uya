@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod attachments;
+mod run_control;
 mod sidecar;
 mod terminal;
 mod updater;
@@ -185,6 +186,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_core_connection,
+            run_control::run_control,
             open_external_url,
             updater::get_app_update_info,
             #[cfg(any(target_os = "macos", windows))]
@@ -234,8 +236,17 @@ fn main() {
         .expect("Could not initialize Uya.");
 
     app.run(|app, event| {
-        if let RunEvent::Exit = event {
-            shutdown_native_services(app);
+        match event {
+            // The only Windows webview is gone at this point, even if the native
+            // event loop lingers. A cancelled close never reaches Destroyed.
+            #[cfg(windows)]
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::Destroyed,
+                ..
+            } if label == "main" => shutdown_native_services(app),
+            RunEvent::Exit => shutdown_native_services(app),
+            _ => {}
         }
     });
 }

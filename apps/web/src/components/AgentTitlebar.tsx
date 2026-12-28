@@ -1,14 +1,18 @@
 import { ActionIcon, Box, Button, Group, Indicator, Text } from "@mantine/core";
-import { Command, SidebarSimple, TerminalWindow } from "@phosphor-icons/react";
+import { CaretRight, Command, FolderSimple, GitBranch, SidebarSimple, TerminalWindow } from "@phosphor-icons/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useShallow } from "zustand/react/shallow";
+import { browserOnly } from "../bridge";
+import { formatShortcut, isMac } from "../shortcuts";
+import { StudioTrigger } from "../studio/StudioTrigger";
+import { useWorkbench, useWorkbenchState } from "../workbenchContext";
+import { conversationKey, draftTitle } from "../workbenchStore";
+import { BrowserGuide } from "./BrowserDraft";
 import { ProjectSwitcherMenu } from "./ProjectSwitcherMenu";
+import { UyaBrandMark } from "./ProviderIcon";
+import { ThreadFindButton } from "./ThreadFind";
 import { HintTooltip } from "./Tooltip";
 import { VerifyPopover } from "./VerifyPopover";
-import { formatShortcut, isMac } from "../shortcuts";
-import { useWorkbench, useWorkbenchState } from "../workbenchContext";
-import { StudioTrigger } from "../studio/StudioTrigger";
-import { conversationKey } from "../workbenchStore";
 
 export function AgentTitlebar({
   sidebarVisible,
@@ -21,7 +25,7 @@ export function AgentTitlebar({
 }) {
   const { toggleLeftSidebar, toggleRightPanel, toggleTerminalDrawer } = useWorkbench();
   const {
-    sidePaneOpen, threadTitle, gitChangeCount,
+    workspace, sidePaneOpen, threadTitle, gitBranch, gitChangeCount, activePanel, hasMessages,
   } = useWorkbenchState(useShallow((state) => {
     const root = state.workspace?.path ?? null;
     const convKey = conversationKey(root, state.activeConversationId);
@@ -36,9 +40,15 @@ export function AgentTitlebar({
       : matchedConv?.title ?? firstRun?.prompt ?? "";
     const trimmed = rawTitle.replace(/\s+/g, " ").trim();
     return {
+      workspace: state.workspace,
       sidePaneOpen: state.rightPanelOpen || state.terminalOpen,
-      threadTitle: trimmed || (state.workMode === "race" ? "Сравнение моделей" : "Новый чат"),
+      threadTitle: browserOnly
+        ? draftTitle(state.composer)
+        : trimmed || (state.workMode === "race" ? "Сравнение моделей" : "Новый чат"),
+      hasMessages: !!firstRun || (state.workMode === "race" && (!!raceFirst || state.activeArena?.status === "active")),
       gitChangeCount: state.gitChangeCount,
+      gitBranch: state.gitBranch,
+      activePanel: state.terminalOpen ? "terminal" : state.rightPanelOpen ? state.rightPanelView : null,
     };
   }));
 
@@ -50,6 +60,7 @@ export function AgentTitlebar({
       data-tauri-drag-region="deep"
     >
       <Group className="agent-titlebar-rail" gap={4} wrap="nowrap">
+        {sidebarVisible && <span className="agent-wordmark"><UyaBrandMark size={29} />Uya</span>}
         <HintTooltip label="Проекты и чаты" shortcut={formatShortcut("toggle-explorer")}>
           <ActionIcon
             variant="subtle"
@@ -61,14 +72,18 @@ export function AgentTitlebar({
             aria-pressed={sidebarVisible}
             onClick={toggleLeftSidebar}
           >
-            <SidebarSimple size={16} weight="regular" aria-hidden="true" />
+            <SidebarSimple size={18} aria-hidden="true" />
           </ActionIcon>
         </HintTooltip>
       </Group>
-      <div className="agent-titlebar-context">
-        <ProjectSwitcherMenu variant="agent" />
 
-        <span className="agent-context-separator" aria-hidden="true">/</span>
+      <div className="agent-titlebar-context">
+        {!browserOnly && (
+          <>
+            <ProjectSwitcherMenu variant="agent" />
+            <CaretRight className="agent-context-separator" size={12} aria-hidden="true" />
+          </>
+        )}
 
         <Text className="agent-thread-title safe-truncate" size="sm" fw={600} truncate="end" title={threadTitle}>
           {threadTitle}
@@ -81,22 +96,56 @@ export function AgentTitlebar({
             Обновить Uya
           </Button>
         )}
+        {hasMessages && !browserOnly && <ThreadFindButton />}
         <HintTooltip label="Палитра команд" shortcut={formatShortcut("palette")}>
-          <ActionIcon
-            variant="subtle"
-            color="gray"
-            className="quiet-icon-btn"
-            size={28}
+          <button
+            className="agent-command-trigger"
+            type="button"
             aria-label="Палитра команд"
             onClick={onOpenPalette}
           >
-            <Command size={15} weight="regular" aria-hidden="true" />
-          </ActionIcon>
+            <Command size={16} aria-hidden="true" />
+            <span>Команды</span>
+            <kbd>{formatShortcut("palette")}</kbd>
+          </button>
         </HintTooltip>
-        <StudioTrigger />
-        <VerifyPopover variant="agent" />
+        {browserOnly ? <BrowserGuide /> : <StudioTrigger />}
+        {workspace && !browserOnly && <VerifyPopover key={workspace.path} variant="agent" />}
 
-        {!sidePaneOpen && (
+        {workspace && !browserOnly && (
+          <div className="project-tools">
+            {gitBranch && (
+              <HintTooltip label={`Git · ${gitBranch} · изменений ${gitChangeCount}`} shortcut={formatShortcut("toggle-git")}>
+                <button
+                  type="button"
+                  className="project-branch"
+                  onClick={() => toggleRightPanel("git")}
+                  aria-label={`Открыть Git, ветка ${gitBranch}, изменений ${gitChangeCount}`}
+                  aria-pressed={activePanel === "git"}
+                >
+                  <GitBranch size={16} aria-hidden />
+                  <span dir="auto">{gitBranch}</span>
+                  {gitChangeCount > 0 && <b>{gitChangeCount}</b>}
+                </button>
+              </HintTooltip>
+            )}
+            <HintTooltip label="Файлы проекта" shortcut={formatShortcut("project-files")}>
+              <ActionIcon
+                size={28}
+                className="quiet-icon-btn"
+                color="gray"
+                variant="subtle"
+                aria-label="Файлы проекта"
+                aria-pressed={activePanel === "files"}
+                onClick={() => toggleRightPanel("files")}
+              >
+                <FolderSimple size={18} aria-hidden />
+              </ActionIcon>
+            </HintTooltip>
+          </div>
+        )}
+
+        {!sidePaneOpen && !browserOnly && (
           <>
             <HintTooltip label="Терминал" shortcut={formatShortcut("open-terminal")}>
               <ActionIcon
@@ -108,15 +157,15 @@ export function AgentTitlebar({
                 aria-pressed={false}
                 onClick={toggleTerminalDrawer}
               >
-                <TerminalWindow size={16} weight="regular" aria-hidden="true" />
+                <TerminalWindow size={18} aria-hidden="true" />
               </ActionIcon>
             </HintTooltip>
 
-            <HintTooltip
-              label={gitChangeCount > 0 ? `Инспектор проекта · ${gitChangeCount}` : "Инспектор проекта"}
-              shortcut={formatShortcut("new-split")}
-            >
-              <Indicator disabled={gitChangeCount === 0} size={7} offset={5} color="brand">
+            <Indicator disabled={gitChangeCount === 0} size={7} offset={5} color="brand">
+              <HintTooltip
+                label={gitChangeCount > 0 ? `Инспектор проекта · ${gitChangeCount}` : "Инспектор проекта"}
+                shortcut={formatShortcut("new-split")}
+              >
                 <ActionIcon
                   variant="subtle"
                   color="gray"
@@ -126,11 +175,15 @@ export function AgentTitlebar({
                   aria-pressed={false}
                   onClick={() => toggleRightPanel()}
                 >
-                  <SidebarSimple size={16} weight="regular"
-                    style={{ transform: "scaleX(-1)" }} aria-hidden="true" />
+                  <SidebarSimple
+                    size={18}
+                    weight="regular"
+                    style={{ transform: "scaleX(-1)" }}
+                    aria-hidden="true"
+                  />
                 </ActionIcon>
-              </Indicator>
-            </HintTooltip>
+              </HintTooltip>
+            </Indicator>
           </>
         )}
       </Group>

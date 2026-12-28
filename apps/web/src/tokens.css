@@ -21,7 +21,7 @@
     --uya-gray-50: #f6f7f9;
     --uya-ink: #111215;
 
-    /* Restrained cool blue (links and checkboxes) */
+    /* Restrained cool blue (links and selection states) */
     --uya-blue-300: #93c5fd;
     --uya-blue-400: #60a5fa;
     --uya-blue-500: #4c8bf5;
@@ -189,7 +189,7 @@
     --uya-shadow-tooltip: var(--uya-shadow-tooltip-light);
 
     /* Typography — strictly rem for font sizes, unitless line-heights, crisp weights */
-    --uya-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    --uya-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
     --uya-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
     --uya-text-2xs: 0.6875rem;
     --uya-text-xs: 0.75rem;
@@ -200,8 +200,10 @@
     --uya-lh-tight: 1.3;
     --uya-lh-ui: 1.45;
     --uya-lh-body: 1.6;
-    --uya-column-max: 49rem;
-    --uya-window-toolbar-height: 2.5rem;
+    --uya-column-max: 48rem;
+    --uya-window-toolbar-height: 2.75rem;
+    --uya-button: var(--uya-action-bg);
+    --uya-button-hover: var(--uya-action-bg-hover);
     --uya-measure: 80ch;
 
     /* Radii */
@@ -214,14 +216,29 @@
     /* ========================================================================
        Tier 3: Active Compatibility Aliases (referenced across panels/Monaco/xterm)
        ======================================================================== */
+    --background: var(--uya-bg-canvas);
+    --sidebar: var(--uya-bg-sidebar);
+    --panel: var(--uya-bg-elevated);
+    --card: var(--uya-bg-elevated);
+    --surface: var(--uya-bg-control);
+    --chrome: var(--uya-bg-canvas);
+    --border: var(--uya-border-default);
     --line: var(--uya-border-subtle);
+    --text: var(--uya-text-primary);
     --muted: var(--uya-text-muted);
+    --quiet: var(--uya-text-subtle);
     --accent: var(--uya-accent);
     --positive: var(--uya-positive);
     --warning: var(--uya-warning);
     --danger: var(--uya-danger);
+    --font-label: var(--uya-text-sm);
+    --font-caption: var(--uya-text-xs);
+    --code-line-number: #8b92a1;
+    --code-selection: var(--uya-selection-bg);
+    --code-selection-inactive: #e4ecf8;
     --mono: var(--uya-font-mono);
     --terminal-background: var(--uya-bg-terminal);
+    --terminal-selection: var(--uya-selection-bg);
 
     /* Fallback for engines without light-dark() */
     @media (prefers-color-scheme: dark) {
@@ -269,6 +286,8 @@
       --uya-shadow-popover: var(--uya-shadow-popover-dark);
       --uya-shadow-modal: var(--uya-shadow-modal-dark);
       --uya-shadow-tooltip: var(--uya-shadow-tooltip-dark);
+      --code-line-number: #6a6d79;
+      --code-selection-inactive: #202b3d;
     }
 
     /* Native light-dark() follows computed color-scheme (including manual <meta> overrides) */
@@ -311,6 +330,8 @@
       --uya-selection-bg: light-dark(var(--uya-selection-bg-light), var(--uya-selection-bg-dark));
       --uya-selection-fg: light-dark(var(--uya-selection-fg-light), var(--uya-selection-fg-dark));
       --uya-scrollbar-thumb: light-dark(var(--uya-scrollbar-thumb-light), var(--uya-scrollbar-thumb-dark));
+      --code-line-number: light-dark(#8b92a1, #6a6d79);
+      --code-selection-inactive: light-dark(#e4ecf8, #202b3d);
     }
   }
 
@@ -398,6 +419,11 @@
 }
 
 @layer base {
+  /* Reset native button chrome without overriding @layer mantine / @layer components fills. */
+  :where(button, [role="button"], input:is([type="button"], [type="submit"], [type="reset"])) {
+    background: transparent;
+  }
+
   :root {
     color-scheme: light dark;
     background-color: var(--uya-bg-canvas);

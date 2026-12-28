@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActionIcon, Button, Group, Loader, Paper, ScrollArea, SegmentedControl, Stack, Text, TextInput, UnstyledButton,
 } from "@mantine/core";
-import { useClipboard } from "@mantine/hooks";
 import { Check, Copy, GitFork, MagnifyingGlass, Trash } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
-import { extractRunReplyText } from "./components/JudgeModal";
+import { useConversationCopy } from "./conversationMarkdown";
 import { ProviderIcon } from "./components/ProviderIcon";
 import { RunStatus } from "./RunPane";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
@@ -21,10 +20,9 @@ function formatTurnCountRu(count: number): string {
 }
 
 export function HistoryPanel() {
-  const { core, confirmAction, openHistory, resumeConversation, forkConversationToSplit } = useWorkbench();
-  const clipboard = useClipboard({ timeout: 1500 });
+  const { core, confirmAction, openHistory, resumeConversation, forkConversationToSplit, confirmDeleteConversation } = useWorkbench();
+  const clipboard = useConversationCopy();
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [view, setView] = useState<"threads" | "runs">("threads");
   const [scope, setScope] = useState<"all" | "project">("all");
   const [filter, setFilter] = useState("");
@@ -41,18 +39,9 @@ export function HistoryPanel() {
     [allConversations],
   );
 
-  useEffect(() => () => {
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-  }, []);
-
-  function markCopied(rowKey: string) {
-    setCopiedId(rowKey);
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = setTimeout(() => {
-      setCopiedId(null);
-      copyTimerRef.current = null;
-    }, 1500);
-  }
+  useEffect(() => {
+    if (!clipboard.status) setCopiedId(null);
+  }, [clipboard.status]);
 
   useEffect(() => {
     if (!bridge) return;
@@ -72,24 +61,8 @@ export function HistoryPanel() {
     };
   }, [bridge, core, filter, scope, workspace?.path]);
 
-  async function exportThreadMarkdown(id: string, workspacePath: string | null, rowKey: string) {
-    if (!bridge) return;
-    try {
-      const rows = await bridge.rpc("runs.conversation", { id, workspacePath });
-      const md = rows.map((detail) => {
-        const provider = detail.run.providerName ?? detail.run.providerId;
-        const reply = extractRunReplyText(detail);
-        return `## Пользователь\n\n${detail.run.prompt}\n\n## ${provider}${detail.run.model ? ` (${detail.run.model})` : ""}\n\n${reply}`;
-      }).join("\n\n---\n\n");
-      clipboard.copy(md);
-      markCopied(rowKey);
-    } catch {
-      // Ignore export errors cleanly.
-    }
-  }
-
   return (
-    <section className="tool-pane" aria-label="История и беседы">
+    <section className="tool-pane" aria-label="История чатов и запусков">
       <header className="tool-heading">
         <h2>История</h2>
         {workspace && (
@@ -110,7 +83,7 @@ export function HistoryPanel() {
           value={view}
           onChange={(value) => setView(value as "threads" | "runs")}
           data={[
-            { value: "threads", label: "Беседы" },
+            { value: "threads", label: "Чаты" },
             { value: "runs", label: "Запуски" },
           ]}
         />
@@ -122,6 +95,7 @@ export function HistoryPanel() {
           onChange={(event) => setFilter(event.currentTarget.value)}
           aria-label="Поиск по истории"
         />
+        {clipboard.status && <Text size="xs" role="status">{clipboard.status}</Text>}
       </Stack>
 
       <ScrollArea className="tool-scroll" type="auto">
@@ -135,12 +109,14 @@ export function HistoryPanel() {
           {view === "threads" ? (
             conversations.length ? conversations.map((conv) => {
               const rowKey = `${conv.workspacePath ?? ""}:${conv.id}`;
-              const isCopied = copiedId === rowKey;
+              const isCopied = copiedId === rowKey && clipboard.status === "Чат скопирован в Markdown";
               const provider = conv.providerName ?? providers.find((entry) => entry.id === conv.providerId)?.name ?? conv.providerId;
               const currentRoot = workspace?.path ?? null;
               const sameWorkspace = conv.workspacePath === currentRoot;
               const otherWorkspaceHint = !sameWorkspace
-                ? `Откройте ${conv.workspacePath ? workspaceLabel(conv.workspacePath) : "режим без проекта"}, чтобы открыть эту беседу`
+                ? conv.workspacePath
+                  ? `Откройте проект «${workspaceLabel(conv.workspacePath)}» для доступа к чату`
+                  : "Закройте проект для доступа к чату"
                 : undefined;
               return (
                 <Paper
@@ -154,7 +130,7 @@ export function HistoryPanel() {
                     <UnstyledButton
                       style={{ flex: 1, minWidth: 0 }}
                       onClick={() => void resumeConversation(conv)}
-                      title={otherWorkspaceHint ?? "Открыть"}
+                      title={otherWorkspaceHint ?? "Продолжить диалог в панели"}
                     >
                       <Text size="xs" fw={550} truncate="end">{conv.title}</Text>
                       <Group gap={5} mt={4} wrap="nowrap">
@@ -180,7 +156,7 @@ export function HistoryPanel() {
                         color="gray"
                         disabled={!sameWorkspace}
                         aria-label="Создать ветку в новой панели"
-                        title={otherWorkspaceHint ?? "Создать ветку"}
+                        title={otherWorkspaceHint ?? "Создать ветку в новой панели"}
                         onClick={() => void forkConversationToSplit(conv.id, conv.workspacePath)}
                       >
                         <GitFork size={12} />
@@ -189,10 +165,13 @@ export function HistoryPanel() {
                         size="xs"
                         variant="subtle"
                         color={isCopied ? "teal" : "gray"}
-                        disabled={!sameWorkspace}
-                        aria-label={isCopied ? "Скопировано" : "Копировать беседу в Markdown"}
-                        title={isCopied ? "Скопировано" : (otherWorkspaceHint ?? "Копировать")}
-                        onClick={() => void exportThreadMarkdown(conv.id, conv.workspacePath, rowKey)}
+                        disabled={!sameWorkspace || clipboard.busy}
+                        aria-label={isCopied ? "Скопировано" : "Скопировать чат в Markdown"}
+                        title={isCopied ? "Скопировано" : (otherWorkspaceHint ?? "Скопировать чат в Markdown")}
+                        onClick={() => {
+                          setCopiedId(rowKey);
+                          void clipboard.copy(conv);
+                        }}
                       >
                         {isCopied ? <Check size={12} /> : <Copy size={12} />}
                       </ActionIcon>
@@ -201,16 +180,9 @@ export function HistoryPanel() {
                         variant="subtle"
                         color="red"
                         disabled={!sameWorkspace}
-                        aria-label="Удалить беседу"
-                        title={otherWorkspaceHint ?? "Удалить"}
-                        onClick={() => confirmAction({
-                          title: "Удалить чат?",
-                          description: `Чат «${conv.title}» и вся его история будут удалены безвозвратно.`,
-                          confirmLabel: "Удалить",
-                          cancelLabel: "Отмена",
-                          confirmColor: "red",
-                          onConfirm: () => { void core.deleteConversation(conv.id, conv.workspacePath); },
-                        })}
+                        aria-label="Удалить чат"
+                        title={otherWorkspaceHint ?? "Удалить чат"}
+                        onClick={() => confirmDeleteConversation(conv)}
                       >
                         <Trash size={12} />
                       </ActionIcon>
@@ -220,7 +192,7 @@ export function HistoryPanel() {
               );
             }) : !loading && bridge ? (
               <Text size="xs" c="dimmed" ta="center" py="lg">
-                {filter.trim() ? "Подходящих бесед не найдено." : "История пока пуста."}
+                {filter.trim() ? "Подходящих чатов не найдено." : "История пока пуста."}
               </Text>
             ) : null
           ) : (
@@ -250,13 +222,15 @@ export function HistoryPanel() {
                       color="red"
                       className="history-item-actions"
                       aria-label="Удалить запуск"
-                      title="Удалить"
+                      title="Удалить запуск"
+                      disabled={run.status === "running"}
                       onClick={() => confirmAction({
                         title: "Удалить запуск?",
-                        description: "Этот запуск будет безвозвратно удалён из истории.",
-                        confirmLabel: "Удалить",
+                        description: "Запрос и ответ исчезнут из истории. Изменённые файлы сохранятся.",
+                        confirmLabel: "Удалить запуск",
                         cancelLabel: "Отмена",
                         confirmColor: "red",
+                        destructive: true,
                         onConfirm: () => { void core.deleteRun(run.id); },
                       })}
                     >

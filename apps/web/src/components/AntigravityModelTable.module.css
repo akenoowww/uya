@@ -115,17 +115,17 @@
     border-radius: var(--uya-radius-xs);
   }
 
-  .scroll:focus-visible,
   .otherCard:focus-visible,
   .autoButton:focus-visible,
   .refreshButton:focus-visible,
   .jumpButton:focus-visible {
-    outline: 2px solid var(--uya-accent);
+    outline: 2px solid var(--uya-focus-ring);
     outline-offset: 2px;
   }
 
+  .scroll:focus-visible,
   .cell:focus-visible {
-    outline: 2px solid var(--uya-accent);
+    outline: 2px solid var(--uya-focus-ring);
     outline-offset: -2px;
   }
 
@@ -217,7 +217,6 @@
     background: var(--uya-bg-hover);
     background: color-mix(in oklab, var(--element-accent) 24%, var(--uya-bg-control));
   }
-
   .atomicNumber {
     font: 0.5rem / 1 var(--uya-font-mono);
   }
@@ -400,6 +399,7 @@
     }
 
     button.cell:hover:not(:disabled) {
+      border-color: var(--uya-accent-text);
       background: var(--uya-bg-hover);
       background: color-mix(in oklab, var(--element-accent) 25%, var(--uya-bg-hover));
     }

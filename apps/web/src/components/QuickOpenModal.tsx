@@ -4,142 +4,117 @@ import { FileCode, MagnifyingGlass } from "@phosphor-icons/react";
 import type { RpcCall } from "@ide/protocol";
 import { isImeComposing } from "../workbenchStore";
 
-interface Props {
-  opened: boolean;
-  onClose: () => void;
+interface PickerProps {
   root: string | null;
   rpc: RpcCall | undefined;
   onOpenFile: (path: string) => void;
+  activePath?: string;
+  placeholder?: string;
 }
 
-export function QuickOpenModal({ opened, onClose, root, rpc, onOpenFile }: Props) {
+export function ProjectFilePicker({ root, rpc, onOpenFile, activePath, placeholder = "Открыть файл по имени…" }: PickerProps) {
   const [query, setQuery] = useState("");
-  const [files, setFiles] = useState<string[]>([]);
+  const [page, setPage] = useState<{ root: string; query: string; files: string[]; failed?: boolean }>();
   const [selected, setSelected] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const listRef = useRef<HTMLDivElement>(null);
-  const listboxId = useId();
+  const selection = useRef<HTMLButtonElement>(null);
+  const search = query.trim();
+  const list = useId();
+  // A slow reply for a previous project or query must never be selectable with Enter.
+  const result = page && page.root === root && page.query === search && rpc ? page : undefined;
+  const waiting = !!root && !!rpc && !result;
+  const files = result?.files ?? [];
+  const paths = activePath && !search && result ? [activePath, ...files.filter((path) => path !== activePath)] : files;
 
   useEffect(() => {
-    if (!opened) {
-      setQuery("");
-      setSelected(0);
-      setLoading(false);
-      return;
-    }
-    if (!root || !rpc) {
-      setFiles([]);
-      setLoading(false);
-      return;
-    }
+    if (!root || !rpc) return;
     let active = true;
-    setLoading(true);
     const timer = setTimeout(() => {
-      void rpc("workspace.files", { query: query.trim() || undefined, limit: 40, workspacePath: root })
-        .then((result) => {
-          if (active) {
-            setFiles(result);
-            setSelected(0);
-          }
+      void rpc("workspace.files", { query: search || undefined, limit: 40, workspacePath: root })
+        .then((files) => {
+          if (active) setPage({ root, query: search, files });
         })
         .catch(() => {
-          if (active) setFiles([]);
-        })
-        .finally(() => {
-          if (active) setLoading(false);
+          if (active) setPage({ root, query: search, files: [], failed: true });
         });
-    }, 50);
+    }, 65);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [opened, query, root, rpc]);
+  }, [search, root, rpc]);
 
   useEffect(() => {
-    if (!opened || !files.length) return;
-    listRef.current
-      ?.querySelector<HTMLElement>('[aria-selected="true"]')
-      ?.scrollIntoView({ block: "nearest" });
-  }, [opened, selected, files.length]);
-
-  function openSelected(path: string | undefined) {
-    if (!path) return;
-    onOpenFile(path);
-    onClose();
-  }
-
-  const activeDescendantId = files.length > 0 ? `${listboxId}-option-${selected}` : undefined;
+    selection.current?.scrollIntoView({ block: "nearest" });
+  }, [selected, result]);
 
   return (
-    <Modal.Root opened={opened} onClose={onClose} padding="xs" size={520} yOffset="14vh" centered={false}>
-      <Modal.Overlay />
-      <Modal.Content aria-label="Быстрое открытие файла">
-        <Modal.Body>
-          <TextInput
-            autoFocus
-            size="sm"
-            role="combobox"
-            aria-label="Поиск файла по имени"
-            aria-autocomplete="list"
-            aria-expanded={files.length > 0}
-            aria-controls={listboxId}
-            aria-activedescendant={activeDescendantId}
-            value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
-            placeholder={root ? "Открыть файл по имени…" : "Сначала откройте папку проекта"}
-            leftSection={<MagnifyingGlass size={15} aria-hidden="true" />}
-            spellCheck={false}
-            onKeyDown={(event) => {
-              if (isImeComposing(event)) return;
-              if (event.key === "ArrowDown" && files.length) {
-                event.preventDefault();
-                setSelected((current) => (current + 1) % files.length);
-              } else if (event.key === "ArrowUp" && files.length) {
-                event.preventDefault();
-                setSelected((current) => (current - 1 + files.length) % files.length);
-              } else if (event.key === "Enter") {
-                event.preventDefault();
-                openSelected(files[selected]);
-              }
-            }}
-          />
-          <ScrollArea.Autosize mah={320} mt="xs" type="auto">
-            {files.length ? (
-              <Stack ref={listRef} id={listboxId} gap={2} role="listbox" aria-label="Файлы проекта">
-                {files.map((path, index) => {
-                  const name = path.split("/").at(-1) ?? path;
-                  const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-                  return (
-                    <UnstyledButton
-                      key={path}
-                      id={`${listboxId}-option-${index}`}
-                      role="option"
-                      aria-selected={index === selected}
-                      className={`slash-item${index === selected ? " selected" : ""}`}
-                      onClick={() => openSelected(path)}
-                    >
-                      <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-                        <FileCode size={14} weight="duotone" color="var(--uya-info)" aria-hidden="true" />
-                        <Text size="xs" fw={560} truncate="end" style={{ flexShrink: 0 }}>{name}</Text>
-                        {dir && <Text size="xs" c="dimmed" truncate="end">{dir}</Text>}
-                      </Group>
-                    </UnstyledButton>
-                  );
-                })}
-              </Stack>
-            ) : loading ? (
-              <Group justify="center" gap={6} py="md" role="status">
-                <Loader size={12} aria-hidden="true" />
-                <Text size="xs" c="dimmed">Поиск файлов…</Text>
-              </Group>
-            ) : (
-              <Text size="xs" c="dimmed" ta="center" py="md">
-                {root ? "Подходящие файлы не найдены." : "Откройте папку проекта для поиска файлов."}
-              </Text>
-            )}
-          </ScrollArea.Autosize>
-        </Modal.Body>
-      </Modal.Content>
-    </Modal.Root>
+    <>
+      <TextInput
+        autoFocus data-autofocus autoComplete="off" aria-label={placeholder}
+        size="sm" value={query}
+        role="combobox" aria-autocomplete="list" aria-expanded={paths.length > 0} aria-controls={list}
+        aria-activedescendant={paths[selected] ? list + "-" + selected : undefined}
+        onChange={(event) => { setQuery(event.currentTarget.value); setSelected(0); }}
+        placeholder={root ? placeholder : "Сначала откройте папку проекта"}
+        leftSection={waiting ? <Loader size={14} aria-hidden="true" /> : <MagnifyingGlass size={15} aria-hidden="true" />}
+        spellCheck={false}
+        onKeyDown={(event) => {
+          if (isImeComposing(event)) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            if (paths[selected]) onOpenFile(paths[selected]);
+          } else if (paths.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+            event.preventDefault();
+            const direction = event.key === "ArrowDown" ? 1 : -1;
+            setSelected((current) => (current + direction + paths.length) % paths.length);
+          }
+        }}
+      />
+      <ScrollArea.Autosize mah="min(320px, var(--file-list-height, 42dvh))" mt="xs" type="auto">
+        <Stack id={list} gap={2} role="listbox" aria-label="Файлы проекта" aria-busy={waiting}>
+          {paths.map((path, index) => {
+            const name = path.split("/").at(-1) ?? path;
+            const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+            return (
+              <UnstyledButton
+                key={path} id={list + "-" + index} tabIndex={-1} title={path}
+                ref={index === selected ? selection : undefined}
+                role="option" aria-selected={index === selected}
+                className={`slash-item${index === selected ? " selected" : ""}`}
+                onClick={() => onOpenFile(path)}
+              >
+                <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+                  <FileCode size={14} weight="duotone" color="var(--uya-info)" style={{ flexShrink: 0 }} aria-hidden="true" />
+                  <Text size="xs" fw={560} truncate="end">{name}</Text>
+                  {dir && <Text fz="var(--uya-text-2xs)" c="dimmed" truncate="start">{dir}</Text>}
+                  {activePath === path && <Text fz="var(--uya-text-2xs)" c="dimmed" ml="auto">Открыт</Text>}
+                </Group>
+              </UnstyledButton>
+            );
+          })}
+        </Stack>
+        {!paths.length && <Text role="status" size="xs" c="dimmed" ta="center" py="sm">
+          {!root ? "Откройте папку проекта для поиска файлов." : !rpc ? "Нет соединения с ядром." :
+            waiting ? "Поиск файлов…" : result?.failed ? "Не удалось загрузить список файлов." : "Подходящие файлы не найдены."}
+        </Text>}
+      </ScrollArea.Autosize>
+    </>
+  );
+}
+
+interface Props extends PickerProps {
+  opened: boolean;
+  onClose: () => void;
+}
+
+export function QuickOpenModal({ opened, onClose, root, rpc, onOpenFile }: Props) {
+  return (
+    <Modal opened={opened} onClose={onClose} withCloseButton={false} padding="xs" size={520} yOffset="14vh"
+      aria-label="Быстро открыть файл" centered={false}>
+      {opened && <ProjectFilePicker key={root} root={root} rpc={rpc} onOpenFile={(path) => {
+        onOpenFile(path);
+        onClose();
+      }} />}
+    </Modal>
   );
 }

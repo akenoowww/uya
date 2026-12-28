@@ -23,6 +23,7 @@ import {
   SynapseBroker, type SynapseRunSessionContext,
 } from "./synapse-broker";
 import { VerifyManager } from "./verify";
+import { TeamAgents } from "./team-agents";
 import { Workspace } from "./workspace";
 
 const fixtureUrl = "http://127.0.0.1:28193/mcp";
@@ -113,6 +114,35 @@ function expectToolError(response: unknown, message: string): void {
 }
 
 describe("SynapseBroker", () => {
+  test("board creation requires a real grant and never starts work or leaks to child sessions", async () => {
+    const broker = new SynapseBroker();
+    const tasks: { title: string; id: string; column: string }[] = [];
+    const listTasks = async () => tasks;
+    const createTask = mock(async (title: string) => {
+      const task = { title, id: "test-card", column: "todo" };
+      tasks.push(task);
+      return task;
+    });
+    const context = fixtureContext();
+    const root = broker.registerSession({ ...context, listTasks, createTask });
+    const reader = broker.registerSession({ ...fixtureContext("reader"), listTasks });
+    const child = broker.registerSession({ ...fixtureContext("child", 1), listTasks, createTask });
+    const list = async (token: string) => (await post(broker, token, rpc("tools/list"))).text();
+    expect(await list(root.token)).toContain("uya_create_task");
+    expect(await list(reader.token)).toContain("uya_list_tasks");
+    expect(await list(reader.token)).not.toContain("uya_create_task");
+    expect(await list(child.token)).not.toContain("uya_list_tasks");
+    const input = { title: "Check sidebar", description: "Verify narrow widths." };
+    context.requestApproval.mockResolvedValueOnce("reject");
+    await call(broker, root.token, "uya_create_task", input);
+    expect(createTask).not.toHaveBeenCalled();
+    const result = resultText(await call(broker, root.token, "uya_create_task", input));
+    expect(context.requestApproval.mock.calls[0][0]).toMatchObject({ detail: "Check sidebar\n\nVerify narrow widths." });
+    expect(JSON.parse(result)).toMatchObject({ created: { title: input.title, column: "todo" }, started: false });
+    expect(JSON.parse(resultText(await call(broker, reader.token, "uya_list_tasks")))).toEqual({ tasks });
+    expect(createTask).toHaveBeenCalledTimes(1);
+    await Promise.all([root.close(), reader.close(), child.close()]);
+  });
   test("authorizes POST with the run token and revokes it on close or abort", async () => {
     const broker = new SynapseBroker();
     const controller = new AbortController();
@@ -478,6 +508,7 @@ test("a lead can discover and delegate image generation through Uya and receive 
     const leadMedia: AdapterRequest["mediaAttachments"][] = [];
     const childRequests: AdapterRequest[] = [];
     const childArgs: string[][] = [];
+    const childPackets: unknown[] = [];
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/8xoAAAAASUVORK5CYII=", "base64");
     const mediaAttachments = [{ name: "reference.png", mimeType: "image/png", base64: png.toString("base64"), bytes: png.length }];
     const outside = join(directory, "outside.png");
@@ -499,24 +530,28 @@ test("a lead can discover and delegate image generation through Uya and receive 
       childRequests.push(request);
       const invocation = await prepareCodex(request, directory, {});
       childArgs.push(invocation.args);
+      const feed = invocation.dialog!((packet) => childPackets.push(packet), () => {});
+      const threadId = "image-thread";
+      feed(JSON.stringify({ id: 1, result: {} }));
+      feed(JSON.stringify({ id: 2, result: {
+        thread: { id: threadId }, cwd: path, model: request.model, sandbox: { type: "workspaceWrite" },
+      } }));
       await mkdir(join(path, "generated_images"));
       await mkdir(join(path, "assets"));
       await writeFile(join(path, "native.png"), png);
       await writeFile(join(path, "generated_images", "unreported.png"), png);
       await writeFile(join(path, "assets", "linked icon.png"), png);
       if (process.platform !== "win32") await symlink(outside, join(path, "symlink.png"));
-      const reportImage = (id: string, savedPath: string) => invocation.parse?.(JSON.stringify({
-        type: "item.completed", item: { type: "image_generation_call", id, status: "completed", saved_path: savedPath },
-      }));
+      const emitItem = (item: unknown) => feed(JSON.stringify({ method: "item/completed", params: { threadId, item } }));
+      const reportImage = (id: string, savedPath: string) => emitItem({
+        type: "imageGeneration", id, status: "completed", savedPath,
+      });
       reportImage("native", join(path, "native.png"));
       reportImage("outside", outside);
       reportImage("symlink", "symlink.png");
       reportImage("protected", "var/ai/protected.png");
-      invocation.parse?.(JSON.stringify({
-        type: "item.completed", item: {
-          type: "agent_message", id: "reply", text: "Saved [the icon](assets/linked%20icon.png) and [a draft](./native.png).",
-        },
-      }));
+      emitItem({ type: "agentMessage", id: "reply", text: "Saved [the icon](assets/linked%20icon.png) and [a draft](./native.png)." });
+      feed(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { status: "completed" } } }));
       return {};
     };
     const unexpectedStep = async () => { throw new Error("Unexpected mission step."); };
@@ -537,7 +572,8 @@ test("a lead can discover and delegate image generation through Uya and receive 
     });
 
     expect(finished.run.status).toBe("succeeded");
-    expect(leadMedia).toEqual([mediaAttachments, undefined]);
+    expect(leadMedia[0]).toEqual(mediaAttachments);
+    expect(leadMedia.slice(1).every((media) => media === undefined)).toBe(true);
     expect(childRequests[0]?.mediaAttachments).toBeUndefined();
     expect(leadPrompts[0]).toContain("image Codex/gpt-6.2-sol, Arena Elo 1458 (gpt-image-1, #1), native image_generation");
     const toolReply = (tool: string) => {
@@ -555,9 +591,13 @@ test("a lead can discover and delegate image generation through Uya and receive 
     expect(childRequests[0]).toMatchObject({ provider: { id: "codex" }, model: "gpt-6.2-sol", accessMode: "agent" });
     expect(childRequests[0].prompt).toContain("use image_generation");
     expect(childArgs[0]).toContain("image_generation");
-    expect(childArgs[0]).toContain("workspace-write");
+    expect(childPackets).toContainEqual(expect.objectContaining({
+      method: "thread/start", params: expect.objectContaining({ sandbox: "workspace-write", cwd: path }),
+    }));
     expect(finished.artifacts.map(({ path }) => path).sort()).toEqual(["assets/linked icon.png", "generated_images/unreported.png", "native.png"]);
-    expect(toolReply(imageAction.tool)).toMatchObject({
+    expect(toolReply(imageAction.tool)).toMatchObject({ status: "queued", subagentId: expect.any(String) });
+    const result = leadPrompts.flatMap((prompt) => prompt.split("\n\n")).find((part) => part.startsWith("Subagent result "));
+    expect(JSON.parse(result!.slice("Subagent result ".length))).toMatchObject({
       providerId: "codex", accessMode: "agent", artifacts: finished.artifacts,
     });
   } finally {
@@ -773,6 +813,99 @@ for (const framing of ["newline", "content-length"] as const) {
     }
   });
 }
+
+test("team controls keep IDs local, respect wait deadlines and deliver each result once", async () => {
+  const broker = new SynapseBroker();
+  const context = fixtureContext("team");
+  const finish = Promise.withResolvers<void>();
+  const agents = new TeamAgents(context.signal, async (input) => {
+    await finish.promise;
+    return { ...consultation, subagentId: input.subagentId, status: "succeeded" };
+  }, context.emitSynapseCall, () => false, () => ({ needsUser: false }));
+  const session = broker.registerSession({ ...context, agents });
+  const peer = fixtureContext("peer");
+  const other = broker.registerSession({ ...peer, agents: new TeamAgents(peer.signal, peer.consultSpecialist,
+    peer.emitSynapseCall, () => false, () => ({ needsUser: false })) });
+  const control = async (args: Record<string, unknown>) =>
+    JSON.parse(resultText(await call(broker, session.token, "uya_subagents", args)));
+  try {
+    const assignment = { domain: "code", task: "Review", subagentId: "review" };
+    const receipt = await call(broker, session.token, "uya_consult_specialist", assignment);
+    expect(JSON.parse(resultText(receipt))).toMatchObject({ status: "queued", subagentId: "review" });
+    expect(toolReply.parse(await call(broker, session.token, "uya_consult_specialist", assignment)).result.isError).toBe(true);
+    expect(toolReply.parse(await call(broker, other.token, "uya_subagents", { action: "cancel", subagentId: "review" })).result.isError).toBe(true);
+    expect(await control({ action: "wait", timeoutMs: 1 })).toEqual({ results: [], running: true });
+    finish.resolve();
+    expect(await control({ action: "wait", subagentId: "review" })).toMatchObject({ status: "succeeded", reply: consultation.reply });
+    expect(agents.pending).toBe(false);
+    expect(await control({ action: "status", subagentId: "review" })).toMatchObject({ status: "succeeded" });
+    expect(await control({ action: "send", subagentId: "review", message: "Follow up" })).toMatchObject({ delivery: "follow_up" });
+    await agents.join();
+    const next = await agents.receive(false, true);
+    expect(next.results).toHaveLength(1);
+    expect(next.results[0]).toMatchObject({ subagentId: "review", status: "succeeded" });
+    expect(agents.pending).toBe(false);
+    expect(toolReply.parse(await call(broker, session.token, "uya_consult_specialist", assignment)).result.isError).toBe(true);
+  } finally {
+    finish.resolve();
+    await agents.join();
+    session.close();
+    other.close();
+  }
+});
+
+test.skipIf(!loopback)("a pending MCP wait leaves the stdio bridge available for cancellation", async () => {
+  if (!loopback) throw new Error("The loopback server is unavailable.");
+  const dir = await mkdtemp(join(tmpdir(), "uya-agent-wait-"));
+  const controller = new AbortController();
+  const context = fixtureContext("background-bridge", 0, controller.signal);
+  const agents = new TeamAgents(controller.signal, async (_input, hooks) => {
+    if (!hooks) throw new Error("missing controls");
+    await new Promise<void>((done) => hooks.signal.addEventListener("abort", () => done(), { once: true }));
+    hooks.signal.throwIfAborted();
+    return consultation;
+  }, context.emitSynapseCall, () => false, () => ({ needsUser: false }));
+  const session = socketBroker.registerSession({ ...context, agents });
+  try {
+    const spec = await writeMcpBridgeSpec(dir, { token: session.token, url: `http://127.0.0.1:${loopback.port}/mcp` });
+    const handle = JSON.parse(resultText(await call(socketBroker, session.token, "uya_consult_specialist", {
+      domain: "code", task: "Check", subagentId: "review",
+    })));
+    expect(handle.status).toBe("queued");
+    const waiting = Promise.withResolvers<void>();
+    const control = agents.control.bind(agents);
+    agents.control = async (input) => {
+      if (input.action === "wait") waiting.resolve();
+      return control(input);
+    };
+    const child = Bun.spawn([spec.command, "--no-env-file", "-e", bridgeScript, join(dir, "uya-mcp-bridge.json")], {
+      stdin: "pipe", stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(4500),
+    });
+    try {
+      const packet = (action: string, id: number) => encode(rpc("tools/call", {
+        name: "uya_subagents", arguments: { action, subagentId: "review", ...(action === "wait" && { timeoutMs: 15000 }) },
+      }, id), "newline");
+      child.stdin.write(packet("wait", 1));
+      await child.stdin.flush();
+      await Promise.race([waiting.promise, child.exited.then(() => { throw new Error("Bridge stopped while waiting"); })]);
+      child.stdin.write(packet("cancel", 2));
+      await child.stdin.end();
+      const replies = decode(Buffer.from(await new Response(child.stdout).arrayBuffer()), "newline") as { id: number }[];
+      expect(await child.exited).toBe(0);
+      expect(replies.map((r) => r.id).sort()).toEqual([1, 2]);
+      expect(JSON.parse(resultText(replies.find((r) => r.id === 1)))).toMatchObject({ status: "cancelled" });
+      expect(agents.pending).toBe(false);
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await child.exited;
+    }
+  } finally {
+    controller.abort();
+    await agents.join();
+    session.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 7000);
 
 test("isolated awareness warns against shell/write tools and empty runs after tool errors fail clearly", async () => {
   const awareness = buildSynapseAwarenessPrompt({

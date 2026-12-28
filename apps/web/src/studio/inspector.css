@@ -38,7 +38,7 @@
   @media (prefers-reduced-motion: no-preference) {
     .inspect button { transition: background 110ms, border-color 110ms; }
   }
-  .inspect button:hover:not(:disabled) { border-color: var(--uya-border-strong); background: var(--uya-bg-hover); }
+  .inspect button:hover:not(:disabled) { color: var(--uya-text-primary); border-color: var(--uya-border-strong); background: var(--uya-bg-hover); }
   .inspect-search:focus-within { border-color: var(--uya-border-strong); }
   .inspect-search:has(input:focus-visible) {
     border-color: var(--uya-border-strong);
@@ -54,7 +54,7 @@
   }
   .inspect button:disabled { opacity: .45; cursor: default; }
   .inspect button.inspect-primary { color: var(--uya-action-fg); background: var(--uya-action-bg); border-color: transparent; }
-  .inspect button.inspect-primary:hover:not(:disabled) { background: var(--uya-action-bg-hover); border-color: transparent; }
+  .inspect button.inspect-primary:hover:not(:disabled) { color: var(--uya-action-fg); background: var(--uya-action-bg-hover); border-color: transparent; }
   .inspect h2 { margin: 0; font: inherit; font-size: var(--uya-text-lg); font-weight: 600; line-height: var(--uya-lh-tight); letter-spacing: -.02em; }
   .inspect strong { font-weight: 600; }
   .inspect svg { flex: none; }

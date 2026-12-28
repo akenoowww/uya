@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
 import type { EditorSelection, RpcCall } from "@ide/protocol";
 import type { Draft, EditorDrafts } from "./editorDrafts";
+import { saveEditorDraft } from "./editorDrafts";
 import "./editor.css";
 import { isMac } from "./shortcuts";
 import { monacoThemeName, resolveColorScheme, themeTokens } from "./theme";
@@ -19,6 +20,7 @@ interface EditorProps {
   refreshKey?: number;
   revealLine?: number;
   revealNonce?: number;
+  onDraftChange?(): void;
   onSelectionChange(selection: EditorSelection | null): void;
 }
 
@@ -29,10 +31,11 @@ interface OpenEditorProps extends Omit<EditorProps, "root" | "path"> {
 
 type SavedIndicatorPhase = "idle" | "visible" | "fading";
 
-function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = false, refreshKey = 0, revealLine, revealNonce, onSelectionChange }: OpenEditorProps) {
+function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = false, refreshKey = 0, revealLine, revealNonce, onSelectionChange, onDraftChange }: OpenEditorProps) {
   const modelId = useId();
   const host = useRef<HTMLDivElement>(null);
   const notifySelection = useRef(onSelectionChange);
+  const notifyDraft = useRef(onDraftChange);
   const isActive = useRef(active);
   const isReadOnly = useRef(readOnly);
   const editorInstance = useRef<editor.IStandaloneCodeEditor | null>(null);
@@ -63,6 +66,8 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
   }
 
   useLayoutEffect(() => { notifySelection.current = onSelectionChange; }, [onSelectionChange]);
+  useLayoutEffect(() => { notifyDraft.current = onDraftChange; }, [onDraftChange]);
+  useEffect(() => { notifyDraft.current?.(); }, [dirty, saving]);
   useLayoutEffect(() => {
     isActive.current = active;
     if (active) publishSelection.current?.();
@@ -196,18 +201,16 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
 
       const saveFile = () => {
         if (isReadOnly.current || opened.pendingSave || opened.text === opened.baseline.text) return;
-        opened.saveError = undefined;
-        opened.pendingSave = api("workspace.write", { path, workspacePath: root, text: opened.text, revision: opened.baseline.revision }).then((saved) => {
-          opened.baseline = saved;
+        void saveEditorDraft(api, root, path, opened).then(() => {
           if (current) {
-            setDiskChanged(false);
-            showSavedFeedback();
+            if (!opened.saveError) {
+              setDiskChanged(false);
+              showSavedFeedback();
+            }
+            reflectChanges();
+          } else {
+            notifyDraft.current?.();
           }
-        }).catch((reason: unknown) => {
-          opened.saveError = reason instanceof Error ? reason.message : "Не удалось сохранить файл.";
-        }).finally(() => {
-          opened.pendingSave = undefined;
-          reflectChanges();
         });
         reflectChanges();
       };

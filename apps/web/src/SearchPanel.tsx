@@ -115,7 +115,7 @@ export function SearchPanel({ root, api, seedQuery, onOpenMatch, onAttachFiles, 
             <Group gap={4} wrap="nowrap">
               <TextInput
                 size="xs"
-                style={{ flex: 1 }}
+                style={{ flex: 1, minWidth: 0 }}
                 aria-label="Фильтр файлов по шаблону glob"
                 placeholder="Фильтр файлов (glob)…"
                 value={glob}

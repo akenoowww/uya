@@ -20,8 +20,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Serialize)]
 pub struct Connection {
-    port: u16,
-    token: String,
+    pub(crate) port: u16,
+    pub(crate) token: String,
 }
 
 #[derive(Deserialize)]
@@ -94,18 +94,58 @@ impl Drop for Process {
 }
 
 #[derive(Default)]
-pub struct Sidecar(Mutex<Option<Process>>);
+enum CoreState {
+    #[default]
+    Idle,
+    Running(Process),
+    Stopped,
+}
+
+#[derive(Default)]
+pub struct Sidecar(Mutex<CoreState>);
 
 impl Sidecar {
-    pub fn connect(&self, app: &tauri::AppHandle) -> Result<Connection, String> {
+    pub(crate) fn control_connection(&self) -> Result<Connection, String> {
         let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(process) = &mut *state {
-            if matches!(process.child.try_wait(), Ok(None)) {
-                return Ok(process.connection.clone());
-            }
+        let unavailable = || {
+            "Локальное ядро Uya отключено. Переподключитесь и проверьте статус задачи.".to_owned()
+        };
+        let CoreState::Running(process) = &mut *state else {
+            return Err(unavailable());
+        };
+        if !matches!(process.child.try_wait(), Ok(None)) {
+            return Err(unavailable());
         }
-        drop(state.take());
+        Ok(process.connection.clone())
+    }
 
+    pub fn connect(&self, app: &tauri::AppHandle) -> Result<Connection, String> {
+        self.connect_with(|| Self::start(app))
+    }
+
+    fn connect_with(
+        &self,
+        start: impl FnOnce() -> Result<Process, String>,
+    ) -> Result<Connection, String> {
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        match &mut *state {
+            CoreState::Stopped => return Err("Uya завершает работу.".into()),
+            CoreState::Running(process) => {
+                if matches!(process.child.try_wait(), Ok(None)) {
+                    return Ok(process.connection.clone());
+                }
+                // Release the previous profile lock before trying to reconnect.
+                *state = CoreState::Idle;
+            }
+            CoreState::Idle => {}
+        }
+        let process = start()?;
+        let connection = process.connection.clone();
+        *state = CoreState::Running(process);
+        Ok(connection)
+    }
+
+    fn start(app: &tauri::AppHandle) -> Result<Process, String> {
         let mut random = [0_u8; 32];
         getrandom::fill(&mut random).map_err(|_| "Could not secure the local connection.")?;
         let token = BASE64_URL_SAFE_NO_PAD.encode(random);
@@ -163,16 +203,14 @@ impl Sidecar {
                 return Err("The local orchestrator did not report a valid listening port.".into())
             }
         };
-        let connection = process.connection.clone();
-        *state = Some(process);
-        Ok(connection)
+        Ok(process)
     }
 
     pub fn shutdown(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
+        // A get_core_connection job may still be queued on the blocking pool.
+        // Once the window is gone, it must not spawn a new core or reclaim the profile.
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        *state = CoreState::Stopped;
     }
 }
 
@@ -240,6 +278,51 @@ mod tests {
         };
         assert!(error.message().contains("Update Uya"));
         assert!(serde_json::from_str::<StartupReport>(r#"{"error":"raw SQLite error"}"#).is_err());
+    }
+
+    #[test]
+    fn shutdown_releases_the_profile_and_rejects_late_reconnects() {
+        let sidecar = Sidecar::default();
+        let directory =
+            std::env::temp_dir().join(format!("uya-exit-{}", getrandom::u64().unwrap()));
+        // A failed launch is retryable, unlike a deliberate shutdown.
+        assert!(sidecar.connect_with(|| Err("offline".into())).is_err());
+        let open = || {
+            let lock = lock_data_directory(&directory)?;
+            #[cfg(windows)]
+            let mut command = {
+                let mut command = Command::new(std::env::var_os("COMSPEC").unwrap());
+                command.args(["/D", "/Q", "/C", "set /p UYA_TEST="]);
+                command.creation_flags(CREATE_NO_WINDOW);
+                command
+            };
+            #[cfg(unix)]
+            let mut command = Command::new("/bin/cat");
+            let child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            Ok(Process {
+                child,
+                connection: Connection {
+                    port: 42,
+                    token: String::new(),
+                },
+                _data_lock: lock,
+            })
+        };
+        assert_eq!(sidecar.connect_with(open).unwrap().port, 42);
+        assert_eq!(sidecar.control_connection().unwrap().port, 42);
+        assert!(lock_data_directory(&directory).is_err());
+        assert!(sidecar.connect_with(|| panic!("second launch")).is_ok());
+        sidecar.shutdown();
+        sidecar.shutdown();
+        assert!(sidecar.control_connection().is_err());
+        assert!(sidecar.connect_with(|| panic!("late launch")).is_err());
+        drop(lock_data_directory(&directory).unwrap());
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

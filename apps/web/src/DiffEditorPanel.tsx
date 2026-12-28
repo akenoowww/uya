@@ -5,13 +5,15 @@ import {
 } from "@phosphor-icons/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
-import { patchSession, savePatch, syncPatchDraft } from "./patchSession";
 import type { IDisposable, editor } from "monaco-editor";
-import type { RpcCall } from "@ide/protocol";
-import { applySelectedFiles, applyUnifiedDiff, checkEditorDraft, isUnifiedDiff, parseUnifiedDiff, readPatchSource } from "./patchApply";
+import type { RpcCall, RunFileChange } from "@ide/protocol";
+import { HintTooltip } from "./components/Tooltip";
 import type { EditorDrafts } from "./editorDrafts";
-import { useWorkbench } from "./workbenchContext";
+import { diffSummary } from "./editorTabs";
+import { applySelectedFiles, applyUnifiedDiff, checkEditorDraft, isUnifiedDiff, parseUnifiedDiff, readPatchSource } from "./patchApply";
 import type { MultiFilePatchEntry } from "./patchApply";
+import { patchSession, savePatch, syncPatchDraft } from "./patchSession";
+import { useWorkbench } from "./workbenchContext";
 import {
   type DiffReviewComment,
   EMPTY_DIFF_REVIEW_COMMENTS,
@@ -30,6 +32,8 @@ export interface DiffTarget {
   mode: "git" | "apply" | "arena";
   path: string;
   staged?: boolean;
+  /** Current Git changes in the files reported by one agent turn. */
+  review?: { runId: string; files: readonly RunFileChange[] };
   proposedCode?: string;
   language?: string;
   multiFiles?: MultiFilePatchEntry[];
@@ -51,7 +55,7 @@ interface CommentDraftTarget extends DiffLineSelection {
 interface Props {
   root: string | null;
   api: RpcCall;
-  drafts: EditorDrafts;
+  drafts?: EditorDrafts;
   target: DiffTarget;
   refreshKey?: number;
   onApplied?: (path: string) => void;
@@ -66,16 +70,20 @@ export function DiffEditorPanel(props: Props) {
 function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, session }: Props & {
   session: ReturnType<typeof patchSession>;
 }) {
-  const { store, attachContextToComposer, openDiffInApp } = useWorkbench();
+  const { store, attachContextToComposer, openDiffInApp, readEditorDrafts } = useWorkbench();
+  const activeDrafts = drafts ?? readEditorDrafts();
   const modelId = useId();
   const host = useRef<HTMLDivElement>(null);
   const diffEditorRef = useRef<editor.IStandaloneDiffEditor | null>(null);
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const sentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [inlineMode, setInlineMode] = useState(false);
+  const [narrow, setNarrow] = useState(false);
+  const [inlineChoice, setInlineChoice] = useState<boolean>();
+  const inlineMode = inlineChoice ?? narrow;
   const inlineModeRef = useRef(inlineMode);
   const { saving, error: saveError, version } = useStore(session.status);
+  const [summary, setSummary] = useState<ReturnType<typeof diffSummary>>();
   const [savedBanner, setSavedBanner] = useState(false);
   const [error, setError] = useState("");
   const [warning, setWarning] = useState("");
@@ -109,12 +117,14 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
   const isApply = target.mode === "apply";
   // An unrelated filesystem event must not silently rebase a reviewed proposal.
   const diskRefresh = isApply ? 0 : refreshKey;
+  const replaceFile = isApply && !isNewFile && activeCode !== undefined && !isUnifiedDiff(activeLanguage, activeCode);
   const hunks = useMemo(() => isApply && activeCode && isUnifiedDiff(activeLanguage, activeCode)
     ? parseUnifiedDiff(activeCode)?.hunks : undefined, [activeCode, activeLanguage, isApply]);
   const selected = selections.get(activePath);
   const skipped = selected?.size === 0;
   const hasSelection = multiFiles?.some(({ path }) => !completed.has(path) && selections.get(path)?.size !== 0);
   const filename = workspaceLabel(activePath);
+  const viewLabel = inlineMode ? "Сравнение рядом" : "В одном столбце";
 
   const currentFileCommentCount = useMemo(
     () => workspaceComments.filter((item) => item.path === activePath).length,
@@ -133,6 +143,16 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
   useEffect(() => {
     if (isApply) diffEditorRef.current?.updateOptions({ readOnly: saving || skipped || savedBanner });
   }, [isApply, saving, skipped, savedBanner, loaded]);
+
+  useEffect(() => {
+    const container = host.current;
+    if (!container) return;
+    const update = () => setNarrow(container.clientWidth < 700);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     inlineModeRef.current = inlineMode;
@@ -160,11 +180,13 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
     if (!container || !root) return;
     let active = true;
     let diffEditor: editor.IStandaloneDiffEditor | undefined;
+    let diffListener: { dispose(): void } | undefined;
     let originalModel: editor.ITextModel | undefined;
     let modifiedModel: editor.ITextModel | undefined;
     let selectionDisposable: IDisposable | undefined;
 
     setLoaded(false);
+    setSummary(undefined);
     setError("");
     setWarning("");
     setManual(edits.has(activePath));
@@ -248,6 +270,9 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
         theme: monacoThemeName(resolveColorScheme()),
         automaticLayout: true,
         renderSideBySide: !inlineModeRef.current,
+        useInlineViewWhenSpaceIsLimited: false,
+        lineNumbersMinChars: 3,
+        scrollbar: { verticalScrollbarSize: 9, horizontalScrollbarSize: 9 },
         originalEditable: false,
         readOnly: !isApply || alreadyApplied || selections.get(activePath)?.size === 0,
         // The standalone gutter menu schedules context lookups after a hidden
@@ -263,7 +288,12 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
         scrollBeyondLastLine: false,
         ignoreTrimWhitespace: false,
       });
+      diffListener = diffEditor.onDidUpdateDiff(() => {
+        const changes = diffEditor?.getLineChanges();
+        if (active && changes) setSummary(diffSummary(changes));
+      });
       diffEditor.setModel({ original: originalModel, modified: modifiedModel });
+      diffEditor.revealFirstDiff();
       const modifiedEditor = diffEditor.getModifiedEditor();
       selectionDisposable = modifiedEditor.onDidChangeCursorSelection(() => {
         if (!active) return;
@@ -306,6 +336,7 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
       active = false;
       selectionDisposable?.dispose();
       diffEditorRef.current = null;
+      diffListener?.dispose();
       diffEditor?.setModel(null);
       diffEditor?.dispose();
       originalModel?.dispose();
@@ -321,11 +352,11 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
     if (!all && (!loaded || skipped || (!isNewFile && !revision))) return;
     const saved = await savePatch(store, session, async () => {
       if (all && multiFiles) return applySelectedFiles(api, root, multiFiles, {
-        completed, selections, revisions, edits, drafts,
+        completed, selections, revisions, edits, drafts: activeDrafts,
       });
       const model = diffEditorRef.current?.getModifiedEditor().getModel();
       if (!model) throw new Error("Перезагрузите патч и повторите попытку.");
-      checkEditorDraft(drafts, root, activePath);
+      checkEditorDraft(activeDrafts, root, activePath);
       await api("workspace.applyEdits", {
         workspacePath: root, edits: [{ path: activePath, text: model.getValue(undefined, true), revision }],
       });
@@ -462,7 +493,7 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
   const badgeLabel = target.mode === "arena"
     ? `Арена · ${target.arenaLabel ?? target.arenaSlotId}`
     : isApply
-      ? "Предпросмотр"
+      ? replaceFile ? "Весь файл" : "Предпросмотр"
       : target.staged
         ? "В индексе"
         : "Рабочая копия";
@@ -477,15 +508,34 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
 
   return (
     <section className="tool-pane editor-pane diff-pane" aria-label="Просмотр diff">
-      <header className="tool-heading">
+      <header className="tool-heading diff-heading">
         <div className="editor-filename" title={activePath}>
           <GitDiff size={14} weight="duotone" />
-          <span>{filename}</span>
+          <HintTooltip label={activePath}><span>{filename}</span></HintTooltip>
           <Badge size="xs" variant="light" color={target.mode === "arena" ? "teal" : isApply ? "brand" : target.staged ? "teal" : "gray"} radius="sm" style={{ flexShrink: 0 }}>
             {badgeLabel}
           </Badge>
         </div>
         <Group gap={4} wrap="wrap" className="tool-actions">
+          {summary && summary.count > 0 && (
+            <HintTooltip label={`Добавлено строк: ${summary.added}. Удалено: ${summary.removed}. Фрагментов: ${summary.count}.`}>
+              <span className="diff-summary">
+                <span>+{summary.added}</span><span>−{summary.removed}</span>
+              </span>
+            </HintTooltip>
+          )}
+          {summary && summary.count > 1 && (
+            <>
+              <HintTooltip label="Предыдущий фрагмент">
+                <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Предыдущий фрагмент"
+                  onClick={() => diffEditorRef.current?.goToDiff("previous")}><CaretUp size={14} /></ActionIcon>
+              </HintTooltip>
+              <HintTooltip label="Следующий фрагмент">
+                <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Следующий фрагмент"
+                  onClick={() => diffEditorRef.current?.goToDiff("next")}><CaretDown size={14} /></ActionIcon>
+              </HintTooltip>
+            </>
+          )}
           {root && !error && (
             <Button
               size="compact-xs"
@@ -498,27 +548,29 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
               {commentButtonLabel}
             </Button>
           )}
-          <ActionIcon
-            size="sm"
-            variant="subtle"
-            color="gray"
-            aria-label={inlineMode ? "Сравнение рядом" : "Встроенный diff"}
-            title={inlineMode ? "Сравнение рядом" : "Встроенный diff"}
-            onClick={() => setInlineMode((current) => !current)}
-          >
-            {inlineMode ? <Columns size={14} /> : <Rows size={14} />}
-          </ActionIcon>
-          <ActionIcon
-            size="sm"
-            variant="subtle"
-            color="gray"
-            aria-label="Обновить diff"
-            title="Обновить diff"
-            disabled={saving}
-            onClick={() => edits.has(activePath) ? setConfirmReload(true) : reload()}
-          >
-            <ArrowClockwise size={13} />
-          </ActionIcon>
+          <HintTooltip label={viewLabel}>
+            <ActionIcon
+              size="sm"
+              variant="subtle"
+              color="gray"
+              aria-label={viewLabel}
+              onClick={() => setInlineChoice(!inlineMode)}
+            >
+              {inlineMode ? <Columns size={14} /> : <Rows size={14} />}
+            </ActionIcon>
+          </HintTooltip>
+          <HintTooltip label="Обновить diff">
+            <ActionIcon
+              size="sm"
+              variant="subtle"
+              color="gray"
+              aria-label="Обновить diff"
+              disabled={saving}
+              onClick={() => edits.has(activePath) ? setConfirmReload(true) : reload()}
+            >
+              <ArrowClockwise size={13} />
+            </ActionIcon>
+          </HintTooltip>
           {multiFiles && (
             <Button
               size="compact-xs"
@@ -542,7 +594,7 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
               leftSection={savedBanner ? <Check size={12} weight="bold" /> : <FloppyDisk size={13} weight="duotone" />}
               onClick={() => void applyChanges()}
             >
-              {savedBanner ? "Применено" : isNewFile ? "Создать файл" : "Применить к файлу"}
+              {savedBanner ? "Применено" : isNewFile ? "Создать файл" : replaceFile ? "Заменить файл" : "Применить к файлу"}
             </Button>
           )}
         </Group>
@@ -611,6 +663,9 @@ function DiffView({ root, api, drafts, target, refreshKey = 0, onApplied, sessio
           <Button size="compact-xs" color="red" disabled={saving} onClick={reload}>Сбросить правки</Button>
         </Group>
       </Alert>}
+      {replaceFile && loaded && !savedBanner && (
+        <p className="editor-note">При замене предложенный код станет полным содержимым файла {activePath}.</p>
+      )}
       {saveError && <p className="editor-inline-error" role="alert">{saveError}</p>}
       {warning && <Alert color="yellow" variant="light" radius="md" py={5} px={10}>{warning}</Alert>}
       {error && <p className="editor-inline-error" role="alert">{error}</p>}

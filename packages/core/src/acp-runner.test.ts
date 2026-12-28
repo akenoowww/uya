@@ -11,7 +11,7 @@ import { AcpSessionPool, type AcpSession } from "./session-pool";
 const workspace = realpathSync(process.cwd());
 const permissionOptions = [
   { optionId: "permit-once", kind: "allow_once", name: "Allow once" },
-  { optionId: "permit-session", kind: "allow_always", name: "Allow for session" },
+  { optionId: "permit-session", kind: "allow_session", name: "Allow for session" },
   { optionId: "deny", kind: "reject_once", name: "Reject" },
 ];
 const uyaMcpServer = {
@@ -24,6 +24,9 @@ interface FixturePermission {
 }
 
 interface Fixture {
+  steer?: boolean;
+  initialMode?: string;
+  ignoreModeChange?: boolean;
   tools?: FixturePermission[];
   updates?: Record<string, unknown>[];
   loadUpdates?: Record<string, unknown>[];
@@ -66,7 +69,7 @@ let promptId;
 let permissionIndex = 0;
 let model = "fixture-default";
 let effort = "low";
-let mode = fixture.modeOption?.currentValue ?? fixture.modes?.currentModeId;
+let mode = fixture.modeOption?.currentValue ?? fixture.modes?.currentModeId ?? fixture.initialMode;
 let bridgePath;
 let startupBridgeConfig;
 
@@ -86,7 +89,11 @@ function configOptions() {
   return [
     { id: "model", category: "model", currentValue: model, options: ["fixture-default", "fixture-next"] },
     { id: "effort", category: "thought_level", currentValue: effort, options: ["low", "medium", "high"] },
-    ...(fixture.modeOption ? [{ id: "mode", category: "mode", currentValue: mode, options: fixture.modeOption.options }] : []),
+    ...(fixture.modeOption
+      ? [{ id: "mode", category: "mode", currentValue: mode, options: fixture.modeOption.options }]
+      : fixture.initialMode
+        ? [{ id: "mode", category: "mode", currentValue: mode, options: ["default", "accept-edits", "auto", "plan"] }]
+        : []),
   ];
 }
 
@@ -113,6 +120,7 @@ const methods = {
     };
     reply(message.id, {
       protocolVersion: 1,
+      ...(fixture.steer && { agentInfo: { name: "Antigravity ACP Server", version: "1.5.18" } }),
       agentCapabilities: {
         ...(fixture.omitPromptCapabilities ? {} : { promptCapabilities: { image: fixture.imageSupport } }),
         ...(fixture.loadSession ? { loadSession: true } : {}),
@@ -162,7 +170,7 @@ const methods = {
     const { configId, value } = message.params;
     if (configId === "model") model = value;
     if (configId === "effort") effort = value;
-    if (configId === "mode") mode = value;
+    if (configId === "mode" && !fixture.ignoreModeChange) mode = value;
     reply(message.id, { configOptions: configOptions() });
   },
   "session/set_model"(message) {
@@ -170,6 +178,11 @@ const methods = {
     reply(message.id, {});
   },
   "session/prompt"(message) {
+    if (fixture.steer && !promptId) {
+      promptId = message.id;
+      return;
+    }
+    if (fixture.steer) reply(promptId, { stopReason: "end_turn" });
     if (fixture.exitDuringPrompt) process.exit(17);
     promptId = message.id;
     permissionIndex = 0;
@@ -195,7 +208,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 type FixtureRequest = Partial<Omit<AdapterRequest, "provider" | "output">>;
 const pools = new Set<AcpSessionPool>();
 
-function startFixture(fixture: Fixture, request: FixtureRequest = {}, pool?: AcpSessionPool) {
+function startFixture(fixture: Fixture, request: FixtureRequest = {}, pool?: AcpSessionPool,
+  setSteering?: AdapterRequest["output"]["setSteering"]) {
   if (pool) pools.add(pool);
   const toolEvents: { title: string; meta: ToolMeta | undefined }[] = [];
   const messages: string[] = [];
@@ -208,6 +222,7 @@ function startFixture(fixture: Fixture, request: FixtureRequest = {}, pool?: Acp
     },
     prompt: "Fixture prompt", signal: AbortSignal.timeout(2_500), ...request,
     output: {
+      setSteering,
       raw() {},
       emit(type, text, meta) {
         if (type === "tool") toolEvents.push({ title: text, meta });
@@ -352,8 +367,9 @@ test.each(["read-only", "agent"] as const)("ACP configures MCP and allows inject
       { name: "other-MCP", command: "/fixture/other", args: [], env: [] },
     ],
   });
-  expect(log.decisions).toEqual(selected("permit-once", "permit-once", "permit-once", "permit-session", "deny", "deny", "deny", "deny"));
-  expect(approvals).toEqual(accessMode === "agent" ? ["mcp__other-MCP__tool", "terminal", "uya_unknown"] : []);
+  expect(log.decisions).toEqual(selected("permit-once", "permit-once", "permit-once", "deny", "deny", "deny", "deny", "deny"));
+  expect(approvals).toEqual(accessMode === "agent"
+    ? ["uya_get_workbench", "mcp__other-MCP__tool", "terminal", "uya_unknown"] : []);
 });
 
 test("ACP ignores MCP in isolated mode and enables MCP in workspace-less read-only/agent modes", async () => {
@@ -383,6 +399,24 @@ test("ACP rejects an invalid MCP server name before opening a workspace session"
   }, pool);
   await expect(run).rejects.toThrow("Invalid MCP server name.");
   expect(pool.session).toBeUndefined();
+});
+
+test("ACP selects only advertised modes, verifies the reply and restores manual approval", async () => {
+  const pool = new AcpSessionPool();
+  const request = { accessMode: "agent" as const, workspacePath: workspace, conversationKey: "mode" };
+  for (const approvalPolicy of ["accept-edits", "auto", "ask"] as const) {
+    const initialMode = approvalPolicy === "ask" ? "auto" : "default";
+    const { log } = await runFixture({ initialMode }, { ...request, approvalPolicy }, pool);
+    const mode = log.requests.find((r) => r.method === "session/set_config_option");
+    expect(mode?.params).toMatchObject({ configId: "mode", value: approvalPolicy === "ask" ? "default" : approvalPolicy });
+    expect(log.requests.at(-1)?.method).toBe("session/prompt");
+  }
+  const { log } = await runFixture({ initialMode: "default" }, {
+    ...request, accessMode: "read-only", planMode: true, approvalPolicy: "accept-edits",
+  });
+  expect(log.requests.find((r) => r.method === "session/set_config_option")?.params.value).toBe("plan");
+  await expect(runFixture({}, { ...request, approvalPolicy: "accept-edits" })).rejects.toThrow("не предлагает");
+  await expect(runFixture({ initialMode: "auto", ignoreModeChange: true }, request)).rejects.toThrow("не применил");
 });
 
 test("agent approval distinguishes a one-time decision, a session grant, and rejection", async () => {
@@ -422,6 +456,38 @@ test("agent approval distinguishes a one-time decision, a session grant, and rej
   expect(prompts.map(({ toolName }) => toolName)).toEqual([
     "terminal", "apply_patch", "replace_selection", "terminal", "replace_selection",
   ]);
+});
+
+test("ACP remembers only an explicitly selected option, never a fallback grant or rejection", async () => {
+  const choices = [
+    { optionId: "deny-everywhere", kind: "reject_always", name: "Never" },
+    { optionId: "allow-global", kind: "allow_always", name: "Always" },
+    { optionId: "allow-here", kind: "allow_always", name: "Remember for this folder" },
+  ];
+  const toolCall = { kind: "read", title: "Read file", path: "file" };
+  const answers: ApprovalDecision[] = [
+    { kind: "allow_always", optionId: "allow-here" }, "reject", "reject",
+    { kind: "reject_always", optionId: "deny-everywhere" },
+    { kind: "allow_always", optionId: "deny-everywhere" },
+  ];
+  const { log } = await runFixture({
+    tools: answers.map((_, i) => ({ toolCall, options: i === 2 ? [...choices, permissionOptions[2]] : choices })),
+  }, {
+    accessMode: "agent", workspacePath: workspace,
+    requestApproval: async (prompt) => {
+      expect(prompt.options.map((o) => o.kind).slice(0, 3)).toEqual(["reject_always", "allow_always", "allow_always"]);
+      return answers.shift()!;
+    },
+  });
+  expect(log.decisions).toEqual([
+    ...selected("allow-here"), { outcome: "cancelled" }, ...selected("deny", "deny-everywhere"), { outcome: "cancelled" },
+  ]);
+  expect(answers).toHaveLength(0);
+  const readonly = await runFixture({ tools: [
+    { toolCall, options: choices },
+    { toolCall, options: [permissionOptions[0], { ...choices[1], optionId: permissionOptions[0].optionId }] },
+  ] }, { accessMode: "read-only", workspacePath: workspace });
+  expect(readonly.log.decisions).toEqual([{ outcome: "cancelled" }, { outcome: "cancelled" }]);
 });
 
 test("an interactive approval only selects a matching available option", async () => {
@@ -593,6 +659,52 @@ test("ACP replaces a warm session when the MCP server setup changes or is remove
   ]);
   expect(removed.log.requests.find(({ method }) => method === "session/new")?.params.mcpServers).toEqual([]);
   expect(removed.log.decisions).toEqual(selected("deny"));
+});
+
+test("an ACP steering prompt keeps the original turn alive for later permissions, text and usage", async () => {
+  const states: boolean[] = [];
+  const { run, messages } = startFixture({ steer: true, tools: [{ toolCall: { kind: "execute",
+    rawInput: { command: "grep -n hello ." } } }] }, {
+    workspacePath: workspace, accessMode: "agent", requestApproval: async ({ options }) =>
+      options.some((o) => o.kind === "allow_search") ? "allow_search" : "reject",
+  }, undefined, (send) => { states.push(!!send); send?.("correction"); });
+  const usage = await run;
+  expect(states).toEqual([true, false]);
+  expect(usage.outputTokens).toBe(9);
+  const log: FixtureLog = JSON.parse(messages.join(""));
+  expect(log.decisions).toEqual(selected("permit-once"));
+  const prompts = log.requests.filter((r) => r.method === "session/prompt");
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1].params).toEqual({ sessionId: prompts[0].params.sessionId, prompt: [{ type: "text", text: "correction" }] });
+});
+
+test("search grants exclude wrappers, shell operators, external targets and persistent-only choices", async () => {
+  const commands = ["rg -n MarkdownView .", "grep -rin 'test' .", "rg query . | tee out", "rg --pre other pattern",
+    "grep -f /tmp/pattern .", "rg test ../other", "grep term . >log", "echo grep", "rg $(pwd)", "rg -n words ."];
+  const offered: string[] = [];
+  await runFixture({ tools: commands.map((command, i) => ({ toolCall: { kind: "execute", rawInput: { command } },
+    ...(i === commands.length - 1 ? { options: permissionOptions.slice(1) } : {}) })) }, {
+    workspacePath: workspace, accessMode: "agent", requestApproval: async (prompt) => {
+      if (prompt.options.some((o) => o.kind === "allow_search")) offered.push(prompt.command!);
+      return "reject";
+    },
+  });
+  expect(offered).toEqual(commands.slice(0, 2));
+});
+
+test("a nonzero command exit overrides ACP completion and empty errors have a useful fallback", async () => {
+  const { toolEvents } = await runFixture({ updates: [
+    { sessionUpdate: "tool_call", toolCallId: "s", kind: "execute", rawInput: { command: "grep test src" } },
+    { sessionUpdate: "tool_call_update", toolCallId: "s", status: "completed",
+      rawOutput: { stdout: "partial", stderr: "sandbox errors", exit_code: 2 } },
+    { sessionUpdate: "tool_call_update", toolCallId: "s", status: "completed" },
+    { sessionUpdate: "tool_call_update", toolCallId: "b", status: "failed", rawOutput: { output: "" } },
+    { sessionUpdate: "tool_call_update", toolCallId: "a", name: "grep", status: "completed",
+      rawOutput: { output: "sandbox errors\nExit code: 2" } },
+  ] });
+  expect(toolEvents[2].meta).toMatchObject({ status: "error", output: "Код выхода 2\nsandbox errors\npartial" });
+  expect(toolEvents[3].meta).toMatchObject({ status: "error", output: expect.stringContaining("не передал причину") });
+  expect(toolEvents[4].meta?.status).toBe("error");
 });
 
 test("structured tool updates carry forward metadata and cap output at 4 KiB", async () => {

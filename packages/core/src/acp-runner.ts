@@ -1,5 +1,6 @@
 import type { ApprovalDecision, ApprovalOption, EffortLevel, ToolKind, ToolMeta, ToolStatus } from "@ide/protocol";
 import { spawn } from "node:child_process";
+import { commandUpdate, planUpdate, usageUpdate } from "./agent-updates";
 import { chmodSync, copyFileSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -9,8 +10,11 @@ import { cliEnv, spawnTarget } from "./agents";
 import { extractOptionValues } from "./antigravity";
 import { mcpServersForMode, safeExternalAttachmentDirs } from "./claude";
 import { classifyCliDiagnostic, drainCliDiagnostics } from "./cli-diagnostics";
+import { commandExitCode, NO_TOOL_DIAGNOSTIC } from "./tool-result";
+import { eligibleSearch } from "./search-permission";
 import { isSafeCliModelName } from "./cli-models";
 import { promptForCli } from "./conversation";
+import { nativePrompt } from "./interactive-tools";
 import { asObject, tokenCount, type JsonObject } from "./json-utils";
 import {
   AdapterError, normalizeEffortLevel, normalizeExecutionMode,
@@ -80,7 +84,9 @@ function findModelOption(options: readonly AcpOptionMeta[]): AcpOptionMeta | und
 }
 
 function findModeOption(options: readonly AcpOptionMeta[]): AcpOptionMeta | undefined {
-  return options.find((opt) => opt.category === "mode" || opt.id === "mode");
+  return options.find((opt) =>
+    opt.category === "mode" || opt.id === "mode" || opt.id === "permission_mode" || opt.id === "approval_mode",
+  );
 }
 
 function findEffortOption(options: readonly AcpOptionMeta[]): AcpOptionMeta | undefined {
@@ -107,15 +113,9 @@ function resolveAcpEffortValue(requested: EffortLevel, allowed: readonly string[
 }
 
 function selectPermissionRejection(params: JsonObject | undefined): JsonObject {
-  for (const item of asArray(params?.options)) {
-    const entry = asObject(item);
-    const kind = typeof entry?.kind === "string" ? entry.kind : "";
-    const optionId = typeof entry?.optionId === "string" ? entry.optionId : undefined;
-    if (optionId && (kind === "reject_once" || kind === "reject_always")) {
-      return permissionOutcome(optionId);
-    }
-  }
-  return cancelledPermission;
+  // A cancellation or a one-time rejection must never change CLI preferences.
+  const once = approvalOptions(params).find((o) => o.kind === "reject_once");
+  return once ? permissionOutcome(once.id) : cancelledPermission;
 }
 
 function extractErrorText(error: unknown): string | undefined {
@@ -198,24 +198,50 @@ function pathIn(value: unknown): string | undefined {
   }
 }
 
-function toolOutput(call: JsonObject): string | undefined {
+function toolResult(call: JsonObject, kind: ToolKind, previous?: AcpToolCall) {
   const value = call.rawOutput ?? call.output;
-  const raw = asObject(value);
-  const text = firstText(value, raw?.output, raw?.stdout, raw?.text, raw?.stderr)
-    ?? firstText(asArray(call.content).map((item) => {
-      const entry = asObject(item);
-      const block = entry?.type === "content" ? asObject(entry.content) : entry;
-      return block?.type === "text" ? firstText(block.text) : undefined;
-    }).filter(Boolean).join("\n"))
-    ?? (value != null ? JSON.stringify(value) : undefined);
-  if (text === undefined) return;
+  let raw = asObject(value);
+  if (typeof value === "string" && value.trimStart().startsWith("{") && (kind === "shell" || kind === "search")) {
+    try {
+      const parsed = asObject(JSON.parse(value));
+      if (parsed && ("output" in parsed || "exitCode" in parsed || "exit_code" in parsed)) raw = parsed;
+    } catch { /* Plain command output can start with a brace. */ }
+  }
+  const result = asObject(raw?.result);
+  const blocks = asArray(call.content).map((item) => {
+    const entry = asObject(item);
+    return entry?.type === "content" ? asObject(entry.content) : entry;
+  });
+  const content = blocks.map((block) => block?.type === "text" ? firstText(block.text) : undefined)
+    .filter(Boolean).join("\n");
+  const stdout = firstText(raw ? undefined : value, raw?.output, raw?.stdout, raw?.text, result?.stdout, result?.output);
+  const stderr = firstText(raw?.stderr, result?.stderr, call.stderr, raw?.err, raw?.errorMessage, call.errorMessage);
+  const error = extractErrorText(call.error) ?? extractErrorText(raw?.error) ?? extractErrorText(result?.error);
+  // ACP can report successful transport even when the command itself failed.
+  const explicit = [raw, result, call].flatMap((obj) => [obj?.exitCode, obj?.exit_code, obj?.ExitCode,
+    obj?.returnCode, obj?.returncode, asObject(obj?.exitStatus)?.exitCode]);
+  const diagnostic = [stdout, stderr, content, error].filter(Boolean).join("\n");
+  const footer = commandExitCode(diagnostic, kind);
+  const codes = [...explicit, footer].filter((v) => (typeof v === "number" && Number.isInteger(v))
+    || (typeof v === "string" && /^-?\d+$/.test(v)));
+  const code = codes.find((v) => Number(v) !== 0);
+  const failed = code !== undefined || !!error || raw?.success === false
+    || raw?.isError === true || call.isError === true || blocks.some((block) => block?.isError === true);
+  const status = failed || previous?.status === "error" ? "error" : toolStatus(call.status) ?? previous?.status ?? "running";
+  const reason = status === "error" ? firstText(error, raw?.message, call.message, call.failureReason, call.detail) : undefined;
+  const parts = [code !== undefined && (String(code) !== footer || diagnostic.length >= MAX_TOOL_OUTPUT_BYTES)
+    ? "Код выхода " + code : undefined,
+    reason, stderr, content, stdout].filter((part): part is string => !!part?.trim());
+  const text = [...new Set(parts)].join("\n") || previous?.output ||
+    (status === "error" ? NO_TOOL_DIAGNOSTIC : undefined);
+  if (!text) return { status, output: undefined };
   const bytes = Buffer.from(text.slice(0, MAX_TOOL_OUTPUT_BYTES));
-  return new StringDecoder("utf8").write(bytes.subarray(0, MAX_TOOL_OUTPUT_BYTES));
+  return { status, output: new StringDecoder("utf8").write(bytes.subarray(0, MAX_TOOL_OUTPUT_BYTES)) };
 }
 
 function toolStatus(status: unknown): ToolStatus | undefined {
   if (status === "completed" || status === "done") return "done";
-  if (status === "failed" || status === "error") return "error";
+  if (status === "failed" || status === "error" || status === "cancelled" || status === "rejected") return "error";
   if (status === "pending" || status === "in_progress" || status === "running") return "running";
 }
 
@@ -246,7 +272,8 @@ function describeTool(call: JsonObject, id: string | undefined, previous?: AcpTo
   const reportedKind = firstText(call.kind, previous?.reportedKind);
   const rawText = firstText(call.rawInput);
   const command = uyaTool ? undefined : [
-    call.command, input?.command, input?.cmd, input?.commands, input?.argv, input?.script, raw?.command, raw?.cmd,
+    call.command, call.commandLine, input?.command, input?.cmd, input?.command_line, input?.commandLine,
+    input?.CommandLine, input?.commands, input?.argv, input?.script, raw?.command, raw?.cmd,
   ].map(commandText).find(Boolean) ?? previous?.command;
   const kinds = uyaTool ? ["other" as const] : [
     ...[reportedKind, name, title].map(namedToolKind),
@@ -257,23 +284,27 @@ function describeTool(call: JsonObject, id: string | undefined, previous?: AcpTo
   return {
     id, name, title, kind, reportedKind,
     command: command ?? (kind === "shell" ? rawText : undefined),
-    path: firstText(call.path, input?.path, input?.filePath, input?.file_path, input?.file,
+    path: firstText(call.path, input?.path, input?.filePath, input?.file_path, input?.file, input?.TargetFile, input?.target_file,
       pathIn(call.locations), pathIn(call.content), previous?.path),
     detail: firstText(call.detail, call.description, previous?.detail),
     summary: firstText(call.summary, raw?.toolSummary, input?.toolSummary, asObject(call.rawOutput)?.summary, previous?.summary),
-    status: toolStatus(call.status) ?? previous?.status ?? "running",
-    output: toolOutput(call) ?? previous?.output,
+    ...toolResult(call, kind, previous),
   };
 }
 
 function approvalOptions(params: JsonObject | undefined): ApprovalOption[] {
   const parsed: ApprovalOption[] = [];
+  const ids = new Set<string>();
   for (const item of asArray(params?.options)) {
     const option = asObject(item);
     const id = firstText(option?.optionId);
-    if (!id) continue;
-    const kind = option?.kind === "allow_always" ? "allow_session" : option?.kind;
-    if (kind === "allow_once" || kind === "allow_session" || kind === "reject_once" || kind === "reject_always") {
+    if (!id || id.length > 512 || id.includes("\0")) continue;
+    // The ACP response identifies the selection by ID alone.
+    if (ids.has(id)) return [];
+    ids.add(id);
+    const kind = option?.kind;
+    if (kind === "allow_once" || kind === "allow_session" || kind === "allow_always"
+      || kind === "reject_once" || kind === "reject_always") {
       parsed.push({ id, kind, label: firstText(option?.name, option?.label) ?? id });
     }
   }
@@ -317,7 +348,11 @@ function updateConfigOptions(session: AcpSession, value: unknown): void {
   const model = findModelOption(options)?.currentValue;
   if (model && isSafeCliModelName(model) && !isPlaceholderAcpModel(model)) session.model = model;
   session.effort = findEffortOption(options)?.currentValue ?? session.effort;
-  session.mode = findModeOption(options)?.currentValue ?? session.mode;
+  const mode = findModeOption(options)?.currentValue;
+  if (mode) {
+    session.mode = mode;
+    session.currentMode = mode;
+  }
 }
 
 class AcpRpcError extends Error {
@@ -346,7 +381,7 @@ class AcpConnection {
   private readonly decoder = new StringDecoder("utf8");
   private buffer = "";
   private nextId = 1;
-  private pending?: PendingRpc;
+  private readonly pending = new Map<number, PendingRpc>();
   private failure?: { reason: unknown };
   private mcpScratchDir?: string;
 
@@ -395,12 +430,20 @@ class AcpConnection {
     return dir;
   }
 
-  request(method: string, params: JsonObject): Promise<AcpReply> {
+  steer(sessionId: string, text: string) {
+    if (!this.turn || this.failure || sessionId !== this.session.sessionId || !this.session.supportsSteering ||
+      !this.pending.size || ![...this.pending.values()].every((rpc) => rpc.method === "session/prompt")) {
+      throw new AdapterError("Текущий ход уже завершён или не принимает уточнения.");
+    }
+    return this.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] }, true);
+  }
+
+  request(method: string, params: JsonObject, steering = false): Promise<AcpReply> {
     if (this.failure) return Promise.reject(this.failure.reason);
-    if (this.pending) return Promise.reject(new AdapterError("An ACP request is already pending."));
+    if (this.pending.size && !steering) return Promise.reject(new AdapterError("An ACP request is already pending."));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending = { id, method, resolve, reject };
+      this.pending.set(id, { id, method, resolve, reject });
       this.send({ id, method, params });
     });
   }
@@ -429,8 +472,8 @@ class AcpConnection {
     if (this.failure) return;
     this.failure = { reason };
     this.buffer = "";
-    this.pending?.reject(reason);
-    this.pending = undefined;
+    for (const rpc of this.pending.values()) rpc.reject(reason);
+    this.pending.clear();
     this.onFailure();
   }
 
@@ -472,10 +515,12 @@ class AcpConnection {
       this.handleAgentMessage(line, message.method, message.id, asObject(message.params));
       return;
     }
-    const pending = this.pending;
-    if (!pending || pending.id !== message.id) return;
-    this.pending = undefined;
-    if (pending.method === "session/prompt") this.turn = undefined;
+    const pending = typeof message.id === "number" ? this.pending.get(message.id) : undefined;
+    if (!pending) return;
+    this.pending.delete(pending.id);
+    if (pending.method === "session/prompt" && !this.pending.size) this.turn = undefined;
+    // session/update can share a single transport chunk with the session/new reply.
+    if (pending.method === "session/new" && !message.error) this.session.sessionId = firstText(asObject(message.result)?.sessionId);
     if (message.error) pending.reject(new AcpRpcError(message.error));
     else pending.resolve({ result: asObject(message.result), line });
   }
@@ -488,7 +533,11 @@ class AcpConnection {
       if (!update) return;
       if (update.sessionUpdate === "config_option_update") updateConfigOptions(this.session, update.configOptions);
       else if (update.sessionUpdate === "current_mode_update") {
-        this.session.mode = firstText(update.currentModeId) ?? this.session.mode;
+        const mode = firstText(update.currentModeId);
+        if (mode) {
+          this.session.mode = mode;
+          this.session.currentMode = mode;
+        }
       } else this.turn?.update(line, update);
       return;
     }
@@ -521,6 +570,7 @@ function askForApproval(
 
 class AcpTurn {
   private readonly tools = new Map<string, AcpToolCall>();
+  private readonly pendingDiffs = new Map<string, JsonObject[]>();
   private readonly pendingApprovals = new Map<RpcId, PendingApproval>();
 
   constructor(
@@ -533,8 +583,25 @@ class AcpTurn {
   update(line: string, update: JsonObject): void {
     if (this.request.signal.aborted) return;
     const kind = update.sessionUpdate;
+    if (kind === "plan" || kind === "available_commands_update" || kind === "usage_update") {
+      const event = kind === "plan" ? planUpdate(update.entries)
+        : kind === "usage_update" ? usageUpdate(update) : commandUpdate(update.availableCommands);
+      if (event) this.request.output.update?.(event);
+      return;
+    }
     if (kind === "tool_call" || kind === "tool_call_update") {
       const { title, detail, name, reportedKind, ...meta } = this.rememberTool(update);
+      const diffs = asArray(update.content).map(asObject).filter((v): v is JsonObject => v?.type === "diff");
+      if (meta.id && diffs.length && meta.status === "running") this.pendingDiffs.set(meta.id, diffs);
+      if (meta.status === "done" && (meta.kind === "edit" || meta.kind === "write")) {
+        for (const diff of diffs.length ? diffs : (meta.id && this.pendingDiffs.get(meta.id)) || []) {
+          if (typeof diff.path === "string" && (diff.oldText === null || typeof diff.oldText === "string")
+            && (diff.newText === null || typeof diff.newText === "string")) {
+            this.request.output.edited?.({ path: diff.path, before: diff.oldText, after: diff.newText });
+          }
+        }
+      }
+      if (meta.id && meta.status !== "running") this.pendingDiffs.delete(meta.id);
       const text = title ?? name ?? reportedKind?.replaceAll("_", " ") ?? "tool call";
       this.request.output.emit("tool", text, { ...meta, name: name ?? title ?? meta.kind, summary: meta.summary ?? detail ?? text });
     } else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
@@ -555,23 +622,29 @@ class AcpTurn {
       this.reply(id, params);
       return;
     }
-    const tool = this.rememberTool(asObject(params?.toolCall) ?? {});
+    const call = asObject(params?.toolCall) ?? {};
+    const tool = this.rememberTool(call);
     const options = approvalOptions(params);
+    if (!options.some((o) => o.kind !== "reject_once")) {
+      this.reply(id, params);
+      return;
+    }
     const once = options.find((option) => option.kind === "allow_once")?.id;
-    const sessionOption = options.find((option) => option.kind === "allow_session")?.id;
     const toolName = tool.name?.trim() ?? tool.title ?? tool.kind;
-    if (this.hasUyaMcp && extractUyaMcpToolName(tool.name, tool.title)) {
-      // The Uya bridge authorizes each tool call using the current run's policy.
-      this.reply(id, params, once ?? sessionOption);
+    // ACP's *_always can outlive this conversation. Even a read or a bridged
+    // tool must not silently remember a grant when the CLI omits allow_once.
+    if (once && (isReadTool(tool.kind) || (this.hasUyaMcp && extractUyaMcpToolName(tool.name, tool.title)))) {
+      this.reply(id, params, once);
       return;
     }
-    if (isReadTool(tool.kind)) {
-      this.reply(id, params, once ?? sessionOption);
-      return;
+    if (once && this.session.accessMode === "agent" && this.request.workspacePath === this.session.cwd &&
+      tool.kind === "shell" && eligibleSearch(call, tool.command, this.session.cwd)) {
+      // A local decision is always translated to the provider's one-off option.
+      options.push({ kind: "allow_search", id: once, label: "Разрешить поиск до конца хода" });
     }
-    const grantKey = JSON.stringify([tool.kind, normalizeToolName(toolName)]);
+    const grantKey = JSON.stringify([tool.kind, normalizeToolName(toolName), tool.command, tool.path]);
     if (this.session.accessMode === "read-only") this.reply(id, params);
-    else if (this.session.sessionAllowTools.has(grantKey)) this.reply(id, params, once ?? sessionOption);
+    else if (once && this.session.sessionAllowTools.has(grantKey)) this.reply(id, params, once);
     else if (this.request.requestApproval) this.requestInteractivePermission(id, params, tool, options, grantKey);
     else this.reply(id, params);
   }
@@ -609,9 +682,9 @@ class AcpTurn {
       approval.complete = undefined;
       this.pendingApprovals.delete(id);
       if (!this.session.busy) return;
-      const selected = decision === "allow_once" || decision === "allow_session"
-        ? options.find((option) => option.kind === decision)?.id
-        : undefined;
+      const selected = typeof decision === "object"
+        ? options.find((o) => o.kind === decision.kind && o.id === decision.optionId)?.id
+        : options.find((o) => o.kind === decision)?.id;
       if (selected && decision === "allow_session" && (tool.name || tool.title || tool.kind !== "other")) {
         this.session.sessionAllowTools.add(grantKey);
       }
@@ -649,13 +722,18 @@ function applySessionMetadata(
   }
   const modes = asObject(result?.modes);
   if (modes) {
-    session.availableModeIds = new Set(asArray(modes.availableModes).flatMap((entry) => {
+    const modeIds = asArray(modes.availableModes).flatMap((entry) => {
       const mode = asObject(entry);
       const id = firstText(entry, mode?.id, mode?.modeId);
       return id ? [id] : [];
-    }));
+    });
+    session.availableModeIds = new Set(modeIds);
+    session.availableModes = modeIds;
     const currentMode = firstText(modes.currentModeId);
-    if (currentMode) session.mode = currentMode;
+    if (currentMode) {
+      session.mode = currentMode;
+      session.currentMode = currentMode;
+    }
   }
   updateConfigOptions(session, result?.configOptions);
 }
@@ -674,6 +752,11 @@ async function initializeSession(
   const agentCapabilities = asObject(initialization?.agentCapabilities);
   session.agentCapabilities = agentCapabilities;
   session.promptCapabilities = asObject(agentCapabilities?.promptCapabilities);
+  const info = asObject(initialization?.agentInfo);
+  const version = /^(?:agy_acp_server_)?(\d+)\.(\d+)\./.exec(firstText(info?.version) ?? "");
+  const agy = !!asObject(agentCapabilities?._meta)?.antigravity
+    || /antigravity|agy_acp_server/i.test(firstText(info?.name) ?? "");
+  session.supportsSteering = agy && !!version && (+version[1] > 1 || (+version[1] === 1 && +version[2] >= 5));
 
   const additionalDirs = session.accessMode !== "isolated" && supportsAdditionalDirectories(agentCapabilities)
     ? safeExternalAttachmentDirs(session.cwd, request.fileAttachments)
@@ -738,30 +821,77 @@ function selectPreferredMode(available: readonly string[], preferred: readonly s
 }
 
 async function configureMode(
-  session: AcpSession, connection: AcpConnection, sessionId: string,
+  session: AcpSession, connection: AcpConnection, sessionId: string, request: AdapterRequest,
 ): Promise<void> {
   if (session.accessMode === "isolated") return;
-  const option = findModeOption(session.configOptions);
+  const explicitPolicy = session.accessMode === "agent"
+    && (request.approvalPolicy === "accept-edits" || request.approvalPolicy === "auto")
+    ? request.approvalPolicy
+    : undefined;
+  const modeOptions = session.configOptions.filter((opt) =>
+    opt.category === "mode" || opt.id === "mode" || opt.id === "permission_mode" || opt.id === "approval_mode",
+  );
+  if (explicitPolicy) {
+    const option = modeOptions.find((opt) => opt.values.includes(explicitPolicy));
+    if (option) {
+      if (option.currentValue === explicitPolicy) return;
+      const { result } = await connection.request("session/set_config_option", {
+        sessionId, configId: option.id, value: explicitPolicy,
+      });
+      option.currentValue = explicitPolicy;
+      session.mode = explicitPolicy;
+      session.currentMode = explicitPolicy;
+      updateConfigOptions(session, result?.configOptions);
+      const current = session.configOptions.find((entry) => entry.id === option.id)?.currentValue;
+      if (current && current !== explicitPolicy) {
+        throw new AdapterError("CLI не применил выбранный режим. Проверьте настройки доступа перед повторным запуском.");
+      }
+      return;
+    }
+    if (session.availableModeIds.has(explicitPolicy)) {
+      if (session.mode !== explicitPolicy) {
+        await connection.request("session/set_mode", { sessionId, modeId: explicitPolicy });
+        session.mode = explicitPolicy;
+        session.currentMode = explicitPolicy;
+      }
+      return;
+    }
+    if (explicitPolicy === "accept-edits" && session.mode !== explicitPolicy) {
+      throw new AdapterError("Установленный CLI не предлагает автоматическое принятие правок. Выберите «Спрашивать меня».");
+    }
+    return;
+  }
+
+  const option = modeOptions.find((opt) => opt.values.length > 0) ?? modeOptions[0];
   const available = option?.values.length ? option.values : [...session.availableModeIds];
   if (!available.length) return;
   const preferred = session.accessMode === "read-only"
     ? ["plan", "read-only", "readonly", "read_only"]
     : ["build", "code", "default"];
   const target = selectPreferredMode(available, preferred);
-  if (!target || target === session.mode) return;
+  if (!target || target === (option?.currentValue ?? session.mode)) return;
   const useConfig = option && (option.values.includes(target) || !session.availableModeIds.has(target));
+  const strict = Boolean(request.planMode || session.mode === "auto" || session.mode === "accept-edits");
   try {
     if (useConfig) {
-      const { result } = await connection.request("session/set_config_option", { sessionId, configId: option.id, value: target });
-      session.mode = target;
+      const { result } = await connection.request("session/set_config_option", {
+        sessionId, configId: option.id, value: target,
+      });
       option.currentValue = target;
+      session.mode = target;
+      session.currentMode = target;
       updateConfigOptions(session, result?.configOptions);
+      const current = session.configOptions.find((entry) => entry.id === option.id)?.currentValue;
+      if (current && current !== target) {
+        throw new AdapterError("CLI не применил выбранный режим. Проверьте настройки доступа перед повторным запуском.");
+      }
     } else {
       await connection.request("session/set_mode", { sessionId, modeId: target });
       session.mode = target;
+      session.currentMode = target;
     }
   } catch (error) {
-    if (!(error instanceof AcpRpcError)) throw error;
+    if (strict || !(error instanceof AcpRpcError)) throw error;
   }
 }
 
@@ -855,26 +985,53 @@ async function promptSession(
   if (media.length && session.promptCapabilities?.image !== true) {
     throw new AdapterError(`${request.provider.name} does not support image attachments in this session.`);
   }
-  await configureMode(session, connection, sessionId);
   await configureModel(session, connection, sessionId, request.model);
   await configureEffort(session, connection, sessionId, normalizeEffortLevel(request.effort));
+  await configureMode(session, connection, sessionId, request);
   request.signal.throwIfAborted();
   const useSingleTurnPrompt = Boolean(priorSessionId || resumed);
   const prompt = useSingleTurnPrompt ? request.prompt : promptForCli(request.prompt, request.messages);
   // Attach the turn after initialization/load so replayed history chunks during session/load are not re-emitted.
   connection.turn = turn;
-  const reply = await connection.request("session/prompt", {
+  request.output.submitted?.();
+  const initial = connection.request("session/prompt", {
     sessionId,
     prompt: [
-      { type: "text", text: encode ? encode(prompt) : prompt },
+      { type: "text", text: nativePrompt(request, prompt, encode) },
       ...media.map(({ mimeType, base64 }) => ({ type: "image", mimeType, data: base64 })),
     ],
   });
-  request.signal.throwIfAborted();
-  if (reply.result?.stopReason === "cancelled") throw new AcpRpcError("The run was cancelled by the provider.");
-  if (reply.result?.stopReason === "refusal") throw new AcpRpcError("The provider refused to complete the request.");
-  request.output.raw(reply.line);
-  return readUsage(session, reply.result);
+  // Antigravity 1.5+ accepts another prompt in the active turn. Each prompt has
+  // its own RPC id. Permissions and streaming remain active until all settle.
+  const extra: Promise<AcpReply | undefined>[] = [];
+  if (session.supportsSteering) {
+    request.output.setSteering?.((text) => {
+      request.signal.throwIfAborted();
+      if (extra.length >= 32) throw new AdapterError("Достигнут предел уточнений за один ход.");
+      const reply = connection.steer(sessionId, encode ? encode(text) : text);
+      extra.push(reply.catch(() => {
+        if (!request.signal.aborted) {
+          const reason = "Antigravity не подтвердил уточнение. Проверьте ответ перед повторной отправкой.";
+          request.output.emit("tool", reason, { name: "Уточнение", kind: "other", status: "error", output: reason });
+        }
+        return undefined;
+      }));
+    });
+  }
+  try {
+    let reply = await initial;
+    for (const pending of extra) {
+      const response = await pending;
+      if (response) reply = response;
+    }
+    request.signal.throwIfAborted();
+    if (reply.result?.stopReason === "cancelled") throw new AcpRpcError("The run was cancelled by the provider.");
+    if (reply.result?.stopReason === "refusal") throw new AcpRpcError("The provider refused to complete the request.");
+    request.output.raw(reply.line);
+    return readUsage(session, reply.result);
+  } finally {
+    request.output.setSteering?.(undefined);
+  }
 }
 
 async function runTurn(
@@ -955,7 +1112,10 @@ export async function runAcpCli(request: AdapterRequest, options: AcpRunOptions)
   const activeMcpServers = mcpServersForMode(accessMode, request.mcpServers);
   const mcpKey = request.conversationKey !== undefined ? mcpSessionKey(activeMcpServers) : undefined;
   const pool = options.pool ?? sharedPool;
-  const scope = { providerId: provider.id, conversationKey: request.conversationKey, cwd, accessMode };
+  const scope = {
+    providerId: provider.id, conversationKey: request.conversationKey, cwd, accessMode,
+    cliAgent: request.cliAgent, approvalPolicy: request.approvalPolicy, planMode: request.planMode,
+  };
   let effectiveArgs = options.args;
   let pendingScratch: string | undefined;
   const spawnChild = (sessionCwd: string) => {

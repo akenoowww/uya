@@ -4,7 +4,7 @@ import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { CheckpointManager } from "./checkpoints";
+import { CheckpointManager, RunEdits } from "./checkpoints";
 import { History } from "./history";
 
 let fixture: string;
@@ -72,8 +72,8 @@ test("restores a plain workspace byte-for-byte and leaves protected and excluded
   await write(".env", "SYNTHETIC_FIXTURE=before\n");
   await write("node_modules/excluded.txt", "Before");
   if (process.platform !== "win32") await chmod(join(root, "edited.bin"), 0o751);
-  const checkpoint = await manager.create(root + "/.", { label: "Before run", runId: "test-run" });
-  expect(checkpoint).toMatchObject({ workspacePath: root, label: "Before run", runId: "test-run", filesCount: 2 });
+  const checkpoint = await manager.create(root + "/.", { label: "Before run" });
+  expect(checkpoint).toMatchObject({ workspacePath: root, label: "Before run", filesCount: 2 });
   expect(await manager.list(root)).toEqual([checkpoint]);
   const storage = join(dataDir, "checkpoints", checkpoint.id);
   if (process.platform !== "win32") expect((await lstat(storage)).mode & 0o777).toBe(0o700);
@@ -87,7 +87,6 @@ test("restores a plain workspace byte-for-byte and leaves protected and excluded
   await write(".env", "SYNTHETIC_FIXTURE=after\n");
   await write(".env.local", "SYNTHETIC_FIXTURE=new\n");
   await write("node_modules/excluded.txt", "After");
-  await manager.finalizeRun(checkpoint.id, root);
   const result = await manager.restore(checkpoint.id, root);
   expect(result.id).toBe(checkpoint.id);
   expect(result.restoredFiles.sort()).toEqual(["deep/folder/deleted.txt", "edited.bin"]);
@@ -116,12 +115,19 @@ test("run changes exclude existing Git edits and undo only touches the recorded 
   await write("modified.txt", "pre-existing");
 
   const noOp = await manager.create(root, { label: "Failed", runId: "failed" });
-  expect(await manager.finalizeRun(noOp.id, root)).toEqual([]);
+  expect((await manager.finalizeRun(noOp.id, root, new RunEdits("failed", root))).changedFiles).toEqual([]);
   const checkpoint = await manager.create(root, { label: "Edited", runId: "edited" });
   await write("added.txt", "created");
   await write("modified.txt", "changed");
   await rm(join(root, "deleted.txt"));
-  expect(await manager.finalizeRun(checkpoint.id, root)).toEqual([
+  const edits = new RunEdits("edited", root);
+  edits.record({ path: "added.txt", before: null, after: "created" });
+  edits.record({ path: join(root, "modified.txt"), before: "pre-existing", after: "changed" });
+  edits.record({ path: "deleted.txt", before: "original", after: null });
+  await write("parallel.txt", "unrelated");
+  const resultFiles = await manager.finalizeRun(checkpoint.id, root, edits);
+  expect(resultFiles.changeTracking).toBe("verified");
+  expect(resultFiles.changedFiles).toEqual([
     { path: "added.txt", status: "added" },
     { path: "deleted.txt", status: "deleted" },
     { path: "modified.txt", status: "modified" },
@@ -135,10 +141,32 @@ test("run changes exclude existing Git edits and undo only touches the recorded 
   expect(result.restoredFiles.sort()).toEqual(["deleted.txt", "modified.txt"]);
   expect(result.removedFiles).toEqual(["added.txt"]);
   expect(await read("modified.txt")).toEqual(Buffer.from("pre-existing"));
+  expect(await read("parallel.txt")).toEqual(Buffer.from("unrelated"));
+  expect(await manager.restore(checkpoint.id, root)).toEqual({ id: checkpoint.id, restoredFiles: [], removedFiles: [] });
   expect(await read("untouched.txt")).toEqual(Buffer.from("later"));
   expect(await read("later.txt")).toEqual(Buffer.from("later"));
   expect(await read("untracked.txt")).toEqual(Buffer.from("pre-existing"));
   expect(git(["ls-files", "--stage"])).toBe(index);
+});
+
+test("same-file edits by another writer during the run cannot be undone", async () => {
+  await write("note.txt", "original");
+  const checkpoint = await manager.create(root, { label: "Concurrent", runId: "run" });
+  const edits = new RunEdits("run", root);
+  edits.record({ path: "note.txt", before: "original", after: "mine" });
+  await write("note.txt", "mine and theirs");
+  const result = await manager.finalizeRun(checkpoint.id, root, edits);
+  expect(result.changeTracking).toBe("reported");
+  await expect(manager.restore(checkpoint.id, root)).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(await read("note.txt")).toEqual(Buffer.from("mine and theirs"));
+});
+
+test("old run snapshots and wrong run ids cannot authorize rollback", async () => {
+  const summary = await manager.create(root, { label: "Old", runId: "original" });
+  await expect(manager.finalizeRun(summary.id, root, new RunEdits("other", root))).rejects.toThrow();
+  const saved = history.getCheckpoint(summary.id)!;
+  history.saveCheckpoint({ summary, metadata: JSON.stringify({ ...JSON.parse(saved.metadata), runChanges: [] }) });
+  await expect(manager.restore(summary.id, root)).rejects.toMatchObject({ code: "CONFLICT" });
 });
 
 test("undo refuses unverified runs and checks all post-run versions before writing anything", async () => {
@@ -147,7 +175,10 @@ test("undo refuses unverified runs and checks all post-run versions before writi
   await write("a.txt", "agent");
   await write("b.txt", "agent");
   await expect(manager.restore(checkpoint.id, root)).rejects.toMatchObject({ code: "CONFLICT" });
-  await manager.finalizeRun(checkpoint.id, root);
+  const edits = new RunEdits("run", root);
+  edits.record({ path: "a.txt", before: "before", after: "agent" });
+  edits.record({ path: "b.txt", before: null, after: "agent" });
+  await manager.finalizeRun(checkpoint.id, root, edits);
   await write("b.txt", "later");
   await expect(manager.restore(checkpoint.id, root)).rejects.toMatchObject({ code: "CONFLICT" });
   expect(await read("a.txt")).toEqual(Buffer.from("agent"));

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
 import { ActionIcon, Button, Group, Loader, NavLink, ScrollArea, Stack, Text } from "@mantine/core";
 import { useClipboard, useMediaQuery } from "@mantine/hooks";
@@ -11,19 +11,21 @@ import type { EditorSelection, RunDetail, RunEvent, SynapseCallInfo, ToolMeta } 
 import { useShallow } from "zustand/react/shallow";
 import { DiffEditorPanel } from "../DiffEditorPanel";
 import { EditorPanel } from "../EditorPanel";
+import { documentLabel, editorTabId } from "../editorTabs";
 import { GitPanel } from "../GitPanel";
 import { ProjectExplorer } from "../ProjectExplorer";
 import { SearchPanel } from "../SearchPanel";
-import { TerminalPanel } from "../TerminalPanel";
+import { TerminalPanel } from "../LazyTerminalPanel";
 import { EFFORT_META } from "./EffortPicker";
 import { MarkdownView } from "./MarkdownView";
 import { ProviderIcon } from "./ProviderIcon";
 import { HintTooltip } from "./Tooltip";
 import { formatDurationCompact, formatRelativeAge } from "../formatters";
+import { ReviewNavigation } from "./ReviewNavigation";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
   conversationKey, isImeComposing, isSubagentRunForConversation,
-  shortModelName, unavailable, workspaceLabel,
+  NARROW_WINDOW, shortModelName, unavailable, workspaceLabel,
 } from "../workbenchStore";
 import type { RightPanelView, WorkspaceTerminalSession } from "../workbenchStore";
 
@@ -61,6 +63,9 @@ interface SidePaneTabItem {
   title: string;
   icon: ReactNode;
   active: boolean;
+  dirty?: boolean;
+  document?: boolean;
+  file?: boolean;
   onSelect: () => void;
   onClose: () => void;
 }
@@ -379,7 +384,7 @@ function SubagentTranscriptView({
 export function RightInspector() {
   const {
     store, core, pickProject, attachFile, attachGitDiff, toggleContext, generateCommitMessage,
-    openFileInApp, openDiffInApp, openSearch, openTeamModal, setRightPanelView,
+    openFileInApp, openDiffInApp, openSearch, openTeamModal, setRightPanelView, closeEditorTab,
     closeRightSidePane, toggleRightPanelWide, focusDialogueCall, selectCode,
     openSubagentTab, closeSubagentTab, openExternalUrl, previewDiffFromCode,
     runInTerminal, openWorkspaceTerminal, addWorkspaceTerminalSession, closeTerminalSession,
@@ -395,13 +400,14 @@ export function RightInspector() {
   const launcherSearchRef = useRef<HTMLInputElement>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
   const panelIdBase = useId();
-  const isOverlayDrawer = Boolean(useMediaQuery("(max-width: 960px)"));
+  const isOverlayDrawer = Boolean(useMediaQuery(NARROW_WINDOW, undefined, { getInitialValueInEffect: false }));
+  const [draftVersion, notifyDraftChange] = useReducer((revision: number) => revision + 1, 0);
 
   const {
     workspace, bridge, rpc, gitChanges, projectRules, contextPaths, attachments,
     mediaAttachments, fileAttachments, providers, activeConversationId,
     paneRuns, details, history, rightPanelOpen, rightPanelView, rightPanelWide,
-    inspectorFilePath, inspectorFileLine, inspectorFileNonce, inspectorDiffTarget,
+    inspectorFilePath, inspectorFileLine, inspectorFileNonce, inspectorDiffTarget, editorTabs,
     editorDrafts, choosingProject, refreshKey, searchQuerySeed,
     openSubagentTabs, activeSubagentTabId,
     terminalOpen, terminalSessions, activeTerminalSessionId, pendingTerminalCommand,
@@ -424,6 +430,7 @@ export function RightInspector() {
     rightPanelView: state.rightPanelView,
     rightPanelWide: state.rightPanelWide,
     inspectorFilePath: state.inspectorFilePath,
+    editorTabs: state.editorTabs,
     inspectorFileLine: state.inspectorFileLine,
     inspectorFileNonce: state.inspectorFileNonce,
     inspectorDiffTarget: state.inspectorDiffTarget,
@@ -765,9 +772,34 @@ export function RightInspector() {
       });
     }
 
-    // 2. Active non-overview / non-subagent inspector view tab (stays visible when switching to terminal)
-    if (rightPanelOpen && rightPanelView !== "overview" && rightPanelView !== "subagent") {
-      const meta: Record<Exclude<RightPanelView, "overview" | "subagent">, { label: string; title: string; icon: ReactNode }> = {
+    // Open documents survive switching to the project tree, search, history or terminal.
+    for (const tab of editorTabs) {
+      const key = editorTabId(tab);
+      const label = documentLabel(tab, editorTabs);
+      if (tab.kind === "file") {
+        const draft = editorDrafts.get(workspace?.path + "\0" + tab.path);
+        items.push({
+          key, label, document: true, file: true, title: tab.path, icon: <FileCode size={13} aria-hidden="true" />,
+          dirty: !!draft && draft.text !== draft.baseline.text,
+          active: !terminalOpen && rightPanelView === "file" && inspectorFilePath === tab.path,
+          onSelect: () => openFileInApp(tab.path), onClose: () => closeEditorTab(tab),
+        });
+      } else {
+        const prefix = tab.target.mode === "apply" ? "Предпросмотр" : tab.target.mode === "arena"
+          ? tab.target.arenaLabel ?? "Сравнение" : tab.target.staged ? "В индексе" : "Изменения";
+        items.push({
+          key, document: true, label: tab.target.staged ? label + " · индекс" : label,
+          title: (tab.target.review ? "Файлы ответа · " : "") + prefix + " · " + tab.target.path,
+          icon: <GitDiff size={13} aria-hidden="true" />,
+          active: !terminalOpen && rightPanelView === "diff" && !!inspectorDiffTarget
+            && editorTabId({ kind: "diff", target: inspectorDiffTarget }) === key,
+          onSelect: () => openDiffInApp(tab.target), onClose: () => closeEditorTab(tab),
+        });
+      }
+    }
+    if (rightPanelOpen && rightPanelView !== "overview" && rightPanelView !== "subagent"
+      && rightPanelView !== "file" && rightPanelView !== "diff") {
+      const meta: Record<Exclude<RightPanelView, "overview" | "subagent" | "file" | "diff">, { label: string; title: string; icon: ReactNode }> = {
         files: {
           label: "Файлы",
           title: workspace ? `Файлы · ${workspace.name}` : "Файлы проекта",
@@ -787,16 +819,6 @@ export function RightInspector() {
           label: subagentGroups.length > 0 ? `Субагенты · ${subagentGroups.length}` : "Субагенты",
           title: "Субагенты",
           icon: activeSubagents.length > 0 ? <Loader size={11} /> : <Robot size={13} aria-hidden="true" />,
-        },
-        file: {
-          label: inspectorFilePath ? workspaceLabel(inspectorFilePath) : "Файл",
-          title: inspectorFilePath ?? "Файл",
-          icon: <FileCode size={13} aria-hidden="true" />,
-        },
-        diff: {
-          label: inspectorDiffTarget ? workspaceLabel(inspectorDiffTarget.path) : "Изменения",
-          title: inspectorDiffTarget ? `Изменения · ${inspectorDiffTarget.path}` : "Изменения",
-          icon: <GitDiff size={13} aria-hidden="true" />,
         },
       };
       const entry = meta[rightPanelView];
@@ -849,6 +871,7 @@ export function RightInspector() {
     workspace, gitChanges.length, subagentGroups, activeSubagents.length, inspectorFilePath,
     inspectorDiffTarget, openSubagentTabs, activeSubagentTabId, store, closeTerminalSession,
     setRightPanelView, closeToolTab, openGroup, openSubagentTab, closeSubagentTab,
+    editorTabs, editorDrafts, openFileInApp, openDiffInApp, closeEditorTab, draftVersion,
     focusLauncher, closeLauncherTab,
   ]);
 
@@ -869,8 +892,13 @@ export function RightInspector() {
 
   useEffect(() => {
     if (!activeTabKey || !tabListRef.current) return;
-    const activeEl = tabListRef.current.querySelector<HTMLElement>('[aria-selected="true"]');
-    activeEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const list = tabListRef.current;
+    const keepVisible = () => list.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?.closest(".side-pane-tab")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    keepVisible();
+    const observer = new ResizeObserver(keepVisible);
+    observer.observe(list);
+    return () => observer.disconnect();
   }, [activeTabKey]);
 
   const onTabKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
@@ -933,14 +961,6 @@ export function RightInspector() {
   }
 
   return (
-    <>
-      {isOverlayDrawer && paneVisible && (
-        <div
-          className="right-panel-backdrop"
-          aria-hidden="true"
-          onClick={closeRightSidePane}
-        />
-      )}
       <aside
         className={`right-panel-slot${rightPanelWide ? " wide" : ""}`}
         style={{ "--right-panel-width": computedBasis } as CSSProperties}
@@ -980,12 +1000,17 @@ export function RightInspector() {
             role="tablist"
             aria-label="Вкладки инспектора"
             onKeyDown={onTabKeyDown}
+            onWheel={(event) => {
+              const list = event.currentTarget;
+              if (!event.deltaX && !event.shiftKey && list.scrollWidth > list.clientWidth) list.scrollLeft += event.deltaY;
+            }}
           >
             {unifiedTabs.map((tab) => (
               <div
                 key={tab.key}
                 className="side-pane-tab"
                 data-active={tab.active || undefined}
+                data-file={tab.file || undefined}
               >
                 <button
                   type="button"
@@ -997,9 +1022,12 @@ export function RightInspector() {
                   tabIndex={tab.active ? 0 : -1}
                   title={tab.title}
                   onClick={tab.onSelect}
+                  onAuxClick={(event) => { if (tab.document && event.button === 1) { event.preventDefault(); tab.onClose(); } }}
+                  onKeyDown={(event) => { if (tab.document && event.key === "Delete") { event.preventDefault(); tab.onClose(); } }}
                 >
                   <span className="side-pane-tab-icon">{tab.icon}</span>
                   <span className="side-pane-tab-label">{tab.label}</span>
+                  {tab.dirty && <span className="editor-dirty" role="img" aria-label="Есть несохранённые изменения" />}
                 </button>
                 <button
                   type="button"
@@ -1172,6 +1200,7 @@ export function RightInspector() {
               </div>
             ) : rightPanelView === "diff" && inspectorDiffTarget ? (
               <div className="right-subview-body">
+                {inspectorDiffTarget.review && <ReviewNavigation target={inspectorDiffTarget} />}
                 <DiffEditorPanel
                   root={root}
                   api={rpc}
@@ -1191,6 +1220,7 @@ export function RightInspector() {
                   path={inspectorFilePath}
                   api={rpc}
                   drafts={editorDrafts}
+                  onDraftChange={notifyDraftChange}
                   active
                   readOnly={choosingProject}
                   refreshKey={refreshKey}
@@ -1527,6 +1557,5 @@ export function RightInspector() {
         </div>
       </div>
     </aside>
-    </>
   );
 }

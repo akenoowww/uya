@@ -193,13 +193,24 @@ impl Terminals {
 
         let terminals = Arc::clone(self);
         let finished_id = id.clone();
+        #[cfg(not(unix))]
+        let stream = {
+            // Windows keeps the output pipe open while the ConPTY master lives.
+            // Drain it concurrently without holding the session open ourselves.
+            let weak = Arc::downgrade(&session);
+            let output = events.clone();
+            thread::spawn(move || forward_output(reader, weak, &output))
+        };
         thread::spawn(move || {
             #[cfg(unix)]
             forward_output(reader, fd, &session, &events);
-            #[cfg(not(unix))]
-            forward_output(reader, &session, &events);
             let code = session.exit_code();
             terminals.remove(&finished_id);
+            #[cfg(not(unix))]
+            {
+                drop(session);
+                let _ = stream.join();
+            }
             let _ = events.send(PtyEvent::Exit { code });
         });
         Ok(id)
@@ -248,15 +259,21 @@ fn forward_output(
 }
 
 #[cfg(not(unix))]
-fn forward_output(mut reader: Box<dyn Read + Send>, session: &Session, events: &Channel<PtyEvent>) {
+fn forward_output(
+    mut reader: Box<dyn Read + Send>,
+    session: std::sync::Weak<Session>,
+    events: &Channel<PtyEvent>,
+) {
     let mut buffer = [0_u8; 4096];
-    while !session.closing.load(Ordering::Acquire) {
+    loop {
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(count) => {
                 let data = BASE64_STANDARD.encode(&buffer[..count]);
                 if events.send(PtyEvent::Data { data }).is_err() {
-                    session.terminate();
+                    if let Some(session) = session.upgrade() {
+                        session.terminate();
+                    }
                     break;
                 }
             }
@@ -428,9 +445,7 @@ pub async fn pty_close(terminals: State<'_, Arc<Terminals>>, id: String) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use std::sync::mpsc;
-    #[cfg(unix)]
     use tauri::ipc::InvokeResponseBody;
 
     #[test]
@@ -475,6 +490,157 @@ mod tests {
         terminals.resume_after_update_failure();
         assert!(open().is_ok());
         terminals.shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shutdown_reaps_the_interactive_shell_and_blocks_late_starts() {
+        let terminals = Arc::new(Terminals::default());
+        let (sender, receiver) = mpsc::channel();
+        let open = || {
+            let sender = sender.clone();
+            terminals.open(
+                std::env::temp_dir(),
+                Some(std::env::var("COMSPEC").unwrap()),
+                vec![
+                    "/D".into(),
+                    "/Q".into(),
+                    "/K".into(),
+                    "echo UYA_READY".into(),
+                ],
+                None,
+                terminal_size(80, 24).unwrap(),
+                Channel::new(move |event| {
+                    let _ = sender.send(event);
+                    Ok(())
+                }),
+            )
+        };
+        let id = open().unwrap();
+        let mut output = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(7);
+        let mut answered = false;
+        let mut ready = false;
+        while let Ok(InvokeResponseBody::Json(data)) =
+            receiver.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        {
+            let event: serde_json::Value = serde_json::from_str(&data).unwrap();
+            if event["type"] != "data" {
+                break;
+            }
+            output.extend(
+                BASE64_STANDARD
+                    .decode(event["data"].as_str().unwrap())
+                    .unwrap(),
+            );
+            if !answered && output.windows(4).any(|part| part == b"\x1b[6n") {
+                terminals
+                    .session(&id)
+                    .unwrap()
+                    .writer
+                    .lock()
+                    .unwrap()
+                    .write_all(b"\x1b[1;1R")
+                    .unwrap();
+                answered = true;
+            }
+            if output.windows(9).any(|part| part == b"UYA_READY") {
+                ready = true;
+                break;
+            }
+        }
+        terminals.shutdown();
+        terminals.shutdown();
+        assert!(
+            ready,
+            "No shell prompt: {:?}",
+            String::from_utf8_lossy(&output)
+        );
+        assert!(terminals.session(&id).is_err());
+        assert!(open().is_err());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while let Ok(InvokeResponseBody::Json(data)) =
+            receiver.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        {
+            let event: serde_json::Value = serde_json::from_str(&data).unwrap();
+            if event["type"] == "exit" {
+                return;
+            }
+        }
+        panic!("Terminal did not exit after shutdown");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_terminal_runs_a_cli_shim_in_a_project_with_structured_arguments() {
+        let terminals = Arc::new(Terminals::default());
+        let fixture = std::env::temp_dir().join(format!("uya pty {}", getrandom::u64().unwrap()));
+        let project = fixture.join("test project");
+        std::fs::create_dir_all(&project).unwrap();
+        let shim = fixture.join("uya-test.cmd");
+        std::fs::write(&shim, "@echo off\r\n>args.txt echo %*\r\nexit /b 0\r\n").unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let channel = Channel::new(move |event| {
+            let _ = sender.send(event);
+            Ok(())
+        });
+        let expected = "-c model_reasoning_effort='low' --model fixture resume thread-100";
+        let id = terminals
+            .open(
+                project.clone(),
+                Some(shim.to_str().unwrap().to_owned()),
+                expected
+                    .split_ascii_whitespace()
+                    .map(str::to_owned)
+                    .collect(),
+                None,
+                terminal_size(80, 24).unwrap(),
+                channel,
+            )
+            .unwrap();
+        let mut output = vec![];
+        let mut answered_cursor = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(7);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let InvokeResponseBody::Json(body) =
+                receiver.recv_timeout(remaining).unwrap_or_else(|_| {
+                    panic!("PTY timeout, output {:?}", String::from_utf8_lossy(&output))
+                })
+            else {
+                panic!("Unexpected PTY response");
+            };
+            let event: serde_json::Value = serde_json::from_str(&body).unwrap();
+            if event["type"] == "exit" {
+                assert_eq!(event["code"], 0, "{}", String::from_utf8_lossy(&output));
+                break;
+            }
+            output.extend(
+                BASE64_STANDARD
+                    .decode(event["data"].as_str().unwrap())
+                    .unwrap(),
+            );
+            // portable-pty uses PSEUDOCONSOLE_INHERIT_CURSOR. Emulate the
+            // terminal emulator's device-status report before the CLI starts.
+            if !answered_cursor && output.windows(4).any(|part| part == b"\x1b[6n") {
+                answered_cursor = true;
+                terminals
+                    .session(&id)
+                    .unwrap()
+                    .writer
+                    .lock()
+                    .unwrap()
+                    .write_all(b"\x1b[1;1R")
+                    .unwrap();
+            }
+        }
+        assert!(terminals.session(&id).is_err());
+        let file = project.join("args.txt");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), expected);
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_file(shim).unwrap();
+        std::fs::remove_dir(project).unwrap();
+        std::fs::remove_dir(fixture).unwrap();
     }
 
     #[cfg(unix)]

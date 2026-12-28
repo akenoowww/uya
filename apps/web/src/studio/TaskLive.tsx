@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import type { ApprovalDecision, RunDetail } from "@ide/protocol";
+import { ApprovalList } from "../components/ApprovalCard";
+import { RunProgress } from "../components/RunProgress";
+import { pendingApprovalsFor, pendingInputsFor } from "../approvals";
 import { errorMessage } from "../bridge";
-import { ApprovalCard } from "../components/ApprovalCard";
-import { pendingApprovalsForRun } from "../runEvents";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 
 export function TaskLive({ id, compact }: { id: string; compact?: boolean }) {
@@ -27,18 +28,12 @@ export function TaskRunOutput({ detail, compact, respond }: {
   respond: (id: string, requestId: string, decision: ApprovalDecision) => Promise<void>;
 }) {
   if (detail.run.status !== "running") return null;
-  const approvals = pendingApprovalsForRun(detail.events, detail.run.status);
-  if (compact) return approvals.length ? <span className="ut-warn">Нужно разрешение</span> : null;
+  if (compact && pendingInputsFor(detail).length) return <span className="ut-warn">Агент ждёт ответа</span>;
+  if (compact) return pendingApprovalsFor(detail).length ? <span className="ut-warn">Нужно разрешение</span> : null;
   const latest = detail.events.findLast((e) => e.type === "tool" || e.type === "text");
   return <>
     {latest && "text" in latest && <pre>{latest.text.slice(-500)}</pre>}
-    {approvals.map((request) => (
-      <ApprovalCard
-        key={request.requestId}
-        request={request}
-        variant="studio"
-        onRespond={(requestId, decision) => respond(detail.run.id, requestId, decision)}
-      />
-    ))}
+    <RunProgress detail={detail} />
+    <ApprovalList detail={detail} respond={respond} />
   </>;
 }

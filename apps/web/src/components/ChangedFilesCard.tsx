@@ -1,9 +1,12 @@
 import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from "react";
 import { Badge, Button, Group, Text, UnstyledButton } from "@mantine/core";
-import { ArrowCounterClockwise, CaretDown, CaretUp, ChatCircleText, GitDiff } from "@phosphor-icons/react";
+import {
+  ArrowCounterClockwise, CaretDown, CaretRight, CaretUp, ChatCircleText, FileCode, GitDiff,
+} from "@phosphor-icons/react";
 import type { RunFileChange } from "@ide/protocol";
 import { EMPTY_DIFF_REVIEW_COMMENTS, formatReviewCountRu, useDiffReviewStore } from "../diffReview";
 import { WorkbenchContext } from "../workbenchContext";
+import { HintTooltip } from "./Tooltip";
 
 function filePluralRu(count: number): string {
   const mod10 = count % 10;
@@ -28,16 +31,19 @@ export function ChangedFilesCard({
   files,
   checkpointId,
   workspacePath,
+  hasGitChanges = true,
   onReviewFile,
   onRestoreCheckpoint,
 }: {
   files: readonly RunFileChange[];
   checkpointId?: string;
   workspacePath?: string | null;
-  onReviewFile: (file: RunFileChange) => void;
+  hasGitChanges?: boolean;
+  onReviewFile: (file?: RunFileChange) => void;
   onRestoreCheckpoint?: (checkpointId: string) => Promise<void> | void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [folded, setFolded] = useState(false);
   const [confirmUndo, setConfirmUndo] = useState(false);
   const [restoring, setRestoring] = useState(false);
 
@@ -81,38 +87,37 @@ export function ChangedFilesCard({
   return (
     <div className="changed-files-card">
       <div className="changed-files-head">
-        <Group gap={10} wrap="nowrap" style={{ minWidth: 0 }}>
-          <span className="changed-files-icon" aria-hidden="true">
-            <GitDiff size={14} weight="regular" />
-          </span>
-          <div style={{ minWidth: 0 }}>
-            <Text size="xs" fw={560} c="var(--uya-text-primary)">
-              Изменено {filePluralRu(files.length)}
-            </Text>
-            <Group gap={6} wrap="wrap" align="center">
-              <Text size="xs" c="dimmed">
-                За этот запуск
+        <Group gap={8} wrap="wrap" align="center" style={{ minWidth: 0 }}>
+          <UnstyledButton
+            type="button"
+            className="changed-files-toggle"
+            aria-expanded={!folded}
+            onClick={() => setFolded(!folded)}
+          >
+            <GitDiff size={16} aria-hidden />
+            Изменено {filePluralRu(files.length)}
+            {folded ? <CaretRight size={12} /> : <CaretDown size={12} />}
+          </UnstyledButton>
+          <Group gap={6} wrap="nowrap" align="center">
+            {counts.added > 0 && (
+              <Text size="xs" fw={500} style={{ color: "var(--uya-positive)" }}>
+                +{counts.added}
               </Text>
-              {counts.added > 0 && (
-                <Text size="xs" fw={500} style={{ color: "var(--uya-positive)" }}>
-                  +{counts.added} доб.
-                </Text>
-              )}
-              {counts.modified > 0 && (
-                <Text size="xs" fw={500} style={{ color: "var(--uya-warning)" }}>
-                  ~{counts.modified} изм.
-                </Text>
-              )}
-              {counts.deleted > 0 && (
-                <Text size="xs" fw={500} style={{ color: "var(--uya-danger)" }}>
-                  −{counts.deleted} уд.
-                </Text>
-              )}
-            </Group>
-          </div>
+            )}
+            {counts.modified > 0 && (
+              <Text size="xs" fw={500} style={{ color: "var(--uya-warning)" }}>
+                ~{counts.modified}
+              </Text>
+            )}
+            {counts.deleted > 0 && (
+              <Text size="xs" fw={500} style={{ color: "var(--uya-danger)" }}>
+                −{counts.deleted}
+              </Text>
+            )}
+          </Group>
         </Group>
 
-        <Group gap={6} wrap="nowrap">
+        <Group gap={6}>
           {checkpointId && onRestoreCheckpoint && (
             confirmUndo ? (
               <Group gap={4} wrap="nowrap">
@@ -151,39 +156,41 @@ export function ChangedFilesCard({
             )
           )}
 
-          <Button
-            size="compact-xs"
-            variant="default"
-            className="changed-files-review-btn"
-            title="Открыть текущие изменения Git или файл"
-            onClick={() => onReviewFile(files[0])}
-          >
-            Просмотреть изменения
-          </Button>
+          {hasGitChanges && (
+            <HintTooltip side="top" label="Текущие изменения Git в файлах этого ответа">
+              <Button size="compact-xs" variant="default" className="changed-files-review-btn" onClick={() => onReviewFile()}>
+                Просмотреть изменения
+              </Button>
+            </HintTooltip>
+          )}
         </Group>
       </div>
 
-      {files.length > 0 && (
+      {!folded && (
         <div className="changed-files-list">
           {visible.map((file) => {
             const tag = statusTag(file.status);
+            const split = Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\"));
             const commentCount = commentCountByPath.get(file.path) ?? 0;
             return (
-              <UnstyledButton
-                key={file.path}
-                className="changed-file-row"
-                onClick={() => onReviewFile(file)}
-              >
-                <Text size="xs" ff="monospace" c="dimmed" truncate="end" style={{ flex: 1, minWidth: 0 }}>
-                  {file.path}
-                </Text>
-                <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
+              <HintTooltip key={file.path} side="top" label={tag.title + " · " + file.path}>
+                <UnstyledButton
+                  type="button"
+                  className="changed-file-row"
+                  aria-label={tag.title + " · " + file.path}
+                  onClick={() => onReviewFile(file)}
+                >
+                  <FileCode size={15} aria-hidden />
+                  <span>{file.path.slice(split + 1)}</span>
+                  {split > 0 && <small>{file.path.slice(0, split)}</small>}
                   {commentCount > 0 && (
                     <Badge
                       size="xs"
                       variant="light"
                       color="brand"
                       radius="xl"
+                      ml="auto"
+                      style={{ flexShrink: 0 }}
                       leftSection={<ChatCircleText size={10} weight="duotone" />}
                       title={`Замечания к diff: ${formatReviewCountRu(commentCount)}`}
                       aria-label={`Замечания к diff: ${formatReviewCountRu(commentCount)}`}
@@ -191,18 +198,11 @@ export function ChangedFilesCard({
                       {commentCount}
                     </Badge>
                   )}
-                  <Text
-                    size="xs"
-                    ff="monospace"
-                    fw={600}
-                    title={tag.title}
-                    aria-label={tag.title}
-                    style={{ color: tag.color, flexShrink: 0 }}
-                  >
+                  <b style={{ color: tag.color, ...(commentCount > 0 ? { marginInlineStart: 0 } : undefined) }}>
                     {tag.label}
-                  </Text>
-                </Group>
-              </UnstyledButton>
+                  </b>
+                </UnstyledButton>
+              </HintTooltip>
             );
           })}
           {hiddenCount > 0 && (

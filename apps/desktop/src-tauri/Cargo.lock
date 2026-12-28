@@ -4564,6 +4564,8 @@ dependencies = [
  "libc",
  "notify",
  "portable-pty",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",

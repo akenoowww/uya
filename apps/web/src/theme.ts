@@ -140,7 +140,7 @@ export function applyColorSchemeToDocument(snapshot: ThemeSnapshot = getThemeSna
   const content = snapshot.preference === "auto" ? "light dark" : snapshot.preference;
   if (meta && meta.content !== content) meta.content = content;
   const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (themeColor) themeColor.content = snapshot.resolved === "dark" ? "#131417" : "#f8f9fb";
+  if (themeColor) themeColor.content = paletteForScheme(snapshot.resolved).background;
   syncNativeWindowTheme(snapshot.preference);
 }
 

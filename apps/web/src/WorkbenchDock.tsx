@@ -9,9 +9,8 @@ import type { DiffTarget } from "./DiffEditorPanel";
 import { EditorPanel } from "./EditorPanel";
 import { PromptLibrary } from "./PromptLibrary";
 import { RunPane, RunStatus, Transcript } from "./RunPane";
-import { TerminalPanel } from "./TerminalPanel";
+import { TerminalPanel } from "./LazyTerminalPanel";
 import type { PaneParams } from "./dockLayout";
-import { useColorScheme } from "./theme";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
 import {
   conversationKey, isPaneBusy, paneAlias, paneDisplayTitle, providerForPane, unavailable,
@@ -21,6 +20,7 @@ import "dockview-react/dist/styles/dockview.css";
 
 const emptyConfig: PaneConfig = {};
 const emptyHistory: string[] = [];
+const dockTheme = { name: "uya", className: "dockview-theme-uya" };
 
 function EditorTool({ id, path, revealLine, revealNonce, workspacePath }: {
   id: string;
@@ -54,7 +54,7 @@ function DiffTool({ target, workspacePath }: { target: DiffTarget | undefined; w
   if (!target || root !== workspacePath) {
     return (
       <Stack align="center" justify="center" flex={1} p="lg">
-        <Text size="xs" c="dimmed">Не удалось открыть diff.</Text>
+        <Text size="xs" c="dimmed">Файл для сравнения недоступен.</Text>
       </Stack>
     );
   }
@@ -260,16 +260,10 @@ const components = { pane: ToolPane };
 
 export function WorkbenchDock() {
   const { dock } = useWorkbench();
-  const { resolved: colorScheme } = useColorScheme();
   useEffect(() => dock.dispose, [dock]);
   return (
     <div className="dock-host">
-      <DockviewReact
-        onReady={dock.ready}
-        components={components}
-        className={`${colorScheme === "light" ? "dockview-theme-light" : "dockview-theme-dark"} uya-dock`}
-        disableFloatingGroups
-      />
+      <DockviewReact onReady={dock.ready} components={components} theme={dockTheme} className="uya-dock" disableFloatingGroups />
     </div>
   );
 }

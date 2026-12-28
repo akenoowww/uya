@@ -1,38 +1,39 @@
-import { forwardRef } from "react";
-import type { HTMLAttributes, ReactNode } from "react";
-import { Group, Kbd, Tooltip } from "@mantine/core";
-import type { FloatingPosition } from "@mantine/core";
+import { cloneElement, type ReactElement, type ReactNode } from "react";
+import { Kbd, Tooltip, type FloatingPosition } from "@mantine/core";
 
-export interface HintTooltipProps extends Omit<HTMLAttributes<HTMLSpanElement>, "children"> {
-  label: string;
+export interface HintTooltipProps {
+  label: ReactNode;
   shortcut?: string;
   side?: FloatingPosition;
   disabled?: boolean;
-  children: ReactNode;
+  children: ReactElement<{ className?: string }>;
+  className?: string;
+  "aria-expanded"?: boolean;
 }
 
-export const HintTooltip = forwardRef<HTMLSpanElement, HintTooltipProps>(function HintTooltip(
-  { label, shortcut, side = "bottom", disabled, children, className, ...rest },
-  ref,
-) {
+// Menu.Target and Popover.Target pass their ref and handlers through to the actual control.
+export function HintTooltip({
+  label,
+  shortcut,
+  side = "bottom",
+  disabled,
+  children,
+  className,
+  ...targetProps
+}: HintTooltipProps) {
+  const child = cloneElement(children, {
+    ...targetProps,
+    className: [children.props.className, className].filter(Boolean).join(" ") || undefined,
+  });
   return (
     <Tooltip
       position={side}
-      disabled={disabled}
-      label={
-        <Group gap={6} wrap="nowrap">
-          <span>{label}</span>
-          {shortcut && <Kbd>{shortcut}</Kbd>}
-        </Group>
-      }
+      multiline
+      disabled={Boolean(disabled) || targetProps["aria-expanded"] === true}
+      events={{ hover: true, focus: true, touch: false }}
+      label={<span className="uya-hint">{label}{shortcut && <Kbd>{shortcut}</Kbd>}</span>}
     >
-      <span
-        ref={ref}
-        className={className ? `tooltip-trigger-wrap ${className}` : "tooltip-trigger-wrap"}
-        {...rest}
-      >
-        {children}
-      </span>
+      {child}
     </Tooltip>
   );
-});
+}

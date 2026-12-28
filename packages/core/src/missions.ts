@@ -195,6 +195,7 @@ function errorSummary(error: unknown): string {
 
 export class MissionCoordinator {
   private readonly active = new Map<string, ActiveMission>();
+  get busy() { return this.active.size > 0; }
   private closing = false;
 
   constructor(

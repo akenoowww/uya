@@ -8,7 +8,7 @@ import { CapabilityHub } from "./capability-hub";
 import { History } from "./history";
 import { createIntegrationHandlers } from "./integrations";
 import { extensionCatalog, inspectExtension } from "./integrations-extensions";
-import { gitHubItems, parseGitHubRemote } from "./integrations-github";
+import { gitHubItems, normalizeGitHubItemDetail, parseCreatedPrUrl, parseGitHubRemote } from "./integrations-github";
 import { parseRpcParams, RpcError } from "./validation";
 
 const cleanup: (() => void)[] = [];
@@ -89,6 +89,88 @@ describe("GitHub integration", () => {
     expect(pulls).toHaveLength(25);
     expect(pulls[0].status).toBe("draft");
     expect(() => gitHubItems("pulls", {})).toThrow(RpcError);
+  });
+
+  test("validates expanded github.* and diagnostics.cliDoctor RPC parameters", () => {
+    expect(parseRpcParams("github.itemDetail", { workspacePath: "/repo", kind: "pull", number: 42, includeDiff: true }))
+      .toEqual({ workspacePath: "/repo", kind: "pull", number: 42, includeDiff: true });
+    expect(parseRpcParams("github.runLog", { workspacePath: "/repo", runId: 9999999999 }))
+      .toEqual({ workspacePath: "/repo", runId: 9999999999 });
+    expect(parseRpcParams("github.checkoutPr", { workspacePath: "/repo", number: 7 }))
+      .toEqual({ workspacePath: "/repo", number: 7 });
+    expect(parseRpcParams("github.createPr", { workspacePath: "/repo", title: "Fix bug", body: "", base: "main", draft: true }))
+      .toEqual({ workspacePath: "/repo", title: "Fix bug", body: "", base: "main", draft: true });
+    expect(parseRpcParams("diagnostics.cliDoctor", undefined)).toEqual({});
+    expect(parseRpcParams("diagnostics.cliDoctor", { ids: ["agy", "gh"] })).toEqual({ ids: ["agy", "gh"] });
+
+    for (const invalid of [
+      () => parseRpcParams("github.itemDetail", { workspacePath: "/repo", kind: "pull", number: 0 }),
+      () => parseRpcParams("github.itemDetail", { workspacePath: "/repo", kind: "commit", number: 1 }),
+      () => parseRpcParams("github.runLog", { workspacePath: "/repo", runId: -5 }),
+      () => parseRpcParams("github.checkoutPr", { workspacePath: "/repo", number: 1.5 }),
+      () => parseRpcParams("github.createPr", { workspacePath: "/repo", title: "  ", body: "" }),
+      () => parseRpcParams("github.createPr", { workspacePath: "/repo", title: "ok", body: "", base: "-bad" }),
+      () => parseRpcParams("github.createPr", { workspacePath: "/repo", title: "ok", body: "bad\0body" }),
+      () => parseRpcParams("diagnostics.cliDoctor", { ids: ["../evil"] }),
+    ]) {
+      expect(invalid).toThrow(expect.objectContaining({ code: -32602 }));
+    }
+  });
+
+  test("normalizes PR details, rejects untrusted URLs, parses created PR URL, and guards dirty checkoutPr", async () => {
+    const detail = normalizeGitHubItemDetail("pull", {
+      number: 12,
+      title: "Add CLI doctor",
+      body: "Details here",
+      author: { login: "alice" },
+      state: "OPEN",
+      url: "https://github.com/owner/repo/pull/12",
+      labels: [{ name: "enhancement" }],
+      comments: [{ author: { login: "bob" }, body: "LGTM", createdAt: "2026-12-26T00:00:00Z" }],
+      headRefName: "feat/doctor",
+      baseRefName: "main",
+      additions: 120,
+      deletions: 10,
+      changedFiles: 4,
+      statusCheckRollup: [{ name: "CI", status: "COMPLETED", conclusion: "SUCCESS" }],
+    }, { text: "diff --git a/a b/a", truncated: false });
+
+    expect(detail).toMatchObject({
+      kind: "pull",
+      number: 12,
+      title: "Add CLI doctor",
+      author: "alice",
+      url: "https://github.com/owner/repo/pull/12",
+      labels: ["enhancement"],
+      headRefName: "feat/doctor",
+      baseRefName: "main",
+      additions: 120,
+      deletions: 10,
+      changedFiles: 4,
+      checks: [{ name: "CI", status: "COMPLETED", conclusion: "SUCCESS" }],
+      diff: "diff --git a/a b/a",
+      diffTruncated: false,
+    });
+
+    const untrustedUrl = normalizeGitHubItemDetail("issue", {
+      number: 5,
+      title: "Bug",
+      url: "https://evil.example/owner/repo/issues/5",
+    });
+    expect(untrustedUrl.url).toBeUndefined();
+
+    expect(parseCreatedPrUrl("https://github.com/owner/repo/pull/77\n", "owner/repo")).toEqual({
+      url: "https://github.com/owner/repo/pull/77",
+      number: 77,
+    });
+    expect(() => parseCreatedPrUrl("not a url", "owner/repo")).toThrow(RpcError);
+
+    const { root, handlers } = setup();
+    execFileSync("git", ["init", "-q", "--template="], { cwd: root });
+    execFileSync("git", ["remote", "add", "origin", "git@github.com:owner/repo.git"], { cwd: root });
+    writeFileSync(join(root, "dirty.txt"), "uncommitted");
+    await expect(Promise.resolve(handlers["github.checkoutPr"]({ workspacePath: root, number: 12 })))
+      .rejects.toMatchObject({ code: -32009 });
   });
 });
 

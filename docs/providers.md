@@ -9,7 +9,7 @@ Uya can use the CLI agents installed on your computer and models served over loc
 3. In **Connections** («Подключения»), select a detected provider as the lead for the agent layout. In classic splits, choose the provider in the chat panel. If a CLI is missing, follow its setup guide and select **Обновить список**. Detection confirms that Uya found the executable. To check account status or sign in, select **Терминал** on that CLI’s row and follow its normal prompts.
 4. For local inference, start Ollama, llama.cpp, MLX LM or LM Studio at one of the addresses below, load a local model, then refresh Connections. The chat becomes available when the server returns a supported model.
 
-Uya saves its own conversations, layout and team choices. IDE-specific chat history, extensions, preferences and MCP servers have no automatic import. Supported CLIs may reuse the configuration they normally read on this machine. OpenCode’s interactive terminal uses its saved profiles. Its structured adapter uses temporary configuration and data directories, an in-memory database and credentials available to the CLI through its environment.
+Uya saves its own conversations, layout and team choices. Supported CLIs may reuse the authentication and configuration they normally read on this machine. OpenCode runs through ACP (`opencode acp --pure`) while preserving saved CLI credentials and enforcing Uya’s explicit workspace permissions. **CLI Doctor** (available in **Connections** and **Studio → Diagnostics**) probes installed CLI versions, sign-in status, and live Antigravity quota gauges without exposing secrets.
 
 ---
 
@@ -20,8 +20,9 @@ Uya saves its own conversations, layout and team choices. IDE-specific chat hist
 | **Codex** (`codex`) | Yes | Yes | Yes | Yes (CLI resume) | Live / `minimal`–`max` | Yes |
 | **Claude Code** (`claude`) | Yes | Yes | Yes | Yes (CLI resume) | Live / `low`–`max` | Yes |
 | **Antigravity** (`agy`) | Yes | Yes | Yes (Inline ACP) | Yes (ACP pool) | Live per-model | Yes |
-| **Gemini CLI** (`gemini`) | Yes | Yes | Yes | — | Live | Yes |
-| **OpenCode** (`opencode`) | Yes | Yes | Yes | — | — | Yes |
+| **Gemini CLI** (`gemini`) | Yes | Yes | Yes (Inline ACP) | Yes (ACP pool) | Live | Yes |
+| **OpenCode** (`opencode`) | Yes | Yes | Yes (Inline ACP) | Yes (ACP pool) | Live | Yes |
+| **Kimi Code** (`kimi`) | Yes | Yes | Yes (Inline ACP) | Yes (ACP pool) | Live per-model | Yes |
 | **Gemini API** (`gemini-api`) | Yes | Map fallback | — | — | Live thinking levels | Yes (`explore`) |
 | **Qwen Code** (`qwen`) | Yes | Map fallback | — | — | Live ACP | Yes |
 | **Ollama** (`127.0.0.1:11434`) | Yes | Map fallback | — | — | `minimal`–`high` | Yes |
@@ -29,7 +30,6 @@ Uya saves its own conversations, layout and team choices. IDE-specific chat hist
 | **MLX LM** (`127.0.0.1:8080`) | Yes | Map fallback | — | — | `low`–`high` | When installed |
 | **LM Studio** (`127.0.0.1:1234`) | Yes | Map fallback | — | — | `low`–`high` | When installed |
 | **Custom CLI** | macOS sandbox | — | — | — | — | macOS & Windows |
-| **Kimi Code** (`kimi`) | — | — | — | — | — | Yes |
 
 > **Map fallback**: Stateless APIs and local HTTP runtimes (`Ollama`, `llama.cpp`, `MLX`, `LM Studio`, `Gemini API`, `Qwen Code`) do not invoke filesystem tools directly. When **Workspace Map** is enabled in the Context menu, Uya injects a compact (<= 6 KiB) 2-level repository layout + active file hint so even pure local models understand your project structure immediately.
 
@@ -53,9 +53,10 @@ Uya saves its own conversations, layout and team choices. IDE-specific chat hist
 - **Explore (`read-only`)**: Workspace `cwd`, auto-allows read/search tool permissions and denies write/edit/shell permissions.
 - **Agent** uses the workspace or worktree directory. The adapter accepts one-time read and search requests and forwards other permission requests to Uya. The card shows the available scopes. A missing approval handler results in denial. Uya selects the [ACP session mode](https://agentclientprotocol.com/protocol/v1/session-modes) for planning, automatic edits or automatic review when the installed agent advertises it. The `/permissions edits` command requires native `accept-edits` support. Requests still forwarded by the CLI stay interactive.
 
-### Gemini CLI (`gemini`) & OpenCode (`opencode`)
-- **Gemini CLI** disables tools, extensions, skills and hooks for Isolated runs. Explore requests Gemini’s `plan` approval mode. Agent uses `yolo`, which can approve tools without a Uya prompt. These two workspace modes can load the CLI’s normal extensions, hooks and MCP configuration.
-- **OpenCode**: Passes explicit ordered permission rules via `OPENCODE_PERMISSION` matching `isolated`, `read-only`, and `agent`.
+### Gemini CLI (`gemini`), OpenCode (`opencode`) & Kimi Code (`kimi`)
+- **Gemini CLI**: Runs via **ACP (`gemini --acp`)** with native `mcpServers`, `plan` mode in Explore, inline Uya approval cards in Agent mode, persisted `session/load` resume, and deny-all policy in Isolated mode (falling back to headless `stream-json` for PDF attachments).
+- **OpenCode**: Runs via **ACP (`opencode acp --pure`)** with saved CLI credentials preserved, explicit `OPENCODE_PERMISSION` rules matching `isolated`, `read-only`, and `agent`, `plan`/`build` modes, and persistent sessions.
+- **Kimi Code**: Runs via **ACP (`kimi acp`)** across `isolated`, `read-only`, and `agent` modes with inline Uya approvals, MCP support, image attachments, persistent sessions, and live model/effort discovery from `kimi provider list`.
 
 ---
 

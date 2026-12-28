@@ -39,6 +39,14 @@ const DOMAIN_LABELS: Record<CapabilityDomain, string> = {
   audio: "Аудио", image: "Изображения", video: "Видео",
 };
 const OUTPUT_KINDS: readonly CapabilityOutputKind[] = ["text", "json", "audio", "image", "video", "file"];
+const OUTPUT_KIND_OPTIONS = [
+  { value: "text", label: "Текст" },
+  { value: "json", label: "JSON" },
+  { value: "audio", label: "Аудио" },
+  { value: "image", label: "Изображение" },
+  { value: "video", label: "Видео" },
+  { value: "file", label: "Файл" },
+] as const;
 const PACK_KINDS = [
   { value: "rest", label: "REST API" },
   { value: "mcp-stdio", label: "MCP-сервер (stdio)" },
@@ -145,7 +153,7 @@ function ModelScoresTable({ models }: { models: ModelCapabilityScore[] }) {
             <Table.Th scope="col">Рейтинг Elo</Table.Th>
             <Table.Th scope="col">Проверки</Table.Th>
             <Table.Th scope="col">Победы</Table.Th>
-            <Table.Th scope="col">Сред. TTFT</Table.Th>
+            <Table.Th scope="col">Первый ответ</Table.Th>
             <Table.Th scope="col">Усилие</Table.Th>
           </Table.Tr>
         </Table.Thead>
@@ -270,7 +278,7 @@ function MatrixTab({ rpc, workspacePath, providers }: TabProps & { providers: Pr
               <Text size="sm" fw={600}>Рекомендуемые модели по задачам</Text>
               <Text size="xs" c="dimmed">
                 {syncedAt ? (
-                  <>Обновлено: <time dateTime={syncedAt.toISOString()}>{syncedAt.toLocaleString()}</time></>
+                  <>Обновлено: <time dateTime={syncedAt.toISOString()}>{syncedAt.toLocaleString("ru-RU")}</time></>
                 ) : "Синхронизация ещё не выполнялась"}
               </Text>
             </Stack>
@@ -422,7 +430,7 @@ function SecretKeyInput({ name, configured, disabled, onSave }: {
   );
 }
 
-const BOOLEAN_OPTIONS = [{ value: "true", label: "Yes" }, { value: "false", label: "No" }];
+const BOOLEAN_OPTIONS = [{ value: "true", label: "Да" }, { value: "false", label: "Нет" }];
 
 function CapabilityArgument({ field, value, disabled, onChange }: {
   field: CapabilityInputField;
@@ -447,9 +455,9 @@ function CapabilityArgument({ field, value, disabled, onChange }: {
         value={value || null}
         onChange={(next) => onChange(next ?? "")}
         allowDeselect={false}
-        nothingFoundMessage="No allowed options"
+        nothingFoundMessage="Нет доступных вариантов"
         clearable={!field.required}
-        clearButtonProps={{ "aria-label": `Clear ${field.name}` }}
+        clearButtonProps={{ "aria-label": `Очистить ${field.name}` }}
       />
     );
   }
@@ -472,15 +480,15 @@ function capabilityArgs(fields: CapabilityInputField[], values: Record<string, s
   const entries: [string, string | number | boolean][] = [];
   for (const field of fields) {
     const value = values[field.name];
-    if (!value?.trim() && field.required) throw new Error(`Enter a value for ${field.name}.`);
+    if (!value?.trim() && field.required) throw new Error(`Введите значение для ${field.name}.`);
     if (!value) continue;
-    if (field.enum && !field.enum.includes(value)) throw new Error(`Select an option for ${field.name}.`);
+    if (field.enum && !field.enum.includes(value)) throw new Error(`Выберите вариант для ${field.name}.`);
     if (field.type === "number") {
       const number = Number(value);
-      if (!value.trim() || !Number.isFinite(number)) throw new Error(`Enter a number for ${field.name}.`);
+      if (!value.trim() || !Number.isFinite(number)) throw new Error(`Введите число для ${field.name}.`);
       entries.push([field.name, number]);
     } else if (field.type === "boolean") {
-      if (value !== "true" && value !== "false") throw new Error(`Select Yes or No for ${field.name}.`);
+      if (value !== "true" && value !== "false") throw new Error(`Выберите «Да» или «Нет» для ${field.name}.`);
       entries.push([field.name, value === "true"]);
     } else {
       entries.push([field.name, value]);
@@ -515,14 +523,14 @@ function CapabilityTester({ pack, rpc, workspacePath }: TabProps & { pack: Capab
       } else {
         const form = new FormData(event.currentTarget);
         const rawArgs = formText(form, "arguments").trim();
-        const parsed = rawArgs ? parseJsonObject(rawArgs, "Enter arguments as a JSON object.") : {};
+        const parsed = rawArgs ? parseJsonObject(rawArgs, "Введите аргументы в виде JSON-объекта.") : {};
         if (isMcp) {
           const tool = formText(form, "tool").trim();
-          if (!tool) throw new Error("Enter an MCP tool name.");
+          if (!tool) throw new Error("Укажите имя MCP-инструмента.");
           args = { tool, arguments: JSON.stringify(parsed) };
         } else {
           if (Object.values(parsed).some((value) => value !== null && !["string", "boolean", "number"].includes(typeof value))) {
-            throw new Error("Use text, numbers, booleans or null for REST arguments.");
+            throw new Error("Для REST-аргументов используйте строки, числа, булевы значения или null.");
           }
           args = parsed;
         }
@@ -537,7 +545,7 @@ function CapabilityTester({ pack, rpc, workspacePath }: TabProps & { pack: Capab
     try {
       setResult(await rpc("capabilities.invoke", { id: pack.id, args, workspacePath }));
     } catch (cause) {
-      setError(errorMessage(cause) || "Could not run the capability. Check its configuration and try again.");
+      setError(errorMessage(cause) || "Не удалось выполнить проверку возможности. Проверьте настройки и повторите попытку.");
     } finally {
       setRunning(false);
     }
@@ -617,7 +625,7 @@ function CapabilityCard({ pack, rpc, workspacePath, pending, onSave, onSaveSecre
     <Paper withBorder bg="var(--uya-bg-sidebar)" radius="md" p="sm">
       <Stack gap="xs">
         <Group justify="space-between" gap="xs" wrap="nowrap">
-          <Group gap={8} style={{ minWidth: 0, flex: 1 }}>
+          <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
             <span className={`mini-dot ${pack.enabled && allKeysConfigured ? "online" : ""}`} />
             <div style={{ minWidth: 0, flex: 1 }}>
               <Group gap={6} wrap="nowrap">
@@ -644,7 +652,6 @@ function CapabilityCard({ pack, rpc, workspacePath, pending, onSave, onSaveSecre
             </Button>
             <Switch
               size="xs"
-              color="ink"
               aria-label={`Включить ${pack.name}`}
               checked={pack.enabled}
               disabled={pending !== null}
@@ -693,7 +700,7 @@ function parseJsonObject(value: string, message: string): Record<string, unknown
 
 function parseHeaders(value: string): Record<string, string> | undefined {
   if (!value.trim()) return undefined;
-  const message = "Enter headers as a JSON object with string values.";
+  const message = "Введите заголовки в виде JSON-объекта со строковыми значениями.";
   const entries = Object.entries(parseJsonObject(value, message)).map(([name, header]) => {
     if (typeof header !== "string") throw new Error(message);
     return [name, header] as const;
@@ -703,7 +710,7 @@ function parseHeaders(value: string): Record<string, string> | undefined {
 
 function parseMcpArgs(value: string): string[] {
   if (!value.trim()) return [];
-  const message = "Enter MCP arguments as a JSON array of strings.";
+  const message = "Введите аргументы MCP в виде JSON-массива строк.";
   const parsed = parseJson(value, message);
   if (!Array.isArray(parsed) || !parsed.every((arg): arg is string => typeof arg === "string")) throw new Error(message);
   return parsed;
@@ -712,7 +719,7 @@ function parseMcpArgs(value: string): string[] {
 function httpUrl(value: string, secretKeys: string[]): string {
   const vaultKey = /^\{\{\s*([A-Z][A-Z0-9_]*)\s*\}\}(?=\/|$)/.exec(value)?.[1];
   if (vaultKey && secretKeys.includes(vaultKey)) return value;
-  const message = "Enter an HTTP(S) URL or reference a vault key listed for the pack.";
+  const message = "Укажите HTTP(S) URL или ссылку на ключ из списка пакета.";
   let url: URL;
   try {
     url = new URL(value);
@@ -726,10 +733,10 @@ function httpUrl(value: string, secretKeys: string[]): string {
 function customPack(form: FormData, kind: CapabilityPack["kind"]): CapabilityPack {
   const name = formText(form, "name").trim();
   const domain = DOMAINS.find((value) => value === formText(form, "domain"));
-  if (!name || !domain) throw new Error("Enter a name and select a domain.");
+  if (!name || !domain) throw new Error("Укажите название и выберите категорию.");
   const secretKeys = [...new Set(formText(form, "secretKeys").split(/[\s,]+/).filter(Boolean))];
   if (secretKeys.length > 16 || secretKeys.some((key) => !/^[A-Z][A-Z0-9_]{1,63}$/.test(key))) {
-    throw new Error("Enter up to 16 vault key names in UPPER_SNAKE_CASE.");
+    throw new Error("Укажите до 16 имён ключей в формате UPPER_SNAKE_CASE.");
   }
   const pack: CapabilityPack = {
     id: `custom-${crypto.randomUUID()}`,
@@ -744,7 +751,7 @@ function customPack(form: FormData, kind: CapabilityPack["kind"]): CapabilityPac
   };
   if (kind === "mcp-stdio") {
     const command = formText(form, "command").trim();
-    if (!command) throw new Error("Enter an MCP command.");
+    if (!command) throw new Error("Укажите команду запуска MCP.");
     return { ...pack, mcp: { command, args: parseMcpArgs(formText(form, "args")) } };
   }
   const url = httpUrl(formText(form, "url").trim(), secretKeys);
@@ -752,7 +759,7 @@ function customPack(form: FormData, kind: CapabilityPack["kind"]): CapabilityPac
 
   const method = formText(form, "method");
   const outputKind = OUTPUT_KINDS.find((value) => value === formText(form, "outputKind"));
-  if ((method !== "GET" && method !== "POST") || !outputKind) throw new Error("Select a method and output kind.");
+  if ((method !== "GET" && method !== "POST") || !outputKind) throw new Error("Выберите метод и формат ответа.");
   return {
     ...pack,
     rest: {
@@ -791,7 +798,7 @@ function AddCapabilityForm({ disabled, onSave }: { disabled: boolean; onSave: (p
       setAdded({ id: pack.id, name: pack.name });
       setKind("rest");
     } catch {
-      setError("Could not save the capability.");
+      setError("Не удалось сохранить инструмент.");
     } finally {
       setSaving(false);
     }
@@ -847,7 +854,7 @@ function AddCapabilityForm({ disabled, onSave }: { disabled: boolean; onSave: (p
               <>
                 <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
                   <Select size="xs" name="method" label="Метод" data={["GET", "POST"]} defaultValue="POST" allowDeselect={false} required disabled={disabled} />
-                  <Select size="xs" name="outputKind" label="Формат ответа" data={[...OUTPUT_KINDS]} defaultValue="text" allowDeselect={false} required disabled={disabled} />
+                  <Select size="xs" name="outputKind" label="Формат ответа" data={[...OUTPUT_KIND_OPTIONS]} defaultValue="text" allowDeselect={false} required disabled={disabled} />
                 </SimpleGrid>
                 <Textarea size="xs" name="headers" label="Заголовки (JSON)" placeholder='{"Content-Type": "application/json"}' disabled={disabled} />
                 <Textarea size="xs" name="bodyTemplate" label="Шаблон тела запроса" maxLength={65_536} disabled={disabled} />
@@ -874,7 +881,7 @@ function CapabilitiesTab({ rpc, workspacePath }: TabProps) {
   const saving = useRef(false);
 
   async function changeConfiguration(target: string, request: () => Promise<void>) {
-    if (saving.current) throw new Error("A capability change is already in progress.");
+    if (saving.current) throw new Error("Изменение возможностей уже выполняется.");
     saving.current = true;
     setPending(target);
     try {
@@ -917,7 +924,7 @@ function CapabilitiesTab({ rpc, workspacePath }: TabProps) {
   return (
     <Stack gap="sm">
       <QueryFeedback {...query} />
-      {query.data?.length === 0 && <Text size="sm" c="dimmed">No capabilities configured.</Text>}
+      {query.data?.length === 0 && <Text size="sm" c="dimmed">Возможности не настроены.</Text>}
       {query.data?.map((pack) => (
         <CapabilityCard
           key={pack.id}

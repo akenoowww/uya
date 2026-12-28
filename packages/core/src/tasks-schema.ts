@@ -1,10 +1,11 @@
 import type { TaskRpc } from "@ide/protocol";
 import * as z from "zod";
+import { safeModelName, workspacePath } from "./schema-primitives";
 
 const text = (max: number) => z.string().trim().min(1).max(max).refine((s) => !s.includes("\0"));
 const id = text(100);
-const model = text(256).refine((s) => !s.startsWith("-") && !/[\x00-\x1f\x7f]/.test(s), "Некорректное имя модели.");
-const project = { workspacePath: text(4096) };
+const model = safeModelName("Некорректное имя модели.");
+const project = { workspacePath };
 const version = { id, revision: z.int().positive() };
 const ref = { ...project, ...version };
 const workflow = z.strictObject({

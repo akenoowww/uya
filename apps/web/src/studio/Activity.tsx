@@ -1,13 +1,13 @@
 import { useState } from "react";
-import { Alert, Button, Loader, SegmentedControl } from "@mantine/core";
+import { ActionIcon, Alert, Button, Loader, SegmentedControl } from "@mantine/core";
 import { ArrowClockwise, Bell, CheckCircle, Clock, Pulse, StopCircle, WarningCircle } from "@phosphor-icons/react";
 import { AgentQuestions } from "../components/AgentQuestions";
 import { ApprovalCard } from "../components/ApprovalCard";
 import type { AgentActivity } from "@ide/protocol";
 import { modelFailureText } from "../modelRecovery";
 import { errorMessage } from "../bridge";
+import { formatCostUsd, formatDurationCompact } from "../formatters";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
-import { formatDurationCompact } from "../workbenchStore";
 import type { Feed } from "./runtime";
 
 const states = {
@@ -53,13 +53,12 @@ function Run({ row, refresh }: { row: AgentActivity; refresh: () => void }) {
     const { workspace, uiMode, allConversations } = workbench.store.getState();
     const target = allConversations.find((item) => item.id === row.conversationId && item.workspacePath === workspace?.path);
     if (uiMode === "agent" && target) await workbench.openThread(target);
-    else if (uiMode !== "agent") await workbench.openHistory(row.id);
     else return;
     workbench.closeStudio();
   };
-  const navigable = useWorkbenchState((state) => state.uiMode !== "agent" || (!state.submitting && !state.attachments.length
+  const navigable = useWorkbenchState((state) => state.uiMode === "agent" && !state.submitting && !state.attachments.length
     && !state.contextPaths.length && !state.selection && !state.fileAttachments.length && !state.mediaAttachments.length
-    && state.allConversations.some((item) => item.id === row.conversationId && item.workspacePath === state.workspace?.path)));
+    && state.allConversations.some((item) => item.id === row.conversationId && item.workspacePath === state.workspace?.path));
   return <article className="us-run">
     <div className="us-run-line">
       <Icon size={19} color={color} weight="duotone" /><strong>{row.provider}</strong>
@@ -72,11 +71,12 @@ function Run({ row, refresh }: { row: AgentActivity; refresh: () => void }) {
       onRespond={(requestId, decision) => workbench.core.respondApproval(row.id, requestId, decision).finally(refresh)} />)}
     {row.inputs?.map((request) => <AgentQuestions key={request.requestId} request={request} refresh={refresh} />)}
     <RunTranscript id={row.id} />
-    {(error || row.error) && <Alert color="red" role="alert">{error || modelFailureText(row)}</Alert>}
+    {(error || row.error) && <Alert color="red" variant="light" radius="md" role="alert">{error || modelFailureText(row)}</Alert>}
     <div className="us-foot"><span><Clock size={13} />{formatDurationCompact((row.finishedAt ?? Date.now()) - row.startedAt)}
-      {row.cost !== undefined && " · $" + row.cost.toFixed(4)}</span>
+      {row.cost !== undefined && " · " + formatCostUsd(row.cost)}</span>
       <div className="uya-studio-actions">
-        {navigable && <Button size="compact-xs" variant="subtle" onClick={() => void open()}>Открыть</Button>}
+        <Button size="compact-xs" variant="subtle" color="gray" onClick={() => void workbench.openHistory(row.id)}>Весь запуск</Button>
+        {navigable && <Button size="compact-xs" variant="subtle" color="gray" onClick={() => void open()}>Перейти в чат</Button>}
         {row.status === "running" && <Button disabled={pending} size="compact-xs" color="red" variant="subtle" onClick={() => void act()}>Остановить</Button>}
       </div>
     </div>
@@ -93,7 +93,9 @@ export function Activity({ feed }: { feed: Feed }) {
     <header className="us-head">
       <div><h2>Активность агентов</h2><p>До 50 последних запусков в проекте. Обновляется каждые 2,5 секунды.</p></div>
       <div className="uya-studio-actions">
-        <Button size="xs" variant="default" onClick={feed.refresh} aria-label="Обновить"><ArrowClockwise size={15} /></Button>
+        <ActionIcon size={28} variant="default" onClick={feed.refresh} aria-label="Обновить активность" title="Обновить активность">
+          <ArrowClockwise size={15} />
+        </ActionIcon>
         <Button size="xs" variant="default" leftSection={<Bell size={14} />} onClick={() => openStudio("preferences")}>Уведомления</Button>
       </div>
     </header>

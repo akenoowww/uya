@@ -1,8 +1,3 @@
-import { terminalArgsFor } from "./nativeCli";
-import { ApprovalCard } from "./components/ApprovalCard";
-import { RunProgress } from "./components/RunProgress";
-import { AgentQuestions } from "./components/AgentQuestions";
-import { pendingApprovalsFor, pendingInputsFor } from "./approvals";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActionIcon, Badge, Button, Collapse, Group, Kbd, Loader, Menu, Paper, Stack, Text, UnstyledButton,
@@ -10,19 +5,18 @@ import {
 import { useClipboard } from "@mantine/hooks";
 import {
   ArrowBendUpRight, ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, CaretDown, CaretRight, Check,
-  ColumnsPlusRight, Copy, Files, FileText, FolderOpen, GitFork, Globe, Lightning, MagnifyingGlass, NotePencil,
-  PencilSimple, Play, Stop, StopCircle, Terminal, TerminalWindow, Wrench,
+  ColumnsPlusRight, Copy, Files, FolderOpen, GitFork, Lightning, NotePencil,
+  Play, Stop, StopCircle, TerminalWindow,
 } from "@phosphor-icons/react";
 import type {
-  ApprovalDecision, ArtifactItem, EffortLevel, MissionPlan, Provider, RpcCall, RpcParams,
-  RunDetail, RunEvent, RunSummary, SynapseCallInfo, ToolKind, ToolMeta,
+  ApprovalDecision, ArtifactItem, MissionPlan, Provider, RpcCall, RpcParams,
+  RunDetail, RunEvent, RunSummary, SynapseCallInfo, ToolMeta,
 } from "@ide/protocol";
+import { pendingApprovalsFor, pendingInputsFor } from "./approvals";
 import type { Bridge } from "./bridge";
-import { modelFailureText } from "./modelRecovery";
 import { CHAT_MODE_META, PermissionMenu } from "./components/AccessModePicker";
-import { currentChatMode, modeForRun } from "./sessionControls";
-import { useSteering } from "./hooks/useSteering";
-import { useWorkbenchState } from "./workbenchContext";
+import { AgentQuestions } from "./components/AgentQuestions";
+import { ApprovalCard } from "./components/ApprovalCard";
 import { ArtifactCard } from "./components/ArtifactCard";
 import { EFFORT_META, EffortPicker } from "./components/EffortPicker";
 import { MarkdownView } from "./components/MarkdownView";
@@ -31,19 +25,31 @@ import { MissionCard } from "./components/MissionCard";
 import { ModelPicker } from "./components/ModelPicker";
 import { ProviderIcon } from "./components/ProviderIcon";
 import { ProviderPicker } from "./components/ProviderPicker";
+import { RunProgress } from "./components/RunProgress";
 import { SubagentRequests, SynapseCallCard } from "./components/SynapseCallCard";
-import { HintTooltip } from "./components/Tooltip";
 import { ThreadFind, ThreadFindButton } from "./components/ThreadFind";
+import { HintTooltip } from "./components/Tooltip";
+import { formatCacheHitPct, formatCostUsd, formatDurationCompact } from "./formatters";
 import { useComposerInput } from "./hooks/useComposerInput";
-import { formatShortcut } from "./shortcuts";
+import { useSteering } from "./hooks/useSteering";
 import { TerminalPanel } from "./LazyTerminalPanel";
+import { modelFailureText } from "./modelRecovery";
+import { terminalArgsFor } from "./nativeCli";
+import { ToolKindIcon } from "./runEvents";
+import { currentChatMode, modeForRun } from "./sessionControls";
+import { formatShortcut } from "./shortcuts";
+import { parseSlashInvocation } from "./slashCommands";
 import type { TerminalControls, TerminalStateSnapshot } from "./TerminalPanel";
-import {
-  formatDurationCompact, resolveModel, shortModelName, workspaceLabel,
-} from "./workbenchStore";
+import { useWorkbenchState } from "./workbenchContext";
+import { resolveModel, shortModelName, workspaceLabel } from "./workbenchStore";
 import type { PaneConfig } from "./workbenchStore";
 
-export type { PaneConfig };
+const ORIGIN_ACTOR_LABELS: Record<string, string> = {
+  consult: "консультация",
+  red_team: "аудит",
+  mission: "миссия",
+  forward: "переслано",
+};
 
 export function RunStatus({ run }: { run: RunSummary | undefined }) {
   if (!run) return <span className="run-state"><span className="state-dot" /> Готово</span>;
@@ -113,19 +119,6 @@ function groupEvents(events: RunEvent[]): GroupedEvent[] {
   }
   return groups;
 }
-
-function ToolKindIcon({ kind }: { kind: ToolKind }) {
-  switch (kind) {
-    case "read": return <FileText size={12} weight="duotone" color="var(--accent)" aria-hidden="true" />;
-    case "search": return <MagnifyingGlass size={12} weight="duotone" color="var(--accent)" aria-hidden="true" />;
-    case "edit":
-    case "write": return <PencilSimple size={12} weight="duotone" color="var(--positive)" aria-hidden="true" />;
-    case "shell": return <Terminal size={12} weight="duotone" color="var(--warning)" aria-hidden="true" />;
-    case "fetch": return <Globe size={12} weight="duotone" color="var(--accent)" aria-hidden="true" />;
-    default: return <Wrench size={12} weight="duotone" color="var(--muted)" aria-hidden="true" />;
-  }
-}
-
 function DisclosureBlock({ type, text }: { type: "thinking" | "tool"; text: string }) {
   const [opened, setOpened] = useState(false);
   return (
@@ -138,13 +131,13 @@ function DisclosureBlock({ type, text }: { type: "thinking" | "tool"; text: stri
         aria-expanded={opened}
       >
         <Group gap={6} wrap="nowrap">
-          {opened ? <CaretDown size={11} weight="bold" color="var(--muted)" /> : <CaretRight size={11} weight="bold" color="var(--muted)" />}
-          <Lightning size={12} weight="duotone" color="var(--accent)" aria-hidden="true" />
-          <Text size="11px" c="dimmed" fw={550}>
+          {opened ? <CaretDown size={11} weight="bold" color="var(--uya-text-muted)" /> : <CaretRight size={11} weight="bold" color="var(--uya-text-muted)" />}
+          <Lightning size={12} weight="duotone" color="var(--uya-accent)" aria-hidden="true" />
+          <Text size="xs" c="dimmed" fw={550}>
             {type === "thinking" ? "Рассуждение" : "Активность"}
           </Text>
           {!opened && (
-            <Text size="10px" c="dimmed" truncate="end" style={{ opacity: 0.7 }}>
+            <Text fz="var(--uya-text-2xs)" c="dimmed" truncate="end" style={{ opacity: 0.7 }}>
               {text.split("\n")[0]}
             </Text>
           )}
@@ -182,12 +175,12 @@ function ToolCard({
         >
           <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
             {hasDetail ? (
-              opened ? <CaretDown size={10} weight="bold" color="var(--muted)" /> : <CaretRight size={10} weight="bold" color="var(--muted)" />
+              opened ? <CaretDown size={10} weight="bold" color="var(--uya-text-muted)" /> : <CaretRight size={10} weight="bold" color="var(--uya-text-muted)" />
             ) : (
               <span style={{ width: 10 }} />
             )}
             <ToolKindIcon kind={meta.kind} />
-            <Text size="11px" fw={550} c="var(--uya-text-secondary)" truncate="end" title={label}>
+            <Text size="xs" fw={550} c="var(--uya-text-secondary)" truncate="end" title={label}>
               {label}
             </Text>
           </Group>
@@ -202,15 +195,14 @@ function ToolCard({
               {workspaceLabel(meta.path)}
             </UnstyledButton>
           ) : meta.path ? (
-            <Text size="10px" c="dimmed" ff="monospace">{workspaceLabel(meta.path)}</Text>
+            <Text fz="var(--uya-text-2xs)" c="dimmed" ff="monospace">{workspaceLabel(meta.path)}</Text>
           ) : null}
           <Badge
             size="xs"
             variant="dot"
             color={statusColor}
-            styles={{ label: { textTransform: "none", fontWeight: 500 } }}
           >
-            {meta.status === "running" ? "running" : meta.status === "error" ? "error" : "done"}
+            {meta.status === "running" ? "Выполняется" : meta.status === "error" ? "Ошибка" : "Готово"}
           </Badge>
         </Group>
       </Group>
@@ -233,6 +225,7 @@ type MissionStepOverride = NonNullable<RpcParams<"missions.approve">["stepOverri
 
 export function Transcript({
   detail,
+  collapsePrompt,
   providers,
   cwd,
   rpc,
@@ -253,6 +246,7 @@ export function Transcript({
   onForwardReply,
 }: {
   detail: RunDetail;
+  collapsePrompt?: boolean;
   providers: Provider[];
   cwd?: string | null;
   rpc?: RpcCall;
@@ -301,9 +295,7 @@ export function Transcript({
   const tokPerSec = run.outputTokens && elapsedMs > 0
     ? Math.round((run.outputTokens * 1000) / elapsedMs)
     : undefined;
-  const cachePct = run.inputTokens && run.cachedInputTokens && run.inputTokens > 0
-    ? Math.min(100, Math.round((run.cachedInputTokens / run.inputTokens) * 100))
-    : 0;
+  const cacheHit = formatCacheHitPct(run.cachedInputTokens, run.inputTokens);
 
   return (
     <article className="transcript">
@@ -314,7 +306,7 @@ export function Transcript({
           </Text>
           {run.originActor && (
             <Badge size="xs" variant="light" color="brand">
-              {run.originActor.kind.replaceAll("_", " ")}
+              {ORIGIN_ACTOR_LABELS[run.originActor.kind] ?? run.originActor.kind.replaceAll("_", " ")}
             </Badge>
           )}
         </Group>
@@ -327,7 +319,12 @@ export function Transcript({
             ))}
           </Group>
         )}
-        {run.prompt && (
+        {run.prompt && collapsePrompt && run.prompt.length > 600 ? (
+          <details>
+            <summary>Показать запрос целиком</summary>
+            <Text data-chat-prompt size="sm" mt="xs" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{run.prompt}</Text>
+          </details>
+        ) : run.prompt && (
           <Text data-chat-prompt size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.55 }}>
             {run.prompt}
           </Text>
@@ -414,7 +411,7 @@ export function Transcript({
               ))}
               {!hasText && pendingApprovals.length === 0 && !pendingInputs.length && run.status === "running" && (
                 <Group gap={8} mt={10} mb={4}>
-                  <Loader size="xs" type="dots" color="brand" />
+                  <Loader size="xs" type="dots" />
                   <Text size="xs" c="dimmed">{groups.length ? "В работе…" : "Ожидание ответа…"}</Text>
                 </Group>
               )}
@@ -425,8 +422,8 @@ export function Transcript({
         {run.error && <Text size="xs" c="var(--uya-danger)" mt={8} role="status">{modelFailureText(run)}</Text>}
         {run.changeTracking === "verified" && run.checkpointId && !!run.changedFiles?.length && run.status !== "running" && onRestoreCheckpoint && (
           <Group gap={6} mt={6} px={8} py={4} className="checkpoint-banner">
-            <ArrowCounterClockwise size={12} weight="bold" color="var(--muted)" aria-hidden="true" />
-            <Text size="11px" c="dimmed">Перед запуском создана контрольная точка</Text>
+            <ArrowCounterClockwise size={12} weight="bold" color="var(--uya-text-muted)" aria-hidden="true" />
+            <Text size="xs" c="dimmed">Перед запуском создана контрольная точка</Text>
             <span className="toolbar-spacer" />
             {confirmUndo ? (
               <Group gap={4} wrap="nowrap">
@@ -470,14 +467,14 @@ export function Transcript({
           {run.finishedAt && <Text size="11px" c="dimmed" ff="monospace">{formatDurationCompact(run.finishedAt - run.startedAt)}</Text>}
           {run.inputTokens !== undefined && (
             <Text size="11px" c="dimmed" ff="monospace">
-              {run.inputTokens.toLocaleString()} in{cachePct > 0 ? ` (${cachePct}% cached)` : ""}
+              {run.inputTokens.toLocaleString("ru")} вх.{cacheHit ? ` (${cacheHit} кэш)` : ""}
             </Text>
           )}
-          {run.outputTokens !== undefined && <Text size="11px" c="dimmed" ff="monospace">{run.outputTokens.toLocaleString()} out</Text>}
-          {tokPerSec !== undefined && tokPerSec > 0 && <Text size="11px" c="dimmed" ff="monospace">{tokPerSec} tok/s</Text>}
+          {run.outputTokens !== undefined && <Text size="11px" c="dimmed" ff="monospace">{run.outputTokens.toLocaleString("ru")} исх.</Text>}
+          {tokPerSec !== undefined && tokPerSec > 0 && <Text size="11px" c="dimmed" ff="monospace">{tokPerSec} ток/с</Text>}
           {run.estimatedCostUsd !== undefined && run.estimatedCostUsd > 0 && (
             <Text size="11px" c="dimmed" ff="monospace">
-              ~${run.estimatedCostUsd < 0.01 ? run.estimatedCostUsd.toFixed(4) : run.estimatedCostUsd.toFixed(3)}
+              ~{formatCostUsd(run.estimatedCostUsd)}
             </Text>
           )}
           <span className="toolbar-spacer" />
@@ -656,14 +653,16 @@ export function RunPane({
   }
 
   const attachedCount = contextCount + (hasSelection ? 1 : 0);
+  const trimmedDraft = draft.trim();
   const [steerError, setSteerError] = useState("");
   const steering = useSteering(!choosingProject ? last : undefined, bridge, draft, attachedCount > 0,
     () => { onDraftChange(""); setSteerError(""); input.resetHistory(); inputRef.current?.focus(); }, setSteerError);
   useEffect(() => setSteerError(""), [lastRun?.id]);
   const canSend = Boolean(
-    draft.trim().startsWith("/")
-    || ((draft.trim() || attachedCount > 0) && connected && provider?.structured && !busy && !choosingProject),
+    parseSlashInvocation(trimmedDraft)
+    || ((trimmedDraft || attachedCount > 0) && connected && provider?.structured && !busy && !choosingProject),
   );
+  const activeListboxId = input.bindings["aria-controls"];
 
   return (
     <div className="run-pane">
@@ -694,7 +693,6 @@ export function RunPane({
             variant="dot"
             color="teal"
             title="Активный сеанс сохраняет контекст и кеш запросов между сообщениями"
-            styles={{ label: { textTransform: "none", fontWeight: 500 } }}
           >
             Сеанс
           </Badge>
@@ -825,7 +823,7 @@ export function RunPane({
                       {onPickProject && (
                         <Button
                           size="xs"
-                          color="brand"
+                          color="ink"
                           mt={4}
                           leftSection={<FolderOpen size={14} weight="duotone" />}
                           onClick={() => onPickProject()}
@@ -851,7 +849,7 @@ export function RunPane({
                       )}
                       <Group gap="sm" mt={6} justify="center">
                         <Badge size="xs" variant="light" color="gray">
-                          Подключено · {availableProviders.length}
+                          Доступно провайдеров: {availableProviders.length}
                         </Badge>
                         {!provider && (
                           <Button variant="subtle" color="brand" size="compact-xs" onClick={onOpenProviders}>
@@ -928,6 +926,9 @@ export function RunPane({
                     className="pane-input"
                     data-pane-input={id}
                     aria-label={provider ? `Сообщение для ${provider.name}` : "Сообщение в панель"}
+                    role={activeListboxId ? "combobox" : undefined}
+                    aria-expanded={activeListboxId ? true : undefined}
+                    aria-autocomplete={activeListboxId ? "list" : undefined}
                     placeholder={
                       provider?.structured
                         ? `Сообщение для ${provider.name} (${CHAT_MODE_META[chatMode].short})… (@ контекст, / команды)`
@@ -971,7 +972,7 @@ export function RunPane({
                     <ActionIcon
                       type="submit"
                       size="sm"
-                      variant="transparent"
+                      variant="filled"
                       color="ink"
                       aria-label={provider ? `Отправить в ${provider.name}` : "Отправить"}
                       disabled={!canSend}

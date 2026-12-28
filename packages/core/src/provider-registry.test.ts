@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runCli } from "./agents";
-import { prepareCodex, prepareOpenCode } from "./cli-adapters";
+import { prepareCodex, prepareGeminiCli, prepareOpenCode } from "./cli-adapters";
 import { buildGeminiInteractionBody, resolveGeminiThinkingLevel } from "./gemini";
 import * as localRuntimes from "./local-runtimes";
 import * as ollama from "./ollama";
@@ -83,9 +83,11 @@ test("registry advertises HTTP runtime capability separately from installed term
       supportedEfforts: id === "ollama" ? ["minimal", "low", "medium", "high"] : ["low", "medium", "high"],
     });
   }
-  expect(sources.find((source) => source.id === "kimi")?.structured).toBe(false);
+  expect(sources.find((source) => source.id === "kimi")).toMatchObject({
+    supportsImageInput: true,
+  });
   expect(sources.filter((source) => source.supportsImageInput).map(({ id }) => id).sort()).toEqual(
-    ["antigravity", "claude", "codex", "gemini", "gemini-api", "llamacpp", "lmstudio", "ollama", "opencode"],
+    ["antigravity", "claude", "codex", "gemini", "gemini-api", "kimi", "llamacpp", "lmstudio", "ollama", "opencode"],
   );
   expect(sources.filter((source) => source.supportsDocumentInput).map(({ id }) => id).sort()).toEqual(
     ["claude", "gemini", "gemini-api", "opencode"],
@@ -256,7 +258,77 @@ rl.on("close", () => { if (!rejectedPermission) process.exit(6); process.exit(0)
   }
 });
 
-test("Gemini CLI adapter isolates read-only settings and applies thinkingLevel overrides", async () => {
+test("Antigravity ACP sends clean prompts in agent mode without JSON literalPrompt wrapping", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "uya-agy-agent-fixture-"));
+  try {
+    const command = await writeBunCli(join(fixture, "agy"), `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  else if (msg.method === "session/new") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s1" } }));
+  else if (msg.method === "session/prompt") {
+    const text = msg.params?.prompt?.[0]?.text ?? "";
+    if (text !== "Inspect @decorator and fix bug") process.exit(4);
+    console.log(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Clean OK" } } } }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }));
+  }
+});
+`);
+    const events: [string, string][] = [];
+    await registry.run({
+      provider: { id: "antigravity", name: "Antigravity", kind: "cli", command, structured: true, terminal: true, available: true },
+      accessMode: "agent",
+      workspacePath: fixture,
+      prompt: "Inspect @decorator and fix bug",
+      signal: AbortSignal.timeout(4_000),
+      output: { emit: (kind, text) => { events.push([kind, text]); }, raw: () => {} },
+    });
+    expect(events).toEqual([["text", "Clean OK"]]);
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("Gemini CLI runs via ACP with isolated deny-all policy and no GEMINI_CLI_SYSTEM_SETTINGS_PATH warning", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "uya-gemini-acp-fixture-"));
+  try {
+    const command = await writeBunCli(join(fixture, "gemini"), `
+import { readFileSync } from "node:fs";
+import readline from "node:readline";
+const args = process.argv.slice(2);
+if (!args.includes("--acp") || !args.includes("--extensions") || !args.includes("--policy")) process.exit(2);
+if (process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH) process.exit(3);
+const policyPath = args[args.indexOf("--policy") + 1];
+if (!readFileSync(policyPath, "utf8").includes('decision = "deny"')) process.exit(4);
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } }));
+  else if (msg.method === "session/new") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "gem-acp-1", models: { currentModelId: "auto", availableModels: [{ modelId: "gemini-3.8-flash" }] } } }));
+  else if (msg.method === "session/set_model") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+  else if (msg.method === "session/prompt") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "gem-acp-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Gemini ACP fixture" } } } }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 11, outputTokens: 4 } } }));
+  }
+});
+`);
+    const events: [string, string][] = [];
+    const usage = await registry.run({
+      provider: { id: "gemini", name: "Gemini CLI", kind: "cli", command, structured: true, terminal: true, available: true },
+      model: "gemini-3.8-flash",
+      prompt: "hello",
+      signal: AbortSignal.timeout(4_000),
+      output: { emit: (kind, text) => { events.push([kind, text]); }, raw: () => {} },
+    });
+    expect(events).toEqual([["text", "Gemini ACP fixture"]]);
+    expect(usage).toEqual({ model: "gemini-3.8-flash", inputTokens: 11, outputTokens: 4 });
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("Gemini CLI stream-json fallback isolates read-only settings and applies thinkingLevel overrides", async () => {
   const result = await runFixture("gemini", `
 case " $* " in *" --extensions none "*" --policy "*" --approval-mode default --output-format stream-json "*) ;; *) exit 2;; esac
 [ -n "$GEMINI_CLI_SYSTEM_SETTINGS_PATH" ]
@@ -270,7 +342,7 @@ printf '%s\\n' '{"type":"thought","content":"CLI thought"}'
 printf '%s\\n' '{"type":"message","role":"assistant","content":"Gemini ","delta":true}'
 printf '%s\\n' '{"type":"message","role":"assistant","content":"CLI fixture","delta":true}'
 printf '%s\\n' '{"type":"result","status":"success","stats":{"input_tokens":11,"output_tokens":4}}'
-`, { effort: "low" });
+`, { effort: "low", run: (request) => runCli(request, prepareGeminiCli) });
   expect(result).toEqual({
     events: [["thinking", "CLI thought"], ["text", "Gemini "], ["text", "CLI fixture"]],
     usage: { model: "gemini-3.8-flash", inputTokens: 11, outputTokens: 4 },
@@ -363,14 +435,79 @@ test("Gemini API sends the current user turn once and attaches media only to it"
   expect(buildGeminiInteractionBody({ ...request, messages: messages.slice(0, -1) })).toEqual(body);
 });
 
-test("OpenCode adapter uses the isolated tool-denying agent and parses normalized usage", async () => {
+test("OpenCode runs via acp --pure while preserving user auth and enforcing isolated permissions", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "uya-opencode-acp-fixture-"));
+  try {
+    const command = await writeBunCli(join(fixture, "opencode"), `
+import readline from "node:readline";
+const args = process.argv.slice(2);
+if (args[0] !== "acp" || !args.includes("--pure")) process.exit(2);
+if (process.env.OPENCODE_AUTH_CONTENT !== undefined) process.exit(3);
+if (process.env.OPENCODE_DISABLE_PROJECT_CONFIG !== "1" || process.env.OPENCODE_DB !== ":memory:") process.exit(4);
+if (process.env.OPENCODE_PERMISSION !== '{"*":"deny"}') process.exit(5);
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }));
+  else if (msg.method === "session/new") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "ses_oc_1", configOptions: [{ id: "model", category: "model", currentValue: "opencode/big-pickle", options: ["opencode/big-pickle", "openai/gpt-6.2-sol"] }] } }));
+  else if (msg.method === "session/set_config_option") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+  else if (msg.method === "session/prompt") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "ses_oc_1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OpenCode ACP fixture" } } } }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 8, outputTokens: 3 } } }));
+  }
+});
+`);
+    const events: [string, string][] = [];
+    const usage = await registry.run({
+      provider: { id: "opencode", name: "OpenCode", kind: "cli", command, structured: true, terminal: true, available: true },
+      model: "openai/gpt-6.2-sol",
+      prompt: "hello",
+      signal: AbortSignal.timeout(4_000),
+      output: { emit: (kind, text) => { events.push([kind, text]); }, raw: () => {} },
+    });
+    expect(events).toEqual([["text", "OpenCode ACP fixture"]]);
+    expect(usage).toEqual({ model: "openai/gpt-6.2-sol", inputTokens: 8, outputTokens: 3 });
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("Kimi Code runs via ACP as a full structured provider", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "uya-kimi-acp-fixture-"));
+  try {
+    const command = await writeBunCli(join(fixture, "kimi"), `
+import readline from "node:readline";
+if (process.argv[2] !== "acp") process.exit(2);
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } }));
+  else if (msg.method === "session/new") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "kimi-1", models: { currentModelId: "kimi-code/k3", availableModels: [{ modelId: "kimi-code/k3" }] } } }));
+  else if (msg.method === "session/prompt") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "kimi-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Kimi ACP fixture" } } } }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 12, outputTokens: 5 } } }));
+  }
+});
+`);
+    const events: [string, string][] = [];
+    const usage = await registry.run({
+      provider: { id: "kimi", name: "Kimi Code", kind: "cli", command, structured: true, terminal: true, available: true },
+      prompt: "hello",
+      signal: AbortSignal.timeout(4_000),
+      output: { emit: (kind, text) => { events.push([kind, text]); }, raw: () => {} },
+    });
+    expect(events).toEqual([["text", "Kimi ACP fixture"]]);
+    expect(usage).toEqual({ model: "kimi-code/k3", inputTokens: 12, outputTokens: 5 });
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("OpenCode CLI fallback uses the isolated tool-denying agent without wiping saved auth", async () => {
   const result = await runFixture("opencode", `
 case " $* " in *" --pure run --format json --thinking --agent uya-structured-"*" --title Uya run "*) ;; *) exit 2;; esac
 case " $* " in *" --variant high "*) ;; *) exit 4;; esac
 case "$OPENCODE_CONFIG_CONTENT" in *'"share":"disabled"'*'"permission":{"*":"deny"}'*'"mode":"primary","permission":{"*":"deny"},"variant":"high"'*) ;; *) exit 5;; esac
 [ "$XDG_CONFIG_HOME" = "$OPENCODE_CONFIG_DIR" ]
-[ "$XDG_DATA_HOME" = "$XDG_CONFIG_HOME" ]
-[ "$OPENCODE_AUTH_CONTENT" = '{}' ]
+[ -z "\${OPENCODE_AUTH_CONTENT:-}" ]
 [ "$OPENCODE_DB" = ":memory:" ]
 [ "$OPENCODE_PERMISSION" = '{"*":"deny"}' ]
 payload=$(/bin/cat)
@@ -548,16 +685,18 @@ test("registry keeps refreshed models when an older probe finishes later", async
   }
 });
 
-test("registry leaves managed and terminal-only providers in the terminal without probing models", async () => {
+test("registry leaves managed providers in the terminal without probing models", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "uya-registry-managed-"));
   const previousPath = process.env.PATH;
   const previousOpenCodeSettings = process.env.OPENCODE_TEST_MANAGED_CONFIG_DIR;
+  const previousGeminiSettings = process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
   try {
-    for (const id of ["opencode", "kimi"]) {
+    for (const id of ["opencode", "gemini"]) {
       await writeCli(join(fixture, id), "#!/bin/sh\nexit 0\n");
     }
     process.env.PATH = fixture;
     process.env.OPENCODE_TEST_MANAGED_CONFIG_DIR = join(fixture, "opencode-settings");
+    process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = join(fixture, "gemini-settings.json");
     const calls: string[] = [];
     const managedRegistry = new ProviderRegistry(
       async () => [],
@@ -569,7 +708,7 @@ test("registry leaves managed and terminal-only providers in the terminal withou
     );
     for (const refresh of [false, true]) {
       const sources = await managedRegistry.discover(refresh);
-      for (const id of ["opencode", "kimi"]) {
+      for (const id of ["opencode", "gemini"]) {
         const provider = sources.find((entry) => entry.id === id);
         expect(provider).toMatchObject({ available: true, terminal: true, structured: false });
         expect(provider?.models).toBeUndefined();
@@ -581,6 +720,39 @@ test("registry leaves managed and terminal-only providers in the terminal withou
     process.env.PATH = previousPath;
     if (previousOpenCodeSettings === undefined) delete process.env.OPENCODE_TEST_MANAGED_CONFIG_DIR;
     else process.env.OPENCODE_TEST_MANAGED_CONFIG_DIR = previousOpenCodeSettings;
+    if (previousGeminiSettings === undefined) delete process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
+    else process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = previousGeminiSettings;
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("registry detects llama-server and mlx_lm.server executables for local runtimes and Kimi persistent sessions", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "uya-registry-servers-"));
+  const previousPath = process.env.PATH;
+  try {
+    for (const bin of ["llama-server", "mlx_lm.server", "kimi", "gemini", "opencode"]) {
+      await writeCli(join(fixture, bin), "#!/bin/sh\nexit 0\n");
+    }
+    process.env.PATH = fixture;
+    const sources = await new ProviderRegistry(
+      async () => [],
+      async () => [],
+      async () => ({ models: [] }),
+    ).discover();
+    expect(sources.find((s) => s.id === "llamacpp")).toMatchObject({
+      available: true, terminal: true, command: expect.stringContaining("llama-server"),
+    });
+    expect(sources.find((s) => s.id === "mlx")).toMatchObject({
+      available: true, terminal: true, command: expect.stringContaining("mlx_lm.server"),
+    });
+    expect(sources.find((s) => s.id === "kimi")).toMatchObject({
+      available: true, structured: true, supportsPersistentSession: true, supportsMcp: true, supportsImageInput: true,
+      supportedModes: ["isolated", "read-only", "agent"],
+    });
+    expect(sources.find((s) => s.id === "gemini")?.supportsPersistentSession).toBe(true);
+    expect(sources.find((s) => s.id === "opencode")?.supportsPersistentSession).toBe(true);
+  } finally {
+    process.env.PATH = previousPath;
     await rm(fixture, { recursive: true, force: true });
   }
 });

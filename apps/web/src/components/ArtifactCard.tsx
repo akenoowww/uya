@@ -4,6 +4,7 @@ import { useFocusReturn } from "@mantine/hooks";
 import { File, FileCode, FileText, Image, Paperclip, VideoCamera, Waveform } from "@phosphor-icons/react";
 import type { ArtifactItem, RpcCall } from "@ide/protocol";
 import { errorMessage } from "../bridge";
+import { formatBytesCompact } from "../formatters";
 
 interface Props {
   artifact: ArtifactItem;
@@ -24,12 +25,6 @@ const ARTIFACT_ICONS = {
 
 const MEBIBYTE = 1024 * 1024;
 const AUTO_PREVIEW_LIMIT = 8 * MEBIBYTE;
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < MEBIBYTE) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / MEBIBYTE).toFixed(1)} MiB`;
-}
 
 interface PreviewResult {
   rpc: RpcCall;
@@ -81,7 +76,7 @@ function ArtifactPreview({ artifact, workspacePath, rpc, deferred }: {
     return (
       <Group gap="xs">
         {preview?.error && <Text size="xs" c="var(--uya-danger)" role="alert">{preview.error}</Text>}
-        <Button size="compact-xs" variant="light" onClick={() => setAttempt((current) => current + 1)}>
+        <Button size="compact-xs" variant="default" color="gray" onClick={() => setAttempt((current) => current + 1)}>
           {preview?.error ? "Повторить загрузку" : "Загрузить превью"}
         </Button>
       </Group>
@@ -181,14 +176,14 @@ export function ArtifactCard({ artifact, workspacePath, rpc, onOpenFile, onAttac
   );
 
   return (
-    <Paper withBorder bg="var(--uya-bg-sidebar)" radius="sm" p="xs" my={6}>
+    <Paper withBorder bg="var(--uya-bg-sidebar)" radius="md" p="xs" my={6}>
       <Stack gap={6}>
         <Group gap={8}>
-          <ThemeIcon color="brand" variant="light" size="sm" aria-hidden="true">
+          <ThemeIcon color="gray" variant="light" size="sm" aria-hidden="true">
             <Icon size={14} weight="duotone" />
           </ThemeIcon>
           <Text size="sm" fw={600} style={{ overflowWrap: "anywhere" }}>{label}</Text>
-          {bytes !== undefined && <Text size="xs" c="dimmed">{formatSize(bytes)}</Text>}
+          {bytes !== undefined && <Text size="xs" c="dimmed">{formatBytesCompact(bytes)}</Text>}
         </Group>
         {isMedia && rpc && workspacePath && (
           <ArtifactPreview
@@ -213,8 +208,8 @@ export function ArtifactCard({ artifact, workspacePath, rpc, onOpenFile, onAttac
             )}
             <Button
               size="compact-xs"
-              variant="light"
-              color="brand"
+              variant="default"
+              color="gray"
               leftSection={<Paperclip size={12} aria-hidden="true" />}
               disabled={!onAttachFile}
               onClick={() => onAttachFile?.(path)}

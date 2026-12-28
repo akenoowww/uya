@@ -1,13 +1,18 @@
-import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, rmdir, unlink, type FileHandle } from "node:fs/promises";
-import { devNull, tmpdir } from "node:os";
+import {
+  lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rename, rm, rmdir, symlink, unlink, type FileHandle,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type {
-  ArenaApplyResult, ArenaSlot, ArenaSlotFileStat, ArenaSlotInput, ArenaSummary, ArenaVerifySummary,
-  GitDiffResult, GitFileStatus,
+  ArenaApplyResult, ArenaPruneResult, ArenaSlot, ArenaSlotFileStat, ArenaSlotInput, ArenaSummary, ArenaVerifySummary,
+  ArenaWorktreeHealth, GitDiffResult, GitFileStatus,
 } from "@ide/protocol";
+import {
+  boundedDiff, decode, diffFlags, exactPathspec, execGit, filterOverrides, GitExecError,
+  type GitExecOptions, type GitExecOutput, groupedPathspecBatches, MAX_DIFF_BYTES, nulRecords, spawnGit, splitNulRecords,
+} from "./git-exec";
 import { RpcError } from "./validation";
 import {
   canonicalDirectory, isProtectedRelativePath, MAX_TEXT_BYTES, readText, relativePath, WorkspaceError,
@@ -23,72 +28,33 @@ export interface ArenaCheckpointHook {
   createCheckpoint(workspacePath: string, label: string): Promise<{ id: string }>;
 }
 
-export interface ArenaVerifyExecutor {
-  runSync(cwd: string, command: string, signal?: AbortSignal): Promise<{
-    status: "passed" | "failed" | "cancelled";
-    exitCode: number | null;
-    durationMs: number;
-    output: string;
-  }>;
+/** In-process ownership for the whole approved workflow, including the gaps between runs. */
+export interface ArenaTaskSlot {
+  readonly arenaId: string;
+  readonly slotId: string;
+  readonly worktreePath: string;
+  release(): void;
 }
 
-const GIT_TIMEOUT = 8000;
-const MAX_GIT_OUTPUT = 2 * 1024 * 1024;
-const MAX_DIFF_BYTES = 512 * 1024;
-const DIFF_TRUNCATED = "\n[Diff truncated at 512 KiB]\n";
-const gitFlags = [
-  "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false",
-  "-c", `core.hooksPath=${devNull}`, "-c", "submodule.recurse=false", "-c", "maintenance.auto=false",
-];
-const diffFlags = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=all"];
+const ARENA_GIT_ERROR = "Git could not complete the arena operation.";
 const renameFlags = ["--find-renames=100%"];
 const patchFlags = ["--patch", "--src-prefix=a/", "--dst-prefix=b/"];
-const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const DEPENDENCY_CACHE_DIRS = ["node_modules", ".venv", "venv"] as const;
+const DEPENDENCY_CACHE_NAMES: ReadonlySet<string> = new Set(DEPENDENCY_CACHE_DIRS);
+const DEPENDENCY_LINK_TYPE = process.platform === "win32" ? "junction" : "dir";
 
-class ArenaGitError extends WorkspaceError {
-  constructor(readonly exitCode?: string | number | null) {
-    super("IO", "Git could not complete the arena operation.");
-  }
-}
+type DependencyCache = { name: string; sourcePath: string };
 
-type GitOptions = { input?: string; index?: string; allowDiff?: boolean; allowTruncation?: boolean };
-type GitOutput = { stdout: Buffer; truncated: boolean };
+type GitOptions = Pick<GitExecOptions, "input" | "index" | "allowDiff" | "allowTruncation">;
 type GitRepository = { root: string; overrides: string[] };
 type Project = { workspacePath: string; prefix: string; repo: GitRepository };
 
-function gitEnv(index?: string): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  for (const name of Object.keys(env)) if (/^GIT_/iu.test(name)) delete env[name];
-  return {
-    ...env, GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C",
-    ...(index === undefined ? {} : { GIT_INDEX_FILE: index }),
-  };
-}
-
-function git(repo: GitRepository, args: string[], options: GitOptions = {}): Promise<GitOutput> {
-  return new Promise((resolve, reject) => {
-    const child = execFile("git", [...gitFlags, ...repo.overrides, ...args], {
-      cwd: repo.root, env: gitEnv(options.index), encoding: "buffer", timeout: GIT_TIMEOUT, maxBuffer: MAX_GIT_OUTPUT,
-      killSignal: "SIGKILL",
-    }, (error, stdout) => {
-      if (!error || (options.allowDiff && error.code === 1)) resolve({ stdout, truncated: false });
-      else if (options.allowTruncation && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-        resolve({ stdout, truncated: true });
-      } else reject(new ArenaGitError(error.code));
-    });
-    child.stdin?.on("error", () => undefined);
-    child.stdin?.end(options.input);
-  });
+function git(repo: GitRepository, args: string[], options: GitOptions = {}): Promise<GitExecOutput> {
+  return execGit(repo.root, [...repo.overrides, ...args], { ...options, errorMessage: ARENA_GIT_ERROR });
 }
 
 function gitWithFile(repo: GitRepository, args: string[], input: number | "ignore", output: number | "ignore") {
-  return new Promise<void>((resolve, reject) => {
-    const child = spawn("git", [...gitFlags, ...repo.overrides, ...args], {
-      cwd: repo.root, env: gitEnv(), stdio: [input, output, "ignore"], timeout: GIT_TIMEOUT, killSignal: "SIGKILL",
-    });
-    child.once("error", () => reject(new ArenaGitError()));
-    child.once("close", (code) => code === 0 ? resolve() : reject(new ArenaGitError(code)));
-  });
+  return spawnGit(repo.root, [...repo.overrides, ...args], [input, output, "ignore"], { errorMessage: ARENA_GIT_ERROR });
 }
 
 async function gitLine(repo: GitRepository, args: string[], options?: GitOptions): Promise<string> {
@@ -96,38 +62,11 @@ async function gitLine(repo: GitRepository, args: string[], options?: GitOptions
 }
 
 function gitExit(error: unknown, code: number): boolean {
-  return error instanceof ArenaGitError && error.exitCode === code;
-}
-
-function decode(bytes: Buffer): string | undefined {
-  try { return decoder.decode(bytes); } catch { return undefined; }
-}
-
-function* splitRecords(bytes: Buffer): Generator<Buffer> {
-  for (let offset = 0, end = bytes.indexOf(0); end !== -1; end = bytes.indexOf(0, offset)) {
-    yield bytes.subarray(offset, end);
-    offset = end + 1;
-  }
-}
-
-function* nulRecords(bytes: Buffer): Generator<string | undefined> {
-  for (const record of splitRecords(bytes)) yield decode(record);
+  return error instanceof GitExecError && error.exitCode === code;
 }
 
 async function repository(root: string): Promise<GitRepository> {
-  const repo: GitRepository = { root, overrides: [] };
-  const names = await git(repo, [
-    "config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$",
-  ]).catch((error: unknown) => {
-    if (!gitExit(error, 1)) throw error;
-    return undefined;
-  });
-  // Checkout, status, diff and add can all invoke configured filter programs.
-  for (const name of new Set(nulRecords(names?.stdout ?? Buffer.alloc(0)))) {
-    if (!name || /[=\u0000-\u001f\u007f]/u.test(name)) throw new ArenaGitError();
-    repo.overrides.push("-c", `${name}=${name.endsWith(".required") ? "false" : ""}`);
-  }
-  return repo;
+  return { root, overrides: await filterOverrides(root, ARENA_GIT_ERROR) };
 }
 
 function safePath(path: string): string[] {
@@ -281,7 +220,7 @@ function blockRename(blocked: Set<string>, first: string | undefined, second: st
 }
 
 function parseStatus(bytes: Buffer) {
-  const records = splitRecords(bytes);
+  const records = splitNulRecords(bytes);
   const untracked: string[] = [];
   const blocked = new Set<string>();
   for (const record of records) {
@@ -305,7 +244,7 @@ function parseTracked(bytes: Buffer, prefix: string, blocked: Set<string>): Chan
   const changes: Change[] = [];
   for (const header of records) {
     const entry = /^:([0-7]{6}) ([0-7]{6}) [^ ]+ [^ ]+ ([A-Z])\d*$/u.exec(header ?? "");
-    if (!entry) throw new ArenaGitError();
+    if (!entry) throw new GitExecError(ARENA_GIT_ERROR);
     const first = records.next().value;
     const letter = entry[3]!;
     const paired = letter === "R" || letter === "C";
@@ -334,20 +273,127 @@ async function inspectFile(root: string, path: string, missing = false): Promise
   }
 }
 
-async function scanChanges(repo: GitRepository, prefix: string, base: string): Promise<Changes> {
+async function isBootstrappedDependencyLink(
+  worktreeRoot: string,
+  prefix: string,
+  workspacePath: string,
+  gitPath: string,
+): Promise<boolean> {
+  if (!inScope(gitPath, prefix)) return false;
+  const localName = gitPath.slice(prefix.length);
+  if (!DEPENDENCY_CACHE_NAMES.has(localName)) return false;
+  const linkPath = join(worktreeRoot, ...safePath(gitPath));
+  const linkStats = await statIfPresent(linkPath);
+  if (!linkStats?.isSymbolicLink()) return false;
+  const expectedSource = join(workspacePath, localName);
+  const sourceStats = await statIfPresent(expectedSource);
+  if (sourceStats) {
+    if (!sourceStats.isDirectory() || sourceStats.isSymbolicLink()) return false;
+    const [resolvedLink, resolvedSource] = await Promise.all([
+      realpath(linkPath).catch(() => undefined),
+      realpath(expectedSource).catch(() => undefined),
+    ]);
+    return resolvedLink !== undefined && resolvedSource !== undefined
+      && resolvedSource === expectedSource && resolvedLink === resolvedSource;
+  }
+  const rawTarget = await readlink(linkPath).catch(() => undefined);
+  if (!rawTarget) return false;
+  return resolve(dirname(linkPath), rawTarget.replace(/^\\\\\?\\/u, "")) === resolve(expectedSource);
+}
+
+async function findDependencyCacheDirs(project: Project, baseCommit: string): Promise<DependencyCache[]> {
+  await requireCanonical(project.workspacePath);
+  const caches: DependencyCache[] = [];
+  for (const name of DEPENDENCY_CACHE_DIRS) {
+    const gitPath = project.prefix + name;
+    if (!allowedPath(gitPath)) continue;
+    const sourcePath = join(project.workspacePath, name);
+    const stats = await statIfPresent(sourcePath);
+    if (!stats || !stats.isDirectory() || stats.isSymbolicLink()) continue;
+    const canonical = await canonicalDirectory(sourcePath).catch(() => undefined);
+    if (canonical !== sourcePath) continue;
+    const [trackedIndex, trackedBase] = await Promise.all([
+      git(project.repo, ["ls-files", "-z", "--", `:(top,literal)${gitPath}`]),
+      git(project.repo, ["ls-tree", "--full-tree", "-z", baseCommit, "--", `:(top,literal)${gitPath}`]),
+    ]);
+    if (trackedIndex.stdout.length > 0 || trackedBase.stdout.length > 0) continue;
+    const ignored = await git(project.repo, ["check-ignore", "-q", "--stdin", "-z"], { input: `${gitPath}\0` })
+      .then(() => true, (error: unknown) => {
+        if (gitExit(error, 1)) return false;
+        throw error;
+      });
+    if (!ignored) continue;
+    caches.push({ name, sourcePath });
+  }
+  return caches;
+}
+
+async function bootstrapDependencyLinks(
+  project: Project,
+  checkout: string,
+  caches: readonly DependencyCache[],
+): Promise<void> {
+  if (!caches.length) return;
+  const targetDir = join(checkout, project.prefix);
+  for (const { name, sourcePath } of caches) {
+    const sourceStats = await statIfPresent(sourcePath);
+    if (!sourceStats || !sourceStats.isDirectory() || sourceStats.isSymbolicLink()) continue;
+    if (await realpath(sourcePath).catch(() => undefined) !== sourcePath) continue;
+    const linkPath = join(targetDir, name);
+    if (await statIfPresent(linkPath)) continue;
+    await symlink(sourcePath, linkPath, DEPENDENCY_LINK_TYPE).catch((error: unknown) => {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "EEXIST" || code === "EPERM" || code === "EACCES") return;
+      throw error;
+    });
+  }
+}
+
+async function directoryBytes(root: string): Promise<number> {
+  const rootStats = await statIfPresent(root);
+  if (!rootStats || rootStats.isSymbolicLink() || !rootStats.isDirectory()) return 0;
+  let total = 0;
+  const stack = [root];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let entries;
+    try {
+      entries = await readdir(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const child = join(current, entry.name);
+      const stats = await statIfPresent(child);
+      if (!stats || stats.isSymbolicLink()) continue;
+      if (stats.isDirectory()) stack.push(child);
+      else if (stats.isFile()) total += stats.size;
+    }
+  }
+  return total;
+}
+
+async function scanChanges(repo: GitRepository, prefix: string, base: string, workspacePath?: string): Promise<Changes> {
   const [status, raw] = await Promise.all([
-    git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all", ...renameFlags]),
+    git(repo, ["status", "--porcelain=v1", "-z", "--ignored=no", "--untracked-files=all", "--ignore-submodules=all", ...renameFlags]),
     git(repo, [...diffFlags, "--raw", "-z", ...renameFlags, base, "--"]),
   ]);
   const { untracked, blocked } = parseStatus(status.stdout);
-  const tracked = parseTracked(raw.stdout, prefix, blocked);
-  for (const change of tracked) {
+  const rawTracked = parseTracked(raw.stdout, prefix, blocked);
+  const tracked: Change[] = [];
+  for (const change of rawTracked) {
+    if (workspacePath && change.status === "added" && !change.regular &&
+        await isBootstrappedDependencyLink(repo.root, prefix, workspacePath, change.path)) {
+      continue;
+    }
     change.regular = change.regular && await inspectFile(repo.root, change.path, change.status === "deleted") &&
       (!change.previous || await inspectFile(repo.root, change.previous, true));
+    tracked.push(change);
   }
   const untrackedChanges: Change[] = [];
   for (const path of untracked) {
     if (!inScope(path, prefix) || blocked.has(path)) continue;
+    if (workspacePath && await isBootstrappedDependencyLink(repo.root, prefix, workspacePath, path)) continue;
     untrackedChanges.push({ path, status: "untracked", regular: await inspectFile(repo.root, path) });
   }
   return { tracked, untracked: untrackedChanges, blocked };
@@ -355,28 +401,6 @@ async function scanChanges(repo: GitRepository, prefix: string, base: string): P
 
 function changePaths({ previous, path }: Change): string[] {
   return previous === undefined ? [path] : [previous, path];
-}
-
-function exactPathspec(path: string): string {
-  // Use an escaped glob so this cannot also select the path's descendants.
-  return ":(top,glob)" + path.replace(/^.|[\\*?[\]]/gu, "\\$&");
-}
-
-function* pathspecBatches(groups: string[][]): Generator<string[]> {
-  let batch: string[] = [];
-  let bytes = 0;
-  for (const group of groups) {
-    const specs = group.map(exactPathspec);
-    const size = specs.reduce((sum, spec) => sum + Buffer.byteLength(spec) + 1, 0);
-    if (batch.length && bytes + size > 16 * 1024) {
-      yield batch;
-      batch = [];
-      bytes = 0;
-    }
-    batch.push(...specs);
-    bytes += size;
-  }
-  if (batch.length) yield batch;
 }
 
 type Counts = Pick<ArenaSlotFileStat, "additions" | "deletions">;
@@ -402,10 +426,15 @@ function untrackedDiff(repo: GitRepository, path: string, flags: string[], allow
   return git(repo, [...diffFlags, "--no-index", ...flags, "--", "/dev/null", path], { allowDiff: true, allowTruncation });
 }
 
-async function inspectChanges(repo: GitRepository, prefix: string, base: string): Promise<Inspection> {
-  const changes = await scanChanges(repo, prefix, base);
+async function inspectChanges(
+  repo: GitRepository,
+  prefix: string,
+  base: string,
+  workspacePath?: string,
+): Promise<Inspection> {
+  const changes = await scanChanges(repo, prefix, base, workspacePath);
   const counts = new Map<string, Counts>();
-  for (const specs of pathspecBatches(changes.tracked.filter((change) => change.regular).map(changePaths))) {
+  for (const specs of groupedPathspecBatches(changes.tracked.filter((change) => change.regular).map(changePaths))) {
     const { stdout } = await git(repo, [...diffFlags, "--numstat", "-z", ...renameFlags, base, "--", ...specs]);
     for (const [path, count] of numstats(stdout)) counts.set(path, count);
   }
@@ -433,19 +462,11 @@ async function fileStats({ repo, prefix, changes, counts }: Inspection): Promise
   return [...files.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
-function boundedDiff(diff: string, truncated: boolean): string {
-  const bytes = Buffer.from(diff);
-  if (!truncated && bytes.length <= MAX_DIFF_BYTES) return diff;
-  let end = Math.min(bytes.length, MAX_DIFF_BYTES - Buffer.byteLength(DIFF_TRUNCATED));
-  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
-  return bytes.subarray(0, end).toString("utf8") + DIFF_TRUNCATED;
-}
-
 async function diffFor({ repo, changes }: Inspection, base: string, path?: string): Promise<string> {
   const groups = changes.tracked.filter((change) => change.regular).map(changePaths)
     .map((paths) => paths.filter((candidate) => path === undefined || candidate === path)).filter((paths) => paths.length);
   let diff = "";
-  for (const specs of pathspecBatches(groups)) {
+  for (const specs of groupedPathspecBatches(groups)) {
     const { stdout, truncated } = await git(repo, [
       ...diffFlags, ...patchFlags, ...renameFlags, base, "--", ...specs,
     ], { allowTruncation: true });
@@ -469,7 +490,7 @@ async function originalText(repo: GitRepository, base: string, path: string): Pr
     const [mode, type, object] = entry.slice(0, tab).split(" ");
     if (type === "tree") return "";
     if (!mode || !/^100[0-7]{3}$/u.test(mode)) throw unsafeFile();
-    if (!object || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(object)) throw new ArenaGitError();
+    if (!object || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(object)) throw new GitExecError(ARENA_GIT_ERROR);
     const blob = await git(repo, ["cat-file", "blob", object], { allowTruncation: true });
     if (blob.truncated || blob.stdout.length > MAX_TEXT_BYTES) return undefined;
     const text = decode(blob.stdout);
@@ -495,7 +516,7 @@ async function captureWip(project: Project, base: string, patch: string): Promis
   const { tracked, untracked } = await scanChanges(repo, prefix, base);
   const output = await open(patch, "wx", 0o600);
   try {
-    for (const specs of pathspecBatches(tracked.filter((change) => change.regular).map(changePaths))) {
+    for (const specs of groupedPathspecBatches(tracked.filter((change) => change.regular).map(changePaths))) {
       await gitWithFile(repo, [...diffFlags, ...patchFlags, ...renameFlags, "--binary", base, "--", ...specs], "ignore", output.fd);
     }
   } finally {
@@ -667,7 +688,7 @@ async function commitWinner(repo: GitRepository, base: string, paths: Map<string
   try {
     // Build from the arena base so unrelated staged files and slot commits cannot carry protected changes into the winner.
     await git(repo, ["read-tree", base], options);
-    const input = [...paths.keys()].map(exactPathspec).join("\0") + "\0";
+    const input = [...paths.keys()].map((path) => exactPathspec(path)).join("\0") + "\0";
     await git(repo, ["add", "--all", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], { ...options, input });
     await checkWinnerIndex(repo, base, paths, options);
     const tree = await gitLine(repo, ["write-tree"], options);
@@ -735,6 +756,8 @@ async function baseOf(repo: GitRepository): Promise<string> {
 
 export class WorktreeArenaManager {
   private pending: Promise<void> = Promise.resolve();
+  private finalizing?: string;
+  private readonly tasks = new Set<ArenaTaskSlot>();
 
   constructor(private readonly dataDir: string, private readonly store: ArenaStore,
     private readonly checkpoints?: ArenaCheckpointHook) {}
@@ -750,7 +773,16 @@ export class WorktreeArenaManager {
           if (!entry.isDirectory()) continue;
           try {
             const arena = this.store.getArena(entry.name);
-            if (arena?.status === "active") continue;
+            if (arena?.status === "active") {
+              // Startup does not resume processes. Preserve edits, but make abandoned slots usable again.
+              if (!this.taskOwner(arena.id) && arena.slots.some((s) => s.status === "running" || s.verify?.status === "running")) {
+                this.store.saveArena({ ...arena, slots: arena.slots.map((s) => ({
+                  ...s, status: s.status === "running" ? "failed" : s.status,
+                  verify: s.verify?.status === "running" ? { ...s.verify, status: "cancelled" } : s.verify,
+                })) });
+              }
+              continue;
+            }
             const root = join(parent, entry.name);
             if (arena && repoHash(arena.workspacePath) === repo.name) await this.removeArena(arena);
             else await rm(root, { recursive: true, force: true });
@@ -758,6 +790,87 @@ export class WorktreeArenaManager {
         }
         await rmdir(parent).catch(() => undefined);
       }
+    });
+  }
+
+  health(): Promise<ArenaWorktreeHealth> {
+    return this.serialize(async () => {
+      const summary: ArenaWorktreeHealth = {
+        totalWorktrees: 0, activeWorktrees: 0, orphanedWorktrees: 0, totalBytes: 0, orphanedBytes: 0,
+      };
+      const worktrees = await this.worktreesRoot().catch(() => undefined);
+      if (!worktrees) return summary;
+      for (const repo of await readdir(worktrees, { withFileTypes: true }).catch(() => [])) {
+        const parent = join(worktrees, repo.name);
+        const parentStats = await statIfPresent(parent);
+        if (!parentStats?.isDirectory() || parentStats.isSymbolicLink()) continue;
+        const canonicalParent = await realpath(parent).catch(() => undefined);
+        if (canonicalParent !== parent || !parent.startsWith(worktrees + sep)) continue;
+        for (const entry of await readdir(parent, { withFileTypes: true }).catch(() => [])) {
+          const root = join(parent, entry.name);
+          const entryStats = await statIfPresent(root);
+          if (!entryStats?.isDirectory() || entryStats.isSymbolicLink()) continue;
+          const canonicalEntry = await realpath(root).catch(() => undefined);
+          if (canonicalEntry !== root || !root.startsWith(parent + sep)) continue;
+          const bytes = await directoryBytes(root);
+          const { active } = this.isActiveArenaEntry(repo.name, entry.name);
+          summary.totalWorktrees += 1;
+          summary.totalBytes += bytes;
+          if (active) {
+            summary.activeWorktrees += 1;
+          } else {
+            summary.orphanedWorktrees += 1;
+            summary.orphanedBytes += bytes;
+          }
+        }
+      }
+      return summary;
+    });
+  }
+
+  pruneOrphaned(workspacePath?: string): Promise<ArenaPruneResult> {
+    return this.serialize(async () => {
+      let removedCount = 0;
+      let freedBytes = 0;
+      const worktrees = await this.worktreesRoot().catch(() => undefined);
+      if (worktrees) {
+        for (const repo of await readdir(worktrees, { withFileTypes: true }).catch(() => [])) {
+          const parent = join(worktrees, repo.name);
+          const parentStats = await statIfPresent(parent);
+          if (!parentStats?.isDirectory() || parentStats.isSymbolicLink()) continue;
+          const canonicalParent = await realpath(parent).catch(() => undefined);
+          if (canonicalParent !== parent || !parent.startsWith(worktrees + sep)) continue;
+          for (const entry of await readdir(parent, { withFileTypes: true }).catch(() => [])) {
+            const root = join(parent, entry.name);
+            const entryStats = await statIfPresent(root);
+            if (!entryStats?.isDirectory() || entryStats.isSymbolicLink()) continue;
+            const canonicalEntry = await realpath(root).catch(() => undefined);
+            if (canonicalEntry !== root || !root.startsWith(parent + sep)) continue;
+            const { arena, active } = this.isActiveArenaEntry(repo.name, entry.name);
+            if (active || this.taskOwner(entry.name)) continue;
+            try {
+              const bytes = await directoryBytes(root);
+              if (arena && repoHash(arena.workspacePath) === repo.name) {
+                await this.removeArena(arena);
+              }
+              if (await statIfPresent(root)) {
+                await rm(root, { recursive: true, force: true });
+              }
+              if (!(await statIfPresent(root))) {
+                removedCount += 1;
+                freedBytes += bytes;
+              }
+            } catch { /* A locked or inaccessible orphan must not abort pruning others. */ }
+          }
+          await rmdir(parent).catch(() => undefined);
+        }
+      }
+      if (workspacePath) {
+        await projectFor(workspacePath)
+          .then(({ repo }) => git(repo, ["worktree", "prune", "--expire", "now"]))
+          .catch(() => undefined);
+      }
+      return { removedCount, freedBytes };
     });
   }
 
@@ -779,6 +892,7 @@ export class WorktreeArenaManager {
         const slotId = `slot-${index + 1}`;
         return {
           ...input, id: slotId, arenaId: id, branch: slotBranch(id, slotId), worktreePath: join(root, slotId, prefix),
+          portOffset: 100 * (index + 1),
           status: "ready", filesChanged: 0, additions: 0, deletions: 0, files: [],
         };
       });
@@ -797,16 +911,55 @@ export class WorktreeArenaManager {
     });
   }
 
-  attachRun(arenaId: string, slotId: string, runId: string): ArenaSummary | undefined {
+  private taskOwner(arenaId: string, slotId?: string) {
+    for (const task of this.tasks) {
+      if (task.arenaId === arenaId && (!slotId || task.slotId === slotId)) return task;
+    }
+  }
+
+  reserveTaskSlot(workspacePath: string, arenaId: string, slotId: string): Promise<ArenaTaskSlot> {
+    return this.serialize(async () => {
+      const arena = this.requireArena(arenaId);
+      if (arena.workspacePath !== workspacePath || arena.status !== "active") {
+        throw new RpcError(-32009, "Арена недоступна в текущем проекте.");
+      }
+      const { worktreePath } = arenaSlot(arena, slotId);
+      await requireCanonical(worktreePath);
+      const slot = arenaSlot(this.requireArena(arenaId), slotId);
+      if (this.taskOwner(arenaId, slotId) || ["discarded", "applied", "running"].includes(slot.status)
+        || slot.verify?.status === "running") {
+        throw new RpcError(-32009, "Ветка арены недоступна или занята.");
+      }
+      const task: ArenaTaskSlot = { arenaId, slotId, worktreePath, release: () => { this.tasks.delete(task); } };
+      this.tasks.add(task);
+      return task;
+    });
+  }
+
+  attachRun(arenaId: string, slotId: string, runId: string, task?: ArenaTaskSlot,
+    author?: Pick<ArenaSlot, "providerId" | "providerName" | "model" | "effort">): ArenaSummary | undefined {
+    if (this.finalizing === arenaId || this.taskOwner(arenaId, slotId) !== task) return undefined;
     const arena = this.store.getArena(arenaId);
     if (arena?.status !== "active") return undefined;
     const slot = arena.slots.find(({ id }) => id === slotId);
-    if (!slot || slot.status === "discarded" || slot.status === "applied") return undefined;
-    return this.saveSlot(arena, { ...slot, runId, status: "running" });
+    if (!slot || slot.status === "running" || slot.status === "discarded" || slot.status === "applied" || slot.verify?.status === "running") return undefined;
+    return this.saveSlot(arena, { ...slot, ...author, runId, status: "running", verify: undefined });
   }
 
   refreshSlot(arenaId: string, slotId: string, nextStatus?: ArenaSlot["status"]): Promise<ArenaSummary> {
-    return this.serialize(async () => (await this.refresh(arenaId, slotId, nextStatus)).arena);
+    return this.serialize(async () => {
+      try {
+        return (await this.refresh(arenaId, slotId, nextStatus)).arena;
+      } catch (error) {
+        // A failed Git inspection must not leave a completed run holding the slot forever.
+        if (nextStatus === "succeeded" || nextStatus === "failed") {
+          const arena = this.requireArena(arenaId);
+          const slot = arenaSlot(arena, slotId);
+          if (slot.status === "running") this.saveSlot(arena, { ...slot, status: "failed" });
+        }
+        throw error;
+      }
+    });
   }
 
   get(arenaId: string, refresh = true): Promise<ArenaSummary> {
@@ -845,16 +998,22 @@ export class WorktreeArenaManager {
     });
   }
 
-  recordVerify(arenaId: string, slotId: string, verify: ArenaVerifySummary): ArenaSlot {
+  recordVerify(arenaId: string, slotId: string, verify: ArenaVerifySummary, task?: ArenaTaskSlot): ArenaSlot {
+    if (this.taskOwner(arenaId, slotId) !== task) throw new RpcError(-32009, "Ветка арены занята автопилотом.");
     const arena = this.requireArena(arenaId);
-    const slot = { ...arenaSlot(arena, slotId), verify };
+    const current = arenaSlot(arena, slotId);
+    if (verify.status === "running" && (this.finalizing === arenaId || arena.status !== "active"
+      || current.status === "running" || current.verify?.status === "running")) {
+      throw new RpcError(-32009, "Эта ветка арены занята или недоступна.");
+    }
+    const slot = { ...current, verify };
     this.saveSlot(arena, slot);
     return slot;
   }
 
   apply(arenaId: string, slotId: string,
     options: { mode: "workspace" | "branch"; branchName?: string; cleanup?: boolean }): Promise<ArenaApplyResult> {
-    return this.serialize(async () => {
+    return this.finalizeArena(arenaId, async () => {
       if (options.mode !== "branch" && options.mode !== "workspace") {
         throw new WorkspaceError("INVALID_INPUT", "Unknown arena apply mode.");
       }
@@ -888,13 +1047,30 @@ export class WorktreeArenaManager {
   }
 
   discard(arenaId: string): Promise<void> {
-    return this.serialize(async () => {
+    return this.finalizeArena(arenaId, async () => {
       await this.removeArena(this.requireArena(arenaId));
       const arena = this.requireArena(arenaId);
       this.store.saveArena({
         ...arena, status: "discarded", slots: arena.slots.map((slot) => slot.status === "applied"
           ? slot : { ...slot, status: "discarded" }),
       });
+    });
+  }
+
+  // Both operations may remove every worktree. Synchronous run and check
+  // registrations must also respect the reservation while filesystem calls await.
+  private finalizeArena<T>(arenaId: string, operation: () => Promise<T>): Promise<T> {
+    return this.serialize(async () => {
+      const arena = this.requireArena(arenaId);
+      if (this.taskOwner(arenaId) || arena.slots.some((s) => s.status === "running" || s.verify?.status === "running")) {
+        throw new RpcError(-32009, "Дождитесь завершения агентов, автопилота и проверок в арене.");
+      }
+      this.finalizing = arenaId;
+      try {
+        return await operation();
+      } finally {
+        this.finalizing = undefined;
+      }
     });
   }
 
@@ -936,15 +1112,23 @@ export class WorktreeArenaManager {
     return parent && directoryAt(parent, arena.id);
   }
 
+  private isActiveArenaEntry(repoName: string, entryName: string): { arena?: ArenaSummary; active: boolean } {
+    const arena = this.store.getArena(entryName);
+    const active = arena?.status === "active" && repoHash(arena.workspacePath) === repoName;
+    return { arena, active };
+  }
+
   private async createSlots(project: Project, arena: ArenaSummary, root: string, includeDirty: boolean): Promise<void> {
     const patch = join(root, "initial.patch");
     try {
       const wip = includeDirty ? await captureWip(project, arena.baseCommit, patch) : undefined;
+      const dependencyCaches = await findDependencyCacheDirs(project, arena.baseCommit);
       for (const [index, slot] of arena.slots.entries()) {
         const checkout = join(root, slot.id);
         await git(project.repo, ["worktree", "add", "-b", slot.branch, "--", checkout, arena.baseCommit]);
         if (wip) await seedWorktree({ root: checkout, overrides: project.repo.overrides }, wip);
         if (project.prefix) await ensureParents(checkout, safePath(project.prefix.slice(0, -1)));
+        await bootstrapDependencyLinks(project, checkout, dependencyCaches);
         if (wip && index === 0) {
           const inspection = await this.inspect(arena, slot);
           const stats = await fileStats(inspection);
@@ -977,7 +1161,7 @@ export class WorktreeArenaManager {
     if (resolve(topLevel) !== checkout || resolve(common) !== resolve(expected)) {
       throw new WorkspaceError("FORBIDDEN", "The arena worktree has moved.");
     }
-    return inspectChanges(repo, project.prefix, arena.baseCommit);
+    return inspectChanges(repo, project.prefix, arena.baseCommit, project.workspacePath);
   }
 
   private async refresh(arenaId: string, slotId: string, nextStatus?: ArenaSlot["status"]) {

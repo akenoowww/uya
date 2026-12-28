@@ -4,28 +4,30 @@ import {
   Stack, Text, UnstyledButton,
 } from "@mantine/core";
 import {
-  BookOpen, Brain, CaretDown, ChartBar, Check, ClockCounterClockwise, ColumnsPlusRight,
-  Files, FolderOpen, GearSix, GitBranch, Keyboard, MagnifyingGlass, TerminalWindow,
+  BookOpen, Brain, ChartBar, Check, ClockCounterClockwise, ColumnsPlusRight,
+  Files, GearSix, GitBranch, Keyboard, MagnifyingGlass, TerminalWindow,
 } from "@phosphor-icons/react";
 import { isTauri } from "@tauri-apps/api/core";
 import type { GitBranch as GitBranchInfo } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
 import { errorMessage } from "./bridge";
 import { JudgeModal } from "./components/JudgeModal";
+import { ProjectSwitcherMenu } from "./components/ProjectSwitcherMenu";
 import { UyaBrandMark } from "./components/ProviderIcon";
 import { SynapseModal } from "./components/SynapseModal";
 import { TeamModal } from "./components/TeamModal";
 import { HintTooltip } from "./components/Tooltip";
+import { VerifyPopover } from "./components/VerifyPopover";
 import { GitPanel } from "./GitPanel";
 import { ProjectExplorer } from "./ProjectExplorer";
+import { Transcript } from "./RunPane";
 import { SearchPanel } from "./SearchPanel";
 import { SettingsDialog } from "./SettingsDialog";
 import { StudioTrigger } from "./studio/StudioTrigger";
 import { formatShortcut, isMac } from "./shortcuts";
 import type { ProjectConfirmRequest, SynapseModalTab } from "./workbench";
-import { useWorkbench, useWorkbenchState } from "./workbenchContext";
-import { VerifyButton } from "./components/VerifyButton";
-import { unavailable, workspaceLabel } from "./workbenchStore";
+import { useTopModal, useWorkbench, useWorkbenchState } from "./workbenchContext";
+import { unavailable } from "./workbenchStore";
 
 const SIDEBAR_WIDTH_KEY = "uya:sidebar-width:v1";
 const HistoryPanel = lazy(() => import("./HistoryPanel").then((module) => ({ default: module.HistoryPanel })));
@@ -44,62 +46,16 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
   onOpenPalette: () => void;
   onRestartToUpdate?: () => void;
 }) {
-  const { dock, pickProject, openSettings, openSynapse } = useWorkbench();
-  const { workspace, recentWorkspaces, blocked, activeMissionCount } = useWorkbenchState(useShallow((state) => ({
-    workspace: state.workspace,
-    recentWorkspaces: state.recentWorkspaces,
-    blocked: !state.bridge || state.choosingProject || state.submitting,
-    activeMissionCount: Object.values(state.missionsById).filter(
-      (mission) => mission.status === "running" || mission.status === "proposed",
-    ).length,
-  })));
-
-  const otherRecents = recentWorkspaces.filter((path) => path !== workspace?.path);
+  const { dock, openSettings, openSynapse } = useWorkbench();
+  const activeMissionCount = useWorkbenchState((state) => Object.values(state.missionsById).filter(
+    (mission) => mission.status === "running" || mission.status === "proposed",
+  ).length);
 
   return (
     <Box component="header" className={`titlebar${isMac && isTauri() ? " titlebar-mac-overlay" : ""}`} data-tauri-drag-region="deep">
       <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
         <span className="brand-mark"><UyaBrandMark size={20} /></span>
-        <Menu position="bottom-start" width={290}>
-          <Menu.Target>
-            <Button
-              variant="subtle"
-              color="gray"
-              size="compact-xs"
-              className="project-button"
-              leftSection={<FolderOpen size={14} weight="duotone" />}
-              rightSection={<CaretDown size={10} weight="bold" />}
-              disabled={blocked}
-            >
-              <span className="project-button-text">{workspace?.name ?? "Открыть проект"}</span>
-            </Button>
-          </Menu.Target>
-          <Menu.Dropdown>
-            <Menu.Item
-              leftSection={<FolderOpen size={13} weight="duotone" />}
-              rightSection={<Kbd>{formatShortcut("open-project")}</Kbd>}
-              onClick={() => void pickProject()}
-            >
-              Открыть папку…
-            </Menu.Item>
-            {otherRecents.length > 0 && (
-              <>
-                <Menu.Divider />
-                <Menu.Label>Недавние проекты</Menu.Label>
-                {otherRecents.map((path) => (
-                  <Menu.Item
-                    key={path}
-                    leftSection={<FolderOpen size={12} />}
-                    onClick={() => void pickProject(false, path)}
-                    title={path}
-                  >
-                    <Text size="xs" truncate="end">{workspaceLabel(path)}</Text>
-                  </Menu.Item>
-                ))}
-              </>
-            )}
-          </Menu.Dropdown>
-        </Menu>
+        <ProjectSwitcherMenu variant="classic" />
       </Group>
 
       <Group justify="center" wrap="nowrap">
@@ -119,30 +75,30 @@ export function WorkbenchTitlebar({ onOpenPalette, onRestartToUpdate }: {
 
       <Group justify="flex-end" gap={6} wrap="nowrap">
         {onRestartToUpdate && (
-          <Button color="brand" size="compact-xs" onClick={onRestartToUpdate}>Перезапустить и обновить</Button>
+          <Button color="ink" size="compact-xs" onClick={onRestartToUpdate}>Обновить Uya</Button>
         )}
         <StudioTrigger />
-        {workspace && <VerifyButton key={workspace.path} />}
-        <HintTooltip label="Добавить панель модели" shortcut={formatShortcut("new-split")}>
+        <VerifyPopover variant="classic" />
+        <HintTooltip label="Новый сплит" shortcut={formatShortcut("new-split")}>
           <ActionIcon
             variant="subtle"
             color="gray"
             size="sm"
-            aria-label="Добавить панель модели"
+            aria-label="Новый сплит"
             onClick={() => dock.newSplit()}
           >
             <ColumnsPlusRight size={15} weight="duotone" />
           </ActionIcon>
         </HintTooltip>
-        <HintTooltip label="Матрица моделей, инструменты и миссии · /synapse">
+        <HintTooltip label="Инструменты, рейтинг моделей и миссии (/synapse)">
           <Button
             variant="default"
             size="compact-xs"
-            leftSection={<Brain size={13} weight="duotone" color="var(--accent)" />}
+            leftSection={<Brain size={13} weight="duotone" color="var(--uya-accent)" />}
             rightSection={activeMissionCount > 0 ? <Badge size="xs" variant="light" color="brand" px={5}>{activeMissionCount}</Badge> : undefined}
             onClick={() => openSynapse(activeMissionCount > 0 ? "missions" : "matrix")}
           >
-            Synapse
+            Инструменты
           </Button>
         </HintTooltip>
         <HintTooltip label="Настройки" shortcut={formatShortcut("open-settings")}>
@@ -169,9 +125,9 @@ export function ActivityRail() {
     gitChangeCount: state.gitChangeCount,
   })));
   return (
-    <Stack component="nav" className="activity-rail" align="center" gap={4} aria-label="Инструменты проекта">
+    <Stack component="nav" className="activity-rail" align="center" gap={4} aria-label="Инструменты рабочей области">
       <HintTooltip label="Проводник" shortcut={formatShortcut("toggle-explorer")} side="right">
-        <Indicator disabled={contextCount === 0} label={contextCount} size={14} offset={3} color="brand" fw={700}>
+        <Indicator disabled={contextCount === 0} label={contextCount} size={16} offset={3} px={4} color="brand" fw={600}>
           <ActionIcon
             size="lg"
             variant={sidebar === "explorer" ? "light" : "subtle"}
@@ -199,7 +155,7 @@ export function ActivityRail() {
         </ActionIcon>
       </HintTooltip>
       <HintTooltip label="Изменения Git" shortcut={formatShortcut("toggle-git")} side="right">
-        <Indicator disabled={gitChangeCount === 0} label={gitChangeCount > 99 ? "99" : gitChangeCount} size={14} offset={3} color="brand" fw={700}>
+        <Indicator disabled={gitChangeCount === 0} label={gitChangeCount > 99 ? "99+" : gitChangeCount} size={16} offset={3} px={4} color="brand" fw={600}>
           <ActionIcon
             size="lg"
             variant={sidebar === "git" ? "light" : "subtle"}
@@ -225,13 +181,13 @@ export function ActivityRail() {
           <BookOpen size={18} weight="regular" />
         </ActionIcon>
       </HintTooltip>
-      <HintTooltip label="История чатов" shortcut={formatShortcut("toggle-history")} side="right">
+      <HintTooltip label="История и беседы" shortcut={formatShortcut("toggle-history")} side="right">
         <ActionIcon
           size="lg"
           variant={sidebar === "history" ? "light" : "subtle"}
           color={sidebar === "history" ? "brand" : "gray"}
           className="rail-action"
-          aria-label="История чатов"
+          aria-label="История и беседы"
           aria-pressed={sidebar === "history"}
           onClick={() => toggleSidebar("history")}
         >
@@ -252,7 +208,7 @@ export function ActivityRail() {
           <TerminalWindow size={18} weight="regular" />
         </ActionIcon>
       </HintTooltip>
-      <HintTooltip label="Матрица моделей и инструменты Synapse" side="right">
+      <HintTooltip label="Uya Synapse — матрица и инструменты" side="right">
         <ActionIcon
           size="lg"
           variant="subtle"
@@ -264,25 +220,25 @@ export function ActivityRail() {
           <Brain size={18} weight="regular" />
         </ActionIcon>
       </HintTooltip>
-      <HintTooltip label="Расход токенов и скорость" side="right">
+      <HintTooltip label="Статистика и скорость" side="right">
         <ActionIcon
           size="lg"
           variant="subtle"
           color="gray"
           className="rail-action"
-          aria-label="Статистика использования"
+          aria-label="Статистика и скорость"
           onClick={openUsage}
         >
           <ChartBar size={18} weight="regular" />
         </ActionIcon>
       </HintTooltip>
-      <HintTooltip label="Сочетания клавиш" shortcut={formatShortcut("shortcuts")} side="right">
+      <HintTooltip label="Горячие клавиши" shortcut={formatShortcut("shortcuts")} side="right">
         <ActionIcon
           size="lg"
           variant="subtle"
           color="gray"
           className="rail-action"
-          aria-label="Сочетания клавиш"
+          aria-label="Горячие клавиши"
           onClick={openShortcuts}
         >
           <Keyboard size={18} weight="regular" />
@@ -409,7 +365,7 @@ export function WorkbenchSidebar({ hidden = false }: { hidden?: boolean }) {
         className="sidebar-resizer"
         role="separator"
         aria-orientation="vertical"
-        aria-label="Изменить ширину панели"
+        aria-label="Изменить ширину боковой панели"
         onPointerDown={(event) => {
           event.preventDefault();
           dragging.current = true;
@@ -463,8 +419,8 @@ export function WorkbenchStatus({ version }: { version?: string }) {
       <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
         <Group gap={6} wrap="nowrap">
           <span className={`state-dot ${connected ? "connected" : ""}`} />
-          <Text size="11px" c="dimmed" lh={1}>
-            {connected ? "Ядро подключено" : offline ? "Ядро недоступно" : "Подключение…"}
+          <Text fz="var(--uya-text-2xs)" c="dimmed" lh={1}>
+            {connected ? "Ядро подключено" : offline ? "Ядро не в сети" : "Подключение…"}
           </Text>
         </Group>
         {gitBranch && (
@@ -473,7 +429,7 @@ export function WorkbenchStatus({ version }: { version?: string }) {
               <UnstyledButton className="status-branch-btn" title="Переключить ветку или открыть Git">
                 <Group gap={5} wrap="nowrap">
                   <GitBranch size={12} weight="duotone" />
-                  <Text size="11px" lh={1}>{gitBranch}</Text>
+                  <Text fz="var(--uya-text-2xs)" lh={1}>{gitBranch}</Text>
                   {gitChangeCount > 0 && <Badge size="xs" variant="light" color="brand" px={5}>{gitChangeCount}</Badge>}
                 </Group>
               </UnstyledButton>
@@ -484,7 +440,7 @@ export function WorkbenchStatus({ version }: { version?: string }) {
                 <Menu.Item
                   key={branch.name}
                   disabled={branch.current || switching}
-                  rightSection={branch.current ? <Check size={12} color="var(--accent)" /> : undefined}
+                  rightSection={branch.current ? <Check size={12} color="var(--uya-accent)" /> : undefined}
                   onClick={() => void checkoutBranch(branch.name)}
                 >
                   <Text size="xs" truncate="end">{branch.name}</Text>
@@ -501,23 +457,63 @@ export function WorkbenchStatus({ version }: { version?: string }) {
 
       <Group gap="sm" wrap="nowrap">
         {busyRuns > 0 && (
-          <Badge size="xs" variant="light" color="brand" leftSection={<Loader size={9} color="brand" />}>
-            В работе · {busyRuns}
+          <Badge size="xs" variant="light" color="brand" leftSection={<Loader size={9} />}>
+            Активных запусков: {busyRuns}
           </Badge>
         )}
-        {version && <Text size="11px" c="dimmed" ff="monospace">v{version}</Text>}
+        {version && <Text fz="var(--uya-text-2xs)" c="dimmed" ff="monospace">v{version}</Text>}
       </Group>
     </Group>
   );
 }
 
+function RunHistoryDialog({ id }: { id: string }) {
+  const { core, store, openExternalUrl, openFileInApp, previewDiffFromCode } = useWorkbench();
+  const detail = useWorkbenchState((state) => state.details[id]);
+  const providers = useWorkbenchState((state) => state.providers);
+  const bridge = useWorkbenchState((state) => state.bridge);
+  const root = useWorkbenchState((state) => state.workspace?.path);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!bridge) return;
+    let active = true;
+    setError("");
+    void core.readRun(id).catch((reason) => { if (active) setError(errorMessage(reason)); });
+    return () => { active = false; };
+  }, [id, core, bridge, attempt]);
+  const close = () => store.setState({ historyRunId: null });
+  const leave = () => store.setState({ historyRunId: null, studioPage: null });
+  // Paths inside an Arena slot must never target the main working tree.
+  const project = detail && !detail.run.arenaId && detail.workspacePath === root ? root : undefined;
+  return (
+    <Modal opened onClose={close} title="История запуска" size="min(860px, 92vw)" centered
+      closeButtonProps={{ "aria-label": "Закрыть историю" }}>
+      {(!bridge || error) ? <Stack gap="xs">
+        <Text role="alert" size="sm" c="red">{error || "Нет соединения с локальным ядром Uya"}</Text>
+        <Button variant="default" disabled={!bridge} onClick={() => setAttempt((n) => n + 1)}>Повторить</Button>
+      </Stack> : detail ? <Transcript detail={detail} collapsePrompt providers={providers} cwd={project} rpc={bridge.rpc}
+        onOpenUrl={(url) => void openExternalUrl(url)}
+        onOpenFile={project ? (path, line) => { leave(); openFileInApp(path, line); } : undefined}
+        onPreviewDiff={project ? (request) => { leave(); previewDiffFromCode(request); } : undefined}
+      /> : <Loader size="sm" aria-label="Загрузка запуска" />}
+    </Modal>
+  );
+}
+
 export function WorkbenchDialogs() {
+  const historyRunId = useWorkbenchState((state) => state.historyRunId);
   const { core, settings, projectConfirm, judgeDialog, synapseDialog, teamDialog, setRules, runJudge } = useWorkbench();
   const [confirmRequest, setConfirmRequest] = useState<ProjectConfirmRequest | null>(null);
   const [judgeOpen, setJudgeOpen] = useState(false);
   const [synapseOpen, setSynapseOpen] = useState(false);
   const [synapseTab, setSynapseTab] = useState<SynapseModalTab>("matrix");
   const [roster, setRoster] = useState<"team" | "race" | null>(null);
+  useTopModal(Boolean(historyRunId));
+  useTopModal(Boolean(confirmRequest));
+  useTopModal(judgeOpen);
+  useTopModal(synapseOpen);
+  useTopModal(roster !== null);
   const { providers, rules, rpc, workspacePath, lastBroadcastRunIds, details, activeArena } = useWorkbenchState(useShallow((state) => ({
     providers: state.providers,
     rules: state.rules,
@@ -559,6 +555,7 @@ export function WorkbenchDialogs() {
 
   return (
     <>
+      {historyRunId && <RunHistoryDialog key={historyRunId} id={historyRunId} />}
       <SettingsDialog controls={settings} providers={providers} rules={rules} rpc={rpc} onRefresh={core.refreshProviders} onRules={setRules} />
       <TeamModal opened={roster !== null} race={roster === "race"} onClose={() => setRoster(null)} />
       <SynapseModal
@@ -577,35 +574,38 @@ export function WorkbenchDialogs() {
         arena={activeArena}
         onRunJudge={(options) => void runJudge(options)}
       />
-      <Modal
-        opened={Boolean(confirmRequest)}
+      {confirmRequest && <Modal
+        opened
+        zIndex={420}
         onClose={() => setConfirmRequest(null)}
-        title={confirmRequest?.title ?? "Переключить проект?"}
+        closeButtonProps={{ "aria-label": "Закрыть" }}
+        title={confirmRequest.title}
         size="sm"
       >
         <Text size="sm" c="dimmed" mb="md" style={{ overflowWrap: "anywhere" }}>
-          {confirmRequest?.description ?? "В текущем проекте есть несохранённые правки. При переключении они будут потеряны."}
+          {confirmRequest.description}
         </Text>
         <Group justify="flex-end" gap="xs">
-          <Button variant="default" onClick={() => setConfirmRequest(null)} data-autofocus>Отмена</Button>
-          {confirmRequest?.alternative && (
+          <Button variant="default" onClick={() => setConfirmRequest(null)} autoFocus data-autofocus>
+            {confirmRequest.cancelLabel ?? "Продолжить правку"}
+          </Button>
+          {confirmRequest.alternative && (
             <Button variant="subtle" color="red" onClick={() => {
               setConfirmRequest(null);
               confirmRequest.alternative?.action();
             }}>{confirmRequest.alternative.label}</Button>
           )}
           <Button
-            color={confirmRequest?.destructive ? "red" : "brand"}
+            color={confirmRequest.confirmColor ?? (confirmRequest.destructive ? "red" : "ink")}
             onClick={() => {
-              const action = confirmRequest?.onConfirm;
               setConfirmRequest(null);
-              action?.();
+              confirmRequest.onConfirm();
             }}
           >
-            {confirmRequest?.confirmLabel ?? "Переключить"}
+            {confirmRequest.confirmLabel}
           </Button>
         </Group>
-      </Modal>
+      </Modal>}
     </>
   );
 }

@@ -134,7 +134,7 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
           {useArenaPatches
             ? arenaPatchSlots.map((slot) => (
               <Badge key={slot.id} size="xs" variant="light" color="teal" leftSection={<GitBranch size={10} />}>
-                {slot.providerName} · +{slot.additions}/−{slot.deletions}
+                {slot.providerName} · {slot.filesChanged} ф. (+{slot.additions}/−{slot.deletions})
                 {slot.verify?.status === "passed" ? " · ✓" : slot.verify?.status === "failed" ? " · ✗" : ""}
               </Badge>
             ))
@@ -214,11 +214,11 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
         <Group justify="flex-end" gap="xs" pt="xs">
           <Button variant="default" onClick={onClose}>Отмена</Button>
           <Button
-            color="brand"
+            color="ink"
             disabled={!activeProvider || missingModel || candidateCount < 2}
             leftSection={<Scales size={14} weight="duotone" />}
             onClick={() => {
-              if (!activeProvider) return;
+              if (!activeProvider || missingModel) return;
               onRunJudge({
                 providerId: activeProvider.id,
                 model: resolvedModel,

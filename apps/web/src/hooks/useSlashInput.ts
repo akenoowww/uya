@@ -4,6 +4,7 @@ import type { NativeCommand } from "@ide/protocol";
 import { isEnterSubmit } from "../shortcuts";
 import { matchSlashSuggestions } from "../slashCommands";
 import type { SlashCommand } from "../slashCommands";
+import { isImeComposing } from "../workbenchStore";
 
 interface UseSlashInputOptions {
   value: string;
@@ -52,7 +53,7 @@ export function useSlashInput({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isImeComposing(event)) return;
     if (slashMatches.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();

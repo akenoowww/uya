@@ -3,7 +3,7 @@ import { closeAcpConversation, shutdownAcpSessions } from "./acp-runner";
 import { runCli, type CliPrepare } from "./agents";
 import {
   geminiBlocked, openCodeBlocked, prepareClaude, prepareCodex, prepareCustomCli,
-  prepareGeminiApi, prepareGeminiCli, prepareOpenCode, prepareQwen, runAntigravity,
+  prepareGeminiApi, prepareQwen, runAntigravity, runGeminiAcp, runKimiAcp, runOpenCodeAcp,
 } from "./cli-adapters";
 import {
   discoverCliModels, fallbackCliEfforts, type CliModelDiscoverer, type CliModelDiscovery,
@@ -121,7 +121,7 @@ function cliAdapter(
 interface RuntimeDefinition {
   id: string;
   name: string;
-  executable: string;
+  executable: string | readonly string[];
   discoverModels: () => Promise<string[]>;
   generate: (model: string, request: AdapterRequest) => Promise<Usage>;
   supportedEfforts: EffortLevel[];
@@ -131,10 +131,11 @@ interface RuntimeDefinition {
 function runtimeAdapter({
   id, name, executable: configured, discoverModels, generate, supportedEfforts, supportsImageInput,
 }: RuntimeDefinition): ProviderAdapter {
+  const candidates = typeof configured === "string" ? [configured] : configured;
   return {
     id,
     async discover() {
-      const command = executable(configured);
+      const command = candidates.map(executable).find(Boolean);
       const models = await discoverModels();
       return {
         id, name, kind: "runtime", command, models,
@@ -198,7 +199,7 @@ export class ProviderRegistry {
     discoverLocal: (id: LocalRuntimeId) => Promise<string[]> = discoverLocalRuntimeModels,
     discoverCli: CliModelDiscoverer = discoverCliModels,
   ) {
-    const local = (id: LocalRuntimeId, name: string, command: string) => runtimeAdapter({
+    const local = (id: LocalRuntimeId, name: string, command: string | readonly string[]) => runtimeAdapter({
       id, name, executable: command,
       discoverModels: () => discoverLocal(id),
       supportedEfforts: ["low", "medium", "high"],
@@ -230,8 +231,9 @@ export class ProviderRegistry {
         supportsImageInput: true,
       }),
       cli({
-        id: "gemini", name: "Gemini CLI", command: "gemini", prepare: prepareGeminiCli, blocked: geminiBlocked,
-        supportedModes: workspaceModes, supportsPersistentSession: false, supportsMcp: true,
+        id: "gemini", name: "Gemini CLI", command: "gemini", run: runGeminiAcp, blocked: geminiBlocked,
+        closeSession: closeAcpConversation, shutdown: shutdownAcpSessions,
+        supportedModes: workspaceModes, supportsPersistentSession: true, supportsMcp: true,
         supportsImageInput: true, supportsDocumentInput: true,
       }),
       cli({
@@ -244,14 +246,19 @@ export class ProviderRegistry {
         supportedModes: ["isolated"], supportsPersistentSession: false,
       }),
       cli({
-        id: "opencode", name: "OpenCode", command: "opencode", prepare: prepareOpenCode, blocked: openCodeBlocked,
-        supportedModes: workspaceModes, supportsPersistentSession: false, supportsMcp: true,
+        id: "opencode", name: "OpenCode", command: "opencode", run: runOpenCodeAcp, blocked: openCodeBlocked,
+        closeSession: closeAcpConversation, shutdown: shutdownAcpSessions,
+        supportedModes: workspaceModes, supportsPersistentSession: true, supportsMcp: true,
         supportsImageInput: true, supportsDocumentInput: true,
-        detail: "Structured uses authentication from the CLI environment. Saved profiles are available in Terminal.",
       }),
-      cli({ id: "kimi", name: "Kimi Code", command: "kimi" }),
-      local("llamacpp", "llama.cpp", "llama-cli"),
-      local("mlx", "MLX LM", "mlx_lm.generate"),
+      cli({
+        id: "kimi", name: "Kimi Code", command: "kimi", run: runKimiAcp,
+        closeSession: closeAcpConversation, shutdown: shutdownAcpSessions,
+        supportedModes: workspaceModes, supportsPersistentSession: true, supportsMcp: true,
+        supportsImageInput: true,
+      }),
+      local("llamacpp", "llama.cpp", ["llama-server", "llama-cli"]),
+      local("mlx", "MLX LM", ["mlx_lm.server", "mlx_lm.generate"]),
       local("lmstudio", "LM Studio", "lms"),
       runtimeAdapter({
         id: "ollama", name: "Ollama", executable: "ollama",

@@ -44,15 +44,15 @@ export function MentionMenu({
         >
           <Group justify="space-between" gap="xs" wrap="nowrap" w="100%">
             <Group gap={7} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-              {item.kind === "git-diff" && <GitDiff size={13} weight="duotone" color="var(--uya-accent-text)" />}
-              {item.kind === "terminal" && <TerminalWindow size={13} weight="duotone" color="var(--uya-positive)" />}
-              {item.kind === "file" && <FileCode size={13} weight="duotone" color="var(--uya-info)" />}
+              {item.kind === "git-diff" && <GitDiff size={13} weight="duotone" color="var(--uya-accent-text)" aria-hidden="true" />}
+              {item.kind === "terminal" && <TerminalWindow size={13} weight="duotone" color="var(--uya-positive)" aria-hidden="true" />}
+              {item.kind === "file" && <FileCode size={13} weight="duotone" color="var(--uya-info)" aria-hidden="true" />}
               <Text size="xs" ff="monospace" fw={560} truncate="end">
                 {item.label}
               </Text>
             </Group>
             {item.kind === "file" ? (
-              <Text size="10px" c="dimmed" truncate="end" style={{ maxWidth: "46%" }}>
+              <Text fz="var(--uya-text-2xs)" c="dimmed" truncate="end" style={{ maxWidth: "46%" }}>
                 {item.path}
               </Text>
             ) : (

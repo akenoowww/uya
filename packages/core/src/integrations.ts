@@ -1,13 +1,14 @@
 import type { CapabilityPack, DiagnosticCheck, DiagnosticReport, IntegrationsRpc } from "@ide/protocol";
 import type { CapabilityHub } from "./capability-hub";
+import { runCliDoctor } from "./cli-doctor";
 import { gitStatus } from "./git";
 import { extensionCatalog, inspectExtension } from "./integrations-extensions";
-import { listGitHub, readGitHubRepo } from "./integrations-github";
+import {
+  checkoutGitHubPr, createGitHubPr, getGitHubItemDetail, getGitHubRunLog, listGitHub, readGitHubRepo,
+} from "./integrations-github";
 import type { Providers } from "./providers";
 import { RpcError } from "./validation";
 import { discoverVerifyPresets } from "./verify";
-
-export { integrationSchemas } from "./integrations-schema";
 
 interface Services {
   requireRoot: (requested: string) => string;
@@ -107,7 +108,12 @@ export function createIntegrationHandlers(services: Services): Handlers {
   return {
     "github.repo": ({ workspacePath }) => readGitHubRepo(requireRoot(workspacePath)),
     "github.list": (params) => listGitHub(requireRoot(params.workspacePath), params),
+    "github.itemDetail": (params) => getGitHubItemDetail(requireRoot(params.workspacePath), params),
+    "github.runLog": (params) => getGitHubRunLog(requireRoot(params.workspacePath), params),
+    "github.checkoutPr": (params) => checkoutGitHubPr(requireRoot(params.workspacePath), params),
+    "github.createPr": (params) => createGitHubPr(requireRoot(params.workspacePath), params),
     "diagnostics.check": (params) => diagnostics(services, params),
+    "diagnostics.cliDoctor": ({ ids }) => runCliDoctor({ ids }),
     "extensions.catalog": () => structuredClone(extensionCatalog),
     "extensions.inspect": (params) => prepare(params, false),
     "extensions.install": (params) => prepare(params, true),

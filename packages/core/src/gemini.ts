@@ -3,6 +3,7 @@ import { lstatSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { mcpServersForMode } from "./claude";
+import { asObject, stringValue } from "./json-utils";
 import { normalizeEffortLevel, type AdapterRequest, type McpStdioServerSpec } from "./provider-adapter";
 
 export const GEMINI_ISOLATED_MEDIA_ERROR = "Gemini CLI needs file reading for media attachments. Use Read-only or Agent mode.";
@@ -84,7 +85,7 @@ export function geminiHasUnmanagedSettings(env: NodeJS.ProcessEnv = process.env)
   }
 }
 
-const isolatedToolPolicy = '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n';
+export const GEMINI_ISOLATED_TOOL_POLICY = '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n';
 
 export async function geminiCliInvocation(
   scratchDir: string,
@@ -116,7 +117,7 @@ export async function geminiCliInvocation(
     };
     await Promise.all([
       writeFile(settingsPath, JSON.stringify(settings), { mode: 0o600 }),
-      writeFile(policyPath, isolatedToolPolicy, { mode: 0o600 }),
+      writeFile(policyPath, GEMINI_ISOLATED_TOOL_POLICY, { mode: 0o600 }),
     ]);
     return {
       settingsPath,
@@ -141,13 +142,24 @@ export async function geminiCliInvocation(
   };
   await writeFile(settingsPath, JSON.stringify(settings), { mode: 0o600 });
   const approvalMode = accessMode === "agent" ? "yolo" : "plan";
+  // Gemini CLI splits --include-directories on commas, so pass CLI flags only for comma-free dirs
+  // (while retaining settings.json for comma paths and older builds).
+  const cliIncludeDirArgs = includeDirectories
+    .filter((dir) => !dir.includes(","))
+    .flatMap((dir) => ["--include-directories", dir]);
   return {
     settingsPath,
     args: [
       "--approval-mode", approvalMode,
+      ...cliIncludeDirArgs,
       ...(protocol === "acp" ? ["--acp"] : ["--output-format", "stream-json"]),
     ],
   };
+}
+
+function isGeminiCliPlaceholderModel(value: string): boolean {
+  const lower = value.toLowerCase();
+  return lower === "default" || lower === "auto";
 }
 
 export function parseGeminiCliModelsListJson(raw: string): string[] {
@@ -159,17 +171,17 @@ export function parseGeminiCliModelsListJson(raw: string): string[] {
       return;
     }
     if (typeof value === "string") {
-      if (isSafeModelId(value) && value.toLowerCase() !== "default") seen.add(value);
+      if (isSafeModelId(value) && !isGeminiCliPlaceholderModel(value)) seen.add(value);
       return;
     }
-    if (typeof value !== "object") return;
-    const obj = value as Record<string, unknown>;
+    const obj = asObject(value);
+    if (!obj) return;
     if (Array.isArray(obj.models)) {
       for (const item of obj.models) collect(item);
       return;
     }
     const candidate = obj.modelId ?? obj.id ?? obj.value;
-    if (isSafeModelId(candidate) && candidate.toLowerCase() !== "default") {
+    if (isSafeModelId(candidate) && !isGeminiCliPlaceholderModel(candidate)) {
       seen.add(candidate);
     }
   };
@@ -260,26 +272,41 @@ export function parseGeminiModelsListJson(raw: string): DiscoveredGeminiModel[] 
   return [...seen.values()];
 }
 
-export function parseGeminiCatalogJson(raw: string): { models: string[]; defaultModel?: string } {
+const NON_CHAT_GEMINI_SLUG = /(?:^|[-_])(?:tts|lyria|omni|transcribe|live|genie|nano-banana|robotics|imagen|veo|embedding|aqa|image)(?:$|[-_.0-9])/i;
+
+export function isNonChatGeminiModel(modelId: string, excludedFromCatalog?: ReadonlySet<string>): boolean {
+  if (excludedFromCatalog?.has(modelId)) return true;
+  return NON_CHAT_GEMINI_SLUG.test(modelId);
+}
+
+export function parseGeminiCatalogJson(raw: string): {
+  models: string[];
+  excludedModels: string[];
+  defaultModel?: string;
+} {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { models: [] };
+    return { models: [], excludedModels: [] };
   }
-  if (!Array.isArray(parsed)) return { models: [] };
+  if (!Array.isArray(parsed)) return { models: [], excludedModels: [] };
   const models: string[] = [];
+  const excludedModels: string[] = [];
   let defaultModel: string | undefined;
   for (const item of parsed) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const entry = item as Record<string, unknown>;
-    const group = typeof entry.group === "string" ? entry.group : "";
-    if (group && group !== "Gemini" && group !== "Gemma") continue;
+    const entry = asObject(item);
+    if (!entry) continue;
+    const group = stringValue(entry.group) ?? "";
     if (!isSafeModelId(entry.value)) continue;
+    if (group && group !== "Gemini" && group !== "Gemma") {
+      if (!excludedModels.includes(entry.value)) excludedModels.push(entry.value);
+      continue;
+    }
     if (!models.includes(entry.value)) models.push(entry.value);
     if (entry.default === true) defaultModel = entry.value;
   }
-  return { models, defaultModel };
+  return { models, excludedModels, defaultModel };
 }
 
 export function resolveGeminiThinkingLevel(effort: EffortLevel | undefined): GeminiThinkingLevel | undefined {

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Loader, Switch } from "@mantine/core";
+import { Alert, Button, Group, Loader, Switch } from "@mantine/core";
 import { ArrowClockwise, Blueprint, Check, FloppyDisk, ListChecks, Target, WarningDiamond } from "@phosphor-icons/react";
 import type { ProjectMemory as Memory } from "@ide/protocol";
 import { errorMessage } from "../bridge";
-import { useWorkbenchState } from "../workbenchContext";
+import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 
 const sections = [
   { id: "architecture", label: "Архитектура", icon: Blueprint, hint: "Где лежат ключевые модули? Какие решения уже приняты?" },
@@ -13,6 +13,7 @@ const sections = [
 ] as const;
 
 export function ProjectMemory({ onDirty }: { onDirty: (dirty: boolean) => void }) {
+  const { store } = useWorkbench();
   const bridge = useWorkbenchState((state) => state.bridge)!;
   const workspacePath = useWorkbenchState((state) => state.workspace!.path);
   const [saved, setSaved] = useState<Memory>();
@@ -21,17 +22,26 @@ export function ProjectMemory({ onDirty }: { onDirty: (dirty: boolean) => void }
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const dirty = JSON.stringify(saved) !== JSON.stringify(draft);
-  useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
+  useEffect(() => {
+    onDirty(dirty);
+    return () => onDirty(false);
+  }, [dirty, onDirty]);
   useEffect(() => {
     let ignore = false;
     setBusy(true);
     setError("");
     void bridge.rpc("memory.get", { workspacePath }).then((value) => {
-      if (!ignore) { setSaved(value); setDraft(value); }
+      if (!ignore) {
+        setSaved(value);
+        setDraft(value);
+        store.setState({
+          projectMemoryShared: Boolean(value.share && Object.values(value.notes).some((text) => text.trim().length > 0)),
+        });
+      }
     }).catch((reason) => { if (!ignore) setError(errorMessage(reason)); })
       .finally(() => { if (!ignore) setBusy(false); });
     return () => { ignore = true; };
-  }, [bridge, workspacePath, reload]);
+  }, [bridge, store, workspacePath, reload]);
 
   async function save() {
     if (!draft || busy || !dirty) return;
@@ -42,6 +52,9 @@ export function ProjectMemory({ onDirty }: { onDirty: (dirty: boolean) => void }
       const value = await bridge.rpc("memory.save", { workspacePath, revision, share, notes });
       setDraft(value);
       setSaved(value);
+      store.setState({
+        projectMemoryShared: Boolean(value.share && Object.values(value.notes).some((text) => text.trim().length > 0)),
+      });
     } catch (reason) { setError(errorMessage(reason)); }
     finally { setBusy(false); }
   }
@@ -53,14 +66,19 @@ export function ProjectMemory({ onDirty }: { onDirty: (dirty: boolean) => void }
       <div><h2>Память проекта</h2><p>Заметки хранятся локально для этой папки. Не добавляйте пароли и ключи.</p></div>
       <div className="uya-studio-actions">
         {dirty && <Button size="xs" variant="subtle" color="gray" disabled={busy} onClick={() => setDraft(saved)}>Отменить</Button>}
-        <Button size="xs" leftSection={<FloppyDisk size={15} />} onClick={() => void save()} loading={busy && dirty} disabled={!dirty || busy}>Сохранить</Button>
+        <Button size="xs" color="ink" leftSection={<FloppyDisk size={15} />} onClick={() => void save()} loading={busy && dirty} disabled={!dirty || busy}>Сохранить</Button>
       </div>
     </header>
     <div className="us-scroll">
-      {error && <Alert color="red" role="alert">{error}
-        <Button size="compact-xs" color="red" variant="subtle" leftSection={<ArrowClockwise />}
-          onClick={() => setReload((v) => v + 1)}>{dirty ? "Сбросить правки и загрузить заново" : "Повторить"}</Button>
-      </Alert>}
+      {error && (
+        <Alert color="red" variant="light" radius="md" role="alert" mb="sm">
+          <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+            <span>{error}</span>
+            <Button size="compact-xs" color="red" variant="subtle" leftSection={<ArrowClockwise size={13} />}
+              onClick={() => setReload((v) => v + 1)}>{dirty ? "Сбросить правки и загрузить заново" : "Повторить"}</Button>
+          </Group>
+        </Alert>
+      )}
       {!draft && busy && <Loader size="sm" />}
       {draft && <>
         <div className="us-memory">{sections.map(({ id, label, icon: Icon, hint }) => <label key={id}>

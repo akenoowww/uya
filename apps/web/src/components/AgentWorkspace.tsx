@@ -1,44 +1,41 @@
-import { ApprovalList } from "./ApprovalCard";
-import { RunProgress } from "./RunProgress";
-import { pendingApprovalsFor, pendingInputsFor } from "../approvals";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Badge, Button, Group, Loader, Menu, Modal, Text, TextInput, UnstyledButton, VisuallyHidden,
 } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
 import {
-  ArrowClockwise, ArrowDown, CaretRight, ChatText, DotsThree, Check, CheckCircle, Copy,
-  File, FileArchive, FileCode, FilePdf, FileText, GitBranch, GitDiff, GitFork, Globe, Kanban,
-  Image, MagnifyingGlass, PencilSimple, Play, Scales, Terminal, Trash,
-  Wrench, XCircle,
+  ArrowBendUpRight, ArrowClockwise, ArrowDown, CaretRight, ChatText, Check, CheckCircle, Copy, DotsThree,
+  File, FileArchive, FileCode, FilePdf, FileText, GitBranch, GitDiff, GitFork, Globe, Image, Kanban,
+  MagnifyingGlass, PencilSimple, Play, Scales, Terminal, Trash, Wrench, XCircle,
 } from "@phosphor-icons/react";
 import type {
-  ArtifactItem, MissionPlan, Provider, RunAttachmentSummary,
-  RunDetail, RunEvent, SynapseCallInfo, ToolKind, ToolMeta,
+  ArtifactItem, MissionPlan, Provider, RunAttachmentSummary, RunDetail, RunEvent, SynapseCallInfo, ToolKind, ToolMeta,
 } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
+import { pendingApprovalsFor, pendingInputsFor } from "../approvals";
+import { reviewEntries } from "../editorTabs";
+import { workspaceAttachmentPath } from "../fileAttachments";
+import { formatBytesCompact, formatDurationCompact } from "../formatters";
+import { isModelFailure } from "../modelRecovery";
+import { toolActivity } from "../toolActivity";
+import { useTopModal, useWorkbench, useWorkbenchState } from "../workbenchContext";
+import { conversationKey, shortModelName, workspaceLabel } from "../workbenchStore";
+import type { RunMediaPreview } from "../workbenchStore";
+import { ApprovalList } from "./ApprovalCard";
 import { ArtifactCard } from "./ArtifactCard";
 import { ChangedFilesCard } from "./ChangedFilesCard";
 import { ConversationTurns } from "./ConversationTurns";
-import { ThreadFind } from "./ThreadFind";
 import { extractRunReplyText } from "./JudgeModal";
-import { ModelRecovery } from "./ModelRecovery";
-import { isModelFailure } from "../modelRecovery";
 import { MarkdownView } from "./MarkdownView";
 import { MissionCard } from "./MissionCard";
-import { ProviderIcon } from "./ProviderIcon";
+import { ModelRecovery } from "./ModelRecovery";
 import { PromptStarters } from "./PromptStarters";
-import { WelcomeLandscape } from "./WelcomeLandscape";
-import { HintTooltip } from "./Tooltip";
+import { ProviderIcon } from "./ProviderIcon";
+import { RunProgress } from "./RunProgress";
 import { SubagentRequests, SynapseCallCard } from "./SynapseCallCard";
-import { formatBytesCompact, workspaceAttachmentPath } from "../fileAttachments";
-import { useWorkbench, useWorkbenchState } from "../workbenchContext";
-import { toolActivity } from "../toolActivity";
-import { reviewEntries } from "../editorTabs";
-import {
-  conversationKey, formatDurationCompact, shortModelName, workspaceLabel,
-} from "../workbenchStore";
-import type { RunMediaPreview } from "../workbenchStore";
+import { ThreadFind } from "./ThreadFind";
+import { HintTooltip } from "./Tooltip";
+import { WelcomeLandscape } from "./WelcomeLandscape";
 
 type GroupedEvent =
   | { seq: number; type: "steer"; text: string }
@@ -49,7 +46,7 @@ type GroupedEvent =
   | { seq: number; type: "artifact"; artifact: ArtifactItem }
   | { seq: number; type: "mission_proposed"; mission: MissionPlan };
 
-function groupRunEvents(events: RunEvent[]): GroupedEvent[] {
+function groupRunEvents(events: readonly RunEvent[]): GroupedEvent[] {
   const groups: GroupedEvent[] = [];
   const toolIndexById = new Map<string, number>();
   const synapseIndexById = new Map<string, number>();
@@ -128,6 +125,7 @@ function UserAttachmentsView({
   onOpenFile: (path: string) => void;
 }) {
   const [lightbox, setLightbox] = useState<RunMediaPreview | null>(null);
+  useTopModal(Boolean(lightbox));
   const previewList = previews ?? [];
   const summaryList = attachments ?? [];
   const previewNames = new Set(previewList.map((item) => item.name));
@@ -204,6 +202,7 @@ function UserAttachmentsView({
         opened={Boolean(lightbox)}
         onClose={() => setLightbox(null)}
         title={lightbox?.name ?? ""}
+        closeButtonProps={{ "aria-label": "Закрыть" }}
         size="lg"
         centered
       >
@@ -322,8 +321,12 @@ function QuietToolRow({ text, meta, onOpenFile, running }: {
     <div className="quiet-tool-row">
       <div className="quiet-tool-head">
         {expandable ? (
-          <UnstyledButton className="quiet-tool-trigger" aria-label={file ? `${label} ${file}` : label}
-            aria-expanded={opened} onClick={() => setOpened(!opened)}>
+          <UnstyledButton
+            className="quiet-tool-trigger"
+            aria-label={file ? `${label} ${file}` : label}
+            aria-expanded={opened}
+            onClick={() => setOpened(!opened)}
+          >
             {labelContent}
           </UnstyledButton>
         ) : <span className="quiet-tool-trigger">{labelContent}</span>}
@@ -336,17 +339,24 @@ function QuietToolRow({ text, meta, onOpenFile, running }: {
         {meta?.status === "done" && <VisuallyHidden>Выполнено</VisuallyHidden>}
         {meta?.status === "error" && <Text size="xs" c="var(--uya-danger)">Ошибка</Text>}
       </div>
-      {opened && expandable && <div className="run-tool-details">
-        <div className="run-tool-bar"><span>{command ? "Команда" : "Подробности"}</span>
-          <button type="button" title="Копировать" aria-label="Копировать подробности"
-            onClick={() => clipboard.copy([command, output].filter(Boolean).join("\n") || summary)}>
-            {clipboard.copied ? <Check size={14} /> : <Copy size={14} />}
-          </button>
+      {opened && expandable && (
+        <div className="run-tool-details">
+          <div className="run-tool-bar">
+            <span>{command ? "Команда" : "Подробности"}</span>
+            <button
+              type="button"
+              title="Копировать"
+              aria-label="Копировать подробности"
+              onClick={() => clipboard.copy([command, output].filter(Boolean).join("\n") || summary)}
+            >
+              {clipboard.copied ? <Check size={14} /> : <Copy size={14} />}
+            </button>
+          </div>
+          {command && <pre className="run-command">{command}</pre>}
+          {output && <pre>{output}</pre>}
+          {!command && !output && <pre>{summary}</pre>}
         </div>
-        {command && <pre className="run-command">{command}</pre>}
-        {output && <pre>{output}</pre>}
-        {!command && !output && <pre>{summary}</pre>}
-      </div>}
+      )}
     </div>
   );
 }
@@ -509,7 +519,8 @@ function ActivitySequence({
   }
 
   const summary = summarizeActivitySteps(steps, active);
-  const failed = steps.filter((step) => step.type === "tool" ? step.meta?.status === "error"
+  const failed = steps.filter((step) => step.type === "tool"
+    ? step.meta?.status === "error"
     : step.type === "synapse_call" && step.call.status === "error" && !step.call.cancelled).length;
   const elapsedText = elapsedMs !== undefined ? formatThinkingElapsed(elapsedMs, Boolean(runRunning)) : null;
 
@@ -590,16 +601,18 @@ function AgentTurn({
   providers,
   missionsById,
   highlightedCallId,
+  isLatestTurn = false,
 }: {
   detail: RunDetail;
   providers: Provider[];
   missionsById: Record<string, MissionPlan>;
   highlightedCallId: string | null;
+  isLatestTurn?: boolean;
 }) {
   const {
     core, openFileInApp, openDiffInApp, openExternalUrl, attachFile,
     previewDiffFromCode, runInTerminal, setRightPanelView, openSubagentTab,
-    forkAgentThread, editPromptInComposer, retryAgentRun, createTaskFromText, prepareImplementation,
+    forkAgentThread, editPromptInComposer, retryAgentRun, createTaskFromText, prepareImplementation, openHandoff,
   } = useWorkbench();
   const { cwd, rpc, gitChanges, checkpoint, mediaPreviews } = useWorkbenchState(useShallow((state) => ({
     cwd: state.workspace?.path ?? null,
@@ -664,11 +677,13 @@ function AgentTurn({
         <div className="agent-stream-events">
           {visibleGroups.map((group, groupIndex) => {
             if (group.type === "steer") {
-              return <div key={group.seq} className="agent-user-row">
-                <div className="agent-user-bubble" aria-label="Уточнение в текущем ходе">
-                  <div data-chat-prompt className="agent-user-prompt-text">{group.text}</div>
+              return (
+                <div key={group.seq} className="agent-user-row">
+                  <div className="agent-user-bubble" aria-label="Уточнение в текущем ходе">
+                    <div data-chat-prompt className="agent-user-prompt-text">{group.text}</div>
+                  </div>
                 </div>
-              </div>;
+              );
             }
             if (group.type === "text") {
               return (
@@ -729,8 +744,10 @@ function AgentTurn({
             }
             if (group.type === "activity") {
               const isLastActivity = groupIndex === lastActivityGroupIndex;
-              const isActiveGroup = run.status === "running" && !waitingForUser && (groupIndex === visibleGroups.length - 1
-                || group.steps.some((step) => step.type === "synapse_call" && step.call.status === "running"));
+              const isActiveGroup = run.status === "running" && !waitingForUser && (
+                groupIndex === visibleGroups.length - 1
+                || group.steps.some((step) => step.type === "synapse_call" && step.call.status === "running")
+              );
               return (
                 <ActivitySequence
                   key={group.seq}
@@ -769,7 +786,7 @@ function AgentTurn({
           {run.status !== "running" && !hasText && !run.error && !hasArtifactOrMission && (
             <Text size="xs" c={hasToolError ? "var(--uya-danger)" : "dimmed"} mt={6} role="status">
               {hasToolError && run.accessMode === "isolated"
-                ? "Модель завершила ход без ответа: в режиме «Без проекта» запуск команд отключён. Нажмите «Повторить» или откройте папку проекта."
+                ? "Модель завершила ход без ответа: в режиме «Изолированно» запуск команд отключён. Нажмите «Повторить» или откройте папку проекта."
                 : hasToolError
                   ? "Модель завершила ход без ответа после ошибки инструмента. Нажмите «Повторить»."
                   : run.status === "cancelled"
@@ -783,13 +800,22 @@ function AgentTurn({
           <ChangedFilesCard
             files={changedFiles}
             checkpointId={run.changeTracking === "verified" && checkpoint?.runId === run.id ? checkpoint.id : undefined}
+            workspacePath={cwd}
             hasGitChanges={review.length > 0}
             onReviewFile={(file) => {
               const current = file ? review.find((entry) => entry.path === file.path) : review[0];
-              if (current) openDiffInApp({ mode: "git", path: current.path, staged: current.staged,
-                review: review.length > 1 ? { runId: run.id, files: changedFiles } : undefined });
-              else if (file && file.status !== "deleted") openFileInApp(file.path);
-              else setRightPanelView("git");
+              if (current) {
+                openDiffInApp({
+                  mode: "git",
+                  path: current.path,
+                  staged: current.staged,
+                  review: review.length > 1 ? { runId: run.id, files: changedFiles } : undefined,
+                });
+              } else if (file && file.status !== "deleted") {
+                openFileInApp(file.path);
+              } else {
+                setRightPanelView("git");
+              }
             }}
             onRestoreCheckpoint={core.restoreCheckpoint}
           />
@@ -798,16 +824,24 @@ function AgentTurn({
         {run.status !== "running" && (
           <Group gap={2} mt={8} className="agent-turn-actions" role="group" aria-label="Действия с ответом">
             {run.planMode && run.status === "succeeded" && fullReplyText.trim() && (
-              <Button size="compact-xs" variant="light" mr={6} leftSection={<Play size={12} />}
+              <Button
+                size="compact-xs"
+                variant="light"
+                mr={6}
+                leftSection={<Play size={12} />}
                 title="Прикрепить план к черновику и выйти из режима планирования"
-                onClick={() => prepareImplementation(run, fullReplyText)}>
+                onClick={() => prepareImplementation(run, fullReplyText)}
+              >
                 К реализации
               </Button>
             )}
             {fullReplyText && (
               <HintTooltip side="top" label={clipboard.copied ? "Скопировано" : "Копировать ответ"}>
-                <UnstyledButton className="turn-icon-action" onClick={() => clipboard.copy(fullReplyText)}
-                  aria-label={clipboard.copied ? "Ответ скопирован" : "Копировать ответ"}>
+                <UnstyledButton
+                  className="turn-icon-action"
+                  onClick={() => clipboard.copy(fullReplyText)}
+                  aria-label={clipboard.copied ? "Ответ скопирован" : "Копировать ответ"}
+                >
                   {clipboard.copied ? <Check size={15} color="var(--uya-positive)" /> : <Copy size={15} />}
                 </UnstyledButton>
               </HintTooltip>
@@ -836,6 +870,9 @@ function AgentTurn({
                 <Menu.Item leftSection={<GitFork size={14} />} onClick={() => void forkAgentThread(run.id)}>
                   Ответвить чат
                 </Menu.Item>
+                <Menu.Item leftSection={<ArrowBendUpRight size={14} />} onClick={openHandoff}>
+                  Передать в новый чат
+                </Menu.Item>
                 {cwd && fullReplyText && (
                   <Menu.Item leftSection={<Kanban size={14} />} onClick={() => createTaskFromText(fullReplyText)}>
                     Создать задачу из ответа
@@ -854,7 +891,22 @@ function AgentTurn({
                 )}
               </Menu.Dropdown>
             </Menu>
-            {elapsedMs > 0 && lastActivityGroupIndex < 0 && <span className="turn-model-meta">{formatThinkingElapsed(elapsedMs, false)}</span>}
+            {isLatestTurn && (
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                color="gray"
+                className="turn-handoff-action"
+                leftSection={<ArrowBendUpRight size={13} aria-hidden="true" />}
+                title="Передать сводку контекста в новый чат (/handoff)"
+                onClick={openHandoff}
+              >
+                Передать в новый чат
+              </Button>
+            )}
+            {elapsedMs > 0 && lastActivityGroupIndex < 0 && (
+              <span className="turn-model-meta">{formatThinkingElapsed(elapsedMs, false)}</span>
+            )}
           </Group>
         )}
       </div>
@@ -868,19 +920,45 @@ function ResponseActions({ detail, reply }: { detail: RunDetail; reply: string }
   const clipboard = useClipboard({ timeout: 1500 });
   const { run } = detail;
   if (run.status === "running") return null;
-  return <>
-    {run.status === "failed" && <Text size="xs" c="red" role="status" my={6}>{run.error || "Запуск завершился ошибкой."}</Text>}
-    {reply && <Group gap={2} mt="xs">
-      <Button size="compact-xs" variant="subtle" color="gray"
-        leftSection={clipboard.copied ? <Check size={13} /> : <Copy size={13} />} onClick={() => clipboard.copy(reply)}>
-        {clipboard.copied ? "Скопировано" : "Копировать"}
-      </Button>
-      {workspace && <Button size="compact-xs" variant="subtle" color="gray" leftSection={<Kanban size={13} />}
-        onClick={() => createTaskFromText(reply)}>В задачу</Button>}
-      {run.conversationId && !run.arenaId && <Button size="compact-xs" variant="light" leftSection={<ChatText size={13} />}
-        onClick={() => continueComparison(run)}>Продолжить в чате</Button>}
-    </Group>}
-  </>;
+  return (
+    <>
+      {run.status === "failed" && <Text size="xs" c="red" role="status" my={6}>{run.error || "Запуск завершился ошибкой."}</Text>}
+      {reply && (
+        <Group gap={2} mt="xs">
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            leftSection={clipboard.copied ? <Check size={13} /> : <Copy size={13} />}
+            onClick={() => clipboard.copy(reply)}
+          >
+            {clipboard.copied ? "Скопировано" : "Копировать"}
+          </Button>
+          {workspace && (
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              color="gray"
+              leftSection={<Kanban size={13} />}
+              onClick={() => createTaskFromText(reply)}
+            >
+              В задачу
+            </Button>
+          )}
+          {run.conversationId && !run.arenaId && (
+            <Button
+              size="compact-xs"
+              variant="light"
+              leftSection={<ChatText size={13} />}
+              onClick={() => continueComparison(run)}
+            >
+              Продолжить в чате
+            </Button>
+          )}
+        </Group>
+      )}
+    </>
+  );
 }
 
 function ComparisonAnswer({ detail, review = false }: { detail: RunDetail; review?: boolean }) {
@@ -888,11 +966,15 @@ function ComparisonAnswer({ detail, review = false }: { detail: RunDetail; revie
   const { run } = detail;
   const reply = extractRunReplyText(detail);
   return (
-    <article className={`race-contender-card${review ? " race-review" : ""}`} aria-label={review ? "Итог оценки" : run.providerName ?? run.providerId}>
+    <article
+      className={`race-contender-card${review ? " race-review" : ""}`}
+      aria-label={review ? "Итог оценки" : run.providerName ?? run.providerId}
+    >
       <Group justify="space-between" wrap="nowrap" gap="xs" mb={8}>
         <Group gap={7} wrap="nowrap" style={{ minWidth: 0 }}>
-          {review ? <Scales size={16} color="var(--uya-accent-text)" /> :
-            <ProviderIcon providerId={run.providerId} size={15} framed={false} />}
+          {review
+            ? <Scales size={16} color="var(--uya-accent-text)" />
+            : <ProviderIcon providerId={run.providerId} size={15} framed={false} />}
           <Text size="xs" fw={600} truncate="end" title={run.model}>
             {review && "Итог оценки · "}{run.providerName ?? run.providerId}
             {run.model && <Text span size="xs" c="dimmed"> · {shortModelName(run.model)}</Text>}
@@ -902,12 +984,21 @@ function ComparisonAnswer({ detail, review = false }: { detail: RunDetail; revie
       </Group>
       <div className="race-contender-body">
         {reply ? (
-          <MarkdownView text={reply} onOpenUrl={(url) => void openExternalUrl(url)}
+          <MarkdownView
+            text={reply}
+            onOpenUrl={(url) => void openExternalUrl(url)}
             onOpenFile={(path, line) => openFileInApp(path, line)}
-            onPreviewDiff={previewDiffFromCode} onRunCommand={runInTerminal} />
+            onPreviewDiff={previewDiffFromCode}
+            onRunCommand={runInTerminal}
+          />
         ) : run.status !== "failed" && (
-          <Text size="12px" c="dimmed">{run.status === "running" ? "Ожидание ответа…" :
-            run.status === "cancelled" ? "Остановлено" : "Нет текстового ответа"}</Text>
+          <Text size="12px" c="dimmed">
+            {run.status === "running"
+              ? "Ожидание ответа…"
+              : run.status === "cancelled"
+                ? "Остановлено"
+                : "Нет текстового ответа"}
+          </Text>
         )}
       </div>
       <RunProgress detail={detail} />
@@ -939,10 +1030,11 @@ function RaceView() {
   const command = customCommand ?? verifyPresets[0]?.command ?? "";
   const busy = submitting || review?.run.status === "running" || raceDetails.some((d) => d.run.status === "running")
     || activeArena?.slots.some((slot) => slot.status === "running" || slot.verify?.status === "running");
-  const readyForReview = (activeArena?.slots.filter((s) => s.filesChanged > 0).length ?? 0) >= 2 ||
-    raceDetails.filter((d) => d.run.status === "succeeded").length >= 2;
+  const readyForReview = (activeArena?.slots.filter((s) => s.filesChanged > 0).length ?? 0) >= 2
+    || raceDetails.filter((d) => d.run.status === "succeeded").length >= 2;
   const canTest = (slot: NonNullable<typeof activeArena>["slots"][number]) =>
-    command.trim().length > 0 && !submitting && !busyApply && !["running", "applied", "discarded"].includes(slot.status) && slot.verify?.status !== "running";
+    command.trim().length > 0 && !submitting && !busyApply
+    && !["running", "applied", "discarded"].includes(slot.status) && slot.verify?.status !== "running";
   const promptText = activeArena?.prompt ?? raceDetails[0]?.run.prompt ?? "";
 
   if (!activeArena && raceDetails.length === 0) return null;
@@ -957,34 +1049,41 @@ function RaceView() {
 
       <div className="race-toolbar-strip">
         <Group gap={8} wrap="wrap">
-          <Text size="12px" fw={560} c="var(--uya-text-primary)">
+          <Text size="xs" fw={560} c="var(--uya-text-primary)">
             {activeArena ? `Сравнение в изолированных ветках (${activeArena.slots.length})` : `Параллельное сравнение (${raceDetails.length})`}
           </Text>
           {activeArena && (
-            <Text size="11px" c="dimmed" ff="monospace">
+            <Text size="xs" c="dimmed" ff="monospace">
               от {activeArena.baseBranch}
             </Text>
           )}
         </Group>
 
         <Group gap={6} wrap="wrap">
-          {activeArena && <>
-            <TextInput size="xs" aria-label="Команда проверки вариантов" placeholder="Команда проверки"
-              value={command} onChange={(event) => setCommand(event.currentTarget.value)} />
-            <Button
-              size="compact-xs"
-              variant="light"
-              disabled={!activeArena.slots.some(canTest)}
-              leftSection={<Play size={11} weight="fill" />}
-              onClick={() => {
-                for (const slot of activeArena.slots) {
-                  if (canTest(slot)) void core.startVerify(command, { arenaId: activeArena.id, arenaSlotId: slot.id });
-                }
-              }}
-            >
-              Проверить готовые
-            </Button>
-          </>}
+          {activeArena && (
+            <>
+              <TextInput
+                size="xs"
+                aria-label="Команда проверки вариантов"
+                placeholder="Команда проверки"
+                value={command}
+                onChange={(event) => setCommand(event.currentTarget.value)}
+              />
+              <Button
+                size="compact-xs"
+                variant="light"
+                disabled={!activeArena.slots.some(canTest)}
+                leftSection={<Play size={11} weight="fill" />}
+                onClick={() => {
+                  for (const slot of activeArena.slots) {
+                    if (canTest(slot)) void core.startVerify(command, { arenaId: activeArena.id, arenaSlotId: slot.id });
+                  }
+                }}
+              >
+                Проверить готовые
+              </Button>
+            </>
+          )}
           <Button
             size="compact-xs"
             variant="default"
@@ -1031,12 +1130,12 @@ function RaceView() {
                 <Group gap={6} wrap="nowrap">
                   {verifyStatus === "passed" && (
                     <Badge size="xs" variant="light" color="teal" leftSection={<CheckCircle size={10} weight="fill" />}>
-                      Тесты ✓
+                      Тесты
                     </Badge>
                   )}
                   {verifyStatus === "failed" && (
                     <Badge size="xs" variant="light" color="red" leftSection={<XCircle size={10} weight="fill" />}>
-                      Тесты ✗
+                      Тесты
                     </Badge>
                   )}
                   {verifyStatus === "running" && <Badge size="xs" variant="light" leftSection={<Loader size={9} />}>Проверка</Badge>}
@@ -1066,10 +1165,12 @@ function RaceView() {
               {detail && <RunProgress detail={detail} />}
               {detail && <ApprovalList detail={detail} respond={core.respondApproval} />}
               {detail && <ResponseActions detail={detail} reply={reply} />}
-              {slot.verify?.output && <details className="race-verify-log">
-                <summary>Вывод проверки</summary>
-                <pre className="verify-output">{slot.verify.command}{"\n"}{slot.verify.output}</pre>
-              </details>}
+              {slot.verify?.output && (
+                <details className="race-verify-log">
+                  <summary>Вывод проверки</summary>
+                  <pre className="verify-output">{slot.verify.command}{"\n"}{slot.verify.output}</pre>
+                </details>
+              )}
               {slot.files.length > 0 && (
                 <div className="race-contender-files">
                   {slot.files.slice(0, 4).map((f) => (
@@ -1084,8 +1185,8 @@ function RaceView() {
                         path: f.path,
                       })}
                     >
-                      <Text size="11px" ff="monospace" c="dimmed" truncate="end">{f.path}</Text>
-                      <Text size="11px" ff="monospace" style={{ flexShrink: 0 }}>
+                      <Text size="xs" ff="monospace" c="dimmed" truncate="end">{f.path}</Text>
+                      <Text size="xs" ff="monospace" style={{ flexShrink: 0 }}>
                         <span style={{ color: "var(--uya-positive)" }}>+{f.additions}</span>{" "}
                         <span style={{ color: "var(--uya-danger)" }}>-{f.deletions}</span>
                       </Text>
@@ -1193,6 +1294,7 @@ export function AgentWorkspace({ children }: { children: ReactNode }) {
     const ids = paneRuns[conversationKey(root, activeConversationId)] ?? [];
     return ids.map((id) => details[id]).filter((d): d is NonNullable<typeof d> => Boolean(d));
   }, [paneRuns, root, activeConversationId, details]);
+  const latestRunId = threadRuns.at(-1)?.run.id;
 
   const showRace = workMode === "race" && (Boolean(activeArena && activeArena.status === "active") || raceRunIds.length > 0);
   const hasContent = showRace || threadRuns.length > 0;
@@ -1203,9 +1305,13 @@ export function AgentWorkspace({ children }: { children: ReactNode }) {
   }, [activeConversationId, root, workMode]);
 
   useEffect(() => {
-    if (stickToEnd.current && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    const el = scrollRef.current;
+    if (!stickToEnd.current || !el) return;
+    const selection = window.getSelection?.();
+    if (selection && !selection.isCollapsed && el.contains(selection.anchorNode)) {
+      return;
     }
+    el.scrollTop = el.scrollHeight;
   }, [threadRuns, activeArena]);
 
   // Composer height can change without a run event (queue, attachments, multiline draft).
@@ -1228,16 +1334,30 @@ export function AgentWorkspace({ children }: { children: ReactNode }) {
           <div
             ref={scrollRef}
             className="agent-canvas-scroll"
+            onWheel={(event) => {
+              if (event.deltaY < 0) {
+                const el = event.currentTarget;
+                if (el.scrollHeight - el.clientHeight > 24) {
+                  stickToEnd.current = false;
+                  setShowJump(true);
+                }
+              }
+            }}
             onScroll={(event) => {
               const el = event.currentTarget;
-              const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
+              const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+              const nearBottom = distanceFromBottom <= 24;
               stickToEnd.current = nearBottom;
               setShowJump(!nearBottom);
             }}
           >
             {showRace ? <RaceView key={activeArena?.id ?? activeConversationId} /> : (
-              <ConversationTurns key={conversationKey(root, activeConversationId)}
-                id={activeConversationId} workspacePath={root} recent={threadRuns}>
+              <ConversationTurns
+                key={conversationKey(root, activeConversationId)}
+                id={activeConversationId}
+                workspacePath={root}
+                recent={threadRuns}
+              >
                 {(detail) => (
                   <AgentTurn
                     key={detail.run.id}
@@ -1245,6 +1365,7 @@ export function AgentWorkspace({ children }: { children: ReactNode }) {
                     providers={providers}
                     missionsById={missionsById}
                     highlightedCallId={highlightedCallId}
+                    isLatestTurn={detail.run.id === latestRunId}
                   />
                 )}
               </ConversationTurns>
@@ -1256,14 +1377,14 @@ export function AgentWorkspace({ children }: { children: ReactNode }) {
               radius="xl"
               variant="default"
               className="jump-latest-quiet"
-              leftSection={<ArrowDown size={12} weight="bold" />}
+              leftSection={<ArrowDown size={12} weight="bold" aria-hidden="true" />}
               onClick={() => {
                 stickToEnd.current = true;
                 setShowJump(false);
                 if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
               }}
             >
-              Вниз
+              К новым сообщениям
             </Button>
           )}
         </div>

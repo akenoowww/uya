@@ -1,10 +1,14 @@
-import { useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { ActionIcon, Badge, Button, Collapse, Group, Loader, Menu, Paper, Stack, Text, TextInput } from "@mantine/core";
 import {
-  CaretDown, CaretRight, CheckCircle, GitBranch, GitDiff, Play, Scales, Trash, WarningCircle, XCircle,
+  Broom, CaretDown, CaretRight, CheckCircle, GitBranch, GitDiff, HardDrive, Play, Scales, Trash, WarningCircle, XCircle,
 } from "@phosphor-icons/react";
-import type { ArenaSlot, ArenaSummary, VerifyPreset } from "@ide/protocol";
+import type { ArenaSlot, ArenaSummary, ArenaWorktreeHealth, VerifyPreset } from "@ide/protocol";
+import { formatBytesCompact } from "../formatters";
+import { WorkbenchContext } from "../workbenchContext";
 import { ProviderIcon } from "./ProviderIcon";
+
+const NOTABLE_WORKTREE_BYTES = 1024 * 1024;
 
 function slotStatusColor(status: ArenaSlot["status"]): string {
   switch (status) {
@@ -13,6 +17,50 @@ function slotStatusColor(status: ArenaSlot["status"]): string {
     case "failed": return "red";
     default: return "gray";
   }
+}
+
+function slotStatusLabel(status: ArenaSlot["status"]): string {
+  switch (status) {
+    case "ready": return "Готов";
+    case "running": return "В работе";
+    case "succeeded": return "Готово";
+    case "failed": return "Ошибка";
+    case "applied": return "Применён";
+    case "discarded": return "Сброшен";
+  }
+}
+
+function formatFileCount(count: number): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${count} файл`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} файла`;
+  return `${count} файлов`;
+}
+
+function verifyStatusLabel(status: NonNullable<ArenaSlot["verify"]>["status"]): string {
+  switch (status) {
+    case "passed": return "Проверка пройдена";
+    case "running": return "Проверка…";
+    case "cancelled": return "Проверка отменена";
+    default: return "Ошибка проверки";
+  }
+}
+
+function useOptionalBridge() {
+  const workbench = useContext(WorkbenchContext);
+  const [bridge, setBridge] = useState(() => workbench?.store.getState().bridge ?? null);
+  useEffect(() => {
+    if (!workbench) {
+      setBridge(null);
+      return;
+    }
+    setBridge(workbench.store.getState().bridge);
+    return workbench.store.subscribe((state) => {
+      setBridge(state.bridge);
+    });
+  }, [workbench]);
+  return bridge;
 }
 
 export function ArenaBar({
@@ -32,15 +80,47 @@ export function ArenaBar({
   onDiscard: (arenaId: string) => void;
   onJudgePatches: () => void;
 }) {
+  const bridge = useOptionalBridge();
   const [expanded, setExpanded] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [pruning, setPruning] = useState(false);
+  const [health, setHealth] = useState<ArenaWorktreeHealth | null>(null);
   const [customCommand, setVerifyCmd] = useState<string>();
   const verifyCmd = customCommand ?? verifyPresets[0]?.command ?? "";
   const defaultVerifyCommand = verifyCmd.trim();
   const busy = Boolean(busyAction) || arena.slots.some((slot) => slot.status === "running" || slot.verify?.status === "running");
-  const canVerify = (slot: ArenaSlot) => Boolean(defaultVerifyCommand) && !busyAction &&
-    !["running", "applied", "discarded"].includes(slot.status) && slot.verify?.status !== "running";
+  const canVerify = (slot: ArenaSlot) => Boolean(defaultVerifyCommand) && !busyAction
+    && !["running", "applied", "discarded"].includes(slot.status) && slot.verify?.status !== "running";
   const slotsWithChanges = arena.slots.filter((slot) => slot.filesChanged > 0);
+  const slotSignature = arena.slots.map((slot) => `${slot.id}:${slot.status}:${slot.filesChanged}`).join("|");
+
+  const refreshHealth = useCallback(async () => {
+    if (!bridge) return;
+    try {
+      const next = await bridge.rpc("arena.health", {});
+      setHealth(next);
+    } catch {
+      // Non-fatal diagnostics badge
+    }
+  }, [bridge]);
+
+  useEffect(() => {
+    if (!bridge) {
+      setHealth(null);
+      return;
+    }
+    let active = true;
+    void bridge.rpc("arena.health", {}).then((next) => {
+      if (active) setHealth(next);
+    }).catch(() => {
+      if (active) setHealth(null);
+    });
+    return () => { active = false; };
+  }, [bridge, arena.id, arena.status, slotSignature]);
+
+  const showHealthBadge = Boolean(
+    health && (health.orphanedWorktrees > 0 || health.totalBytes >= NOTABLE_WORKTREE_BYTES),
+  );
 
   return (
     <Paper p="6px 9px" mb={6} withBorder radius="sm" className="arena-bar">
@@ -59,12 +139,43 @@ export function ArenaBar({
           <Badge size="xs" variant="light" color="teal" leftSection={<GitBranch size={11} weight="duotone" />}>
             Изолированные ветки ({arena.slots.length})
           </Badge>
-          <Text size="11px" c="dimmed" truncate="end" maw={260} title={arena.prompt}>
+          <Text fz="var(--uya-text-2xs)" c="dimmed" truncate="end" maw={260} title={arena.prompt}>
             от {arena.baseBranch} · {arena.baseCommit.slice(0, 7)}
           </Text>
+          {showHealthBadge && health && (
+            <Badge
+              size="xs"
+              variant="light"
+              color={health.orphanedWorktrees > 0 ? "orange" : "gray"}
+              leftSection={<HardDrive size={11} weight="duotone" />}
+              title={`Диск изолированных веток: ${formatBytesCompact(health.totalBytes)} · активных: ${health.activeWorktrees}, лишних: ${health.orphanedWorktrees} (${formatBytesCompact(health.orphanedBytes)})`}
+            >
+              {formatBytesCompact(health.totalBytes)}
+            </Badge>
+          )}
         </Group>
 
         <Group gap={6} wrap="wrap">
+          {health && health.orphanedWorktrees > 0 && bridge && (
+            <Button
+              size="compact-xs"
+              variant="light"
+              color="orange"
+              loading={pruning}
+              disabled={busy}
+              leftSection={<Broom size={12} weight="duotone" />}
+              title={`Освободить ${formatBytesCompact(health.orphanedBytes)} от неактивных изолированных веток`}
+              onClick={() => {
+                setPruning(true);
+                void bridge.rpc("arena.prune", {})
+                  .then(() => refreshHealth())
+                  .catch(() => undefined)
+                  .finally(() => setPruning(false));
+              }}
+            >
+              Очистить {health.orphanedWorktrees} лишних
+            </Button>
+          )}
           <Button
             size="compact-xs"
             variant="light"
@@ -89,13 +200,13 @@ export function ArenaBar({
       </Group>
 
       <Collapse expanded={expanded}>
-        <Stack gap={6} mt={7} pt={7} style={{ borderTop: "1px solid var(--line)" }}>
+        <Stack gap={6} mt={7} pt={7} style={{ borderTop: "1px solid var(--uya-border-subtle)" }}>
           <Group gap={6} wrap="wrap">
             <TextInput
               size="xs"
-              w={240}
+              style={{ flex: "1 1 160px", maxWidth: 260 }}
               aria-label="Команда проверки вариантов"
-              placeholder="Команда проверки"
+              placeholder="Команда проверки (например, bun test)"
               value={verifyCmd}
               onChange={(event) => setVerifyCmd(event.currentTarget.value)}
             />
@@ -137,7 +248,7 @@ export function ArenaBar({
                       <ProviderIcon providerId={slot.providerId} size={13} framed={false} />
                       <Text size="xs" fw={620} truncate="end">{slot.providerName}</Text>
                       {slot.model && (
-                        <Text size="10px" c="dimmed" ff="monospace" truncate="end">
+                        <Text fz="var(--uya-text-2xs)" c="dimmed" ff="monospace" truncate="end">
                           {slot.model.split("/").at(-1)}
                         </Text>
                       )}
@@ -146,20 +257,20 @@ export function ArenaBar({
                       size="xs"
                       variant="light"
                       color={slotStatusColor(slot.status)}
-                      leftSection={slot.status === "running" ? <Loader size={8} color="brand" /> : undefined}
+                      leftSection={slot.status === "running" ? <Loader size={8} /> : undefined}
                     >
-                      {{ ready: "Готово", running: "В работе", succeeded: "Завершено", failed: "Ошибка", applied: "Применено", discarded: "Сброшено" }[slot.status]}
+                      {slotStatusLabel(slot.status)}
                     </Badge>
                   </Group>
 
                   <Group gap={6} wrap="wrap" mb={6}>
-                    <Text size="11px" ff="monospace" c="dimmed">
-                      Изменено файлов · {slot.filesChanged}
+                    <Text size="xs" ff="monospace" c="dimmed">
+                      {formatFileCount(slot.filesChanged)}
                     </Text>
                     {slot.filesChanged > 0 && (
-                      <Text size="11px" ff="monospace">
-                        <span style={{ color: "var(--positive)" }}>+{slot.additions}</span>{" "}
-                        <span style={{ color: "var(--danger)" }}>-{slot.deletions}</span>
+                      <Text size="xs" ff="monospace">
+                        <span style={{ color: "var(--uya-positive)" }}>+{slot.additions}</span>{" "}
+                        <span style={{ color: "var(--uya-danger)" }}>-{slot.deletions}</span>
                       </Text>
                     )}
                     {verifyStatus && verifyStatus !== "idle" && (
@@ -168,15 +279,14 @@ export function ArenaBar({
                         variant="light"
                         color={verifyStatus === "passed" ? "teal" : verifyStatus === "running" ? "brand" : "red"}
                         leftSection={
-                          verifyStatus === "running" ? <Loader size={8} color="brand" />
+                          verifyStatus === "running" ? <Loader size={8} />
                             : verifyStatus === "passed" ? <CheckCircle size={11} weight="fill" />
                               : verifyStatus === "failed" ? <XCircle size={11} weight="fill" />
                                 : <WarningCircle size={11} />
                         }
                         title={slot.verify?.output?.slice(0, 500) || slot.verify?.command}
                       >
-                        {verifyStatus === "passed" ? "Пройдено" : verifyStatus === "running" ? "Проверка…"
-                          : verifyStatus === "cancelled" ? "Отменено" : "Ошибка проверки"}
+                        {verifyStatusLabel(verifyStatus)}
                       </Badge>
                     )}
                   </Group>
@@ -194,13 +304,13 @@ export function ArenaBar({
                         </Button>
                       </Menu.Target>
                       <Menu.Dropdown>
-                        <Menu.Label>Файлы · {slot.providerName}</Menu.Label>
+                        <Menu.Label>Изменённые файлы · {slot.providerName}</Menu.Label>
                         {slot.files.map((file) => (
                           <Menu.Item
                             key={file.path}
                             onClick={() => onInspectFile(arena.id, slot.id, file.path, slot.providerName)}
                             rightSection={
-                              <Text size="10px" ff="monospace" c="dimmed">
+                              <Text fz="var(--uya-text-2xs)" ff="monospace" c="dimmed">
                                 +{file.additions}/-{file.deletions}
                               </Text>
                             }
@@ -222,12 +332,12 @@ export function ArenaBar({
                       Проверить
                     </Button>
 
-                    <Menu position="top-end" width={220}>
+                    <Menu position="top-end" width={240}>
                       <Menu.Target>
                         <Button
                           size="compact-xs"
-                          variant="light"
-                          color="teal"
+                          variant="filled"
+                          color="ink"
                           loading={isApplying}
                           disabled={slot.filesChanged === 0 || busy}
                         >
@@ -238,19 +348,25 @@ export function ArenaBar({
                         <Menu.Item
                           onClick={() => {
                             setBusyAction(`apply-${slot.id}`);
-                            void onApplySlot(arena.id, slot.id, "workspace").finally(() => setBusyAction(null));
+                            void onApplySlot(arena.id, slot.id, "workspace").finally(() => {
+                              setBusyAction(null);
+                              void refreshHealth();
+                            });
                           }}
                         >
-                          В проект с возможностью отката
+                          Применить в проект (с точкой отката)
                         </Menu.Item>
                         <Menu.Item
                           leftSection={<GitBranch size={12} />}
                           onClick={() => {
                             setBusyAction(`apply-${slot.id}`);
-                            void onApplySlot(arena.id, slot.id, "branch").finally(() => setBusyAction(null));
+                            void onApplySlot(arena.id, slot.id, "branch").finally(() => {
+                              setBusyAction(null);
+                              void refreshHealth();
+                            });
                           }}
                         >
-                          В новую ветку Git
+                          Сохранить как новую ветку Git
                         </Menu.Item>
                       </Menu.Dropdown>
                     </Menu>

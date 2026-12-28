@@ -27,9 +27,11 @@
     "test": "bun test",
     "core:smoke": "bun --no-env-file packages/core/smoke.ts",
     "core:loopback-smoke": "bun --no-env-file packages/core/loopback-smoke.ts",
-    "check": "bun run typecheck && bun test && bun run core:smoke && bun run core:loopback-smoke && bun run web:build"
+    "check": "bun run typecheck && bun test && bun run core:smoke && bun run core:loopback-smoke && bun run web:build",
+    "test:ui": "playwright test --config apps/web/e2e/playwright.config.ts"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.0",
     "typescript": "~5.9.3"
   }
 }

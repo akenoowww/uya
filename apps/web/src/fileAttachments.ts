@@ -74,14 +74,7 @@ export function dedupeAttachmentName(name: string, existing: ReadonlySet<string>
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-export function formatBytesCompact(bytes: number): string {
-  if (bytes < 1024) return `${bytes} Б`;
-  if (bytes < 1024 * 1024) {
-    const kb = bytes / 1024;
-    return `${kb >= 10 ? kb.toFixed(0) : kb.toFixed(1)} КБ`;
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
-}
+export { formatBytesCompact } from "./formatters";
 
 export function sanitizeAttachmentName(raw: string, fallback = "file"): string {
   const leaf = raw.split(/[/\\]/).at(-1)?.trim() ?? "";

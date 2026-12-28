@@ -4,6 +4,7 @@ import type { RpcCall } from "@ide/protocol";
 import { extractMentionQuery } from "../components/MentionMenu";
 import type { MentionItem } from "../components/MentionMenu";
 import { hasTerminalOutput } from "../terminalBuffer";
+import { isImeComposing } from "../workbenchStore";
 
 interface UseMentionInputOptions {
   value: string;
@@ -100,7 +101,7 @@ export function useMentionInput({
   }
 
   function handleMentionKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
-    if (event.nativeEvent.isComposing || event.keyCode === 229 || (!items.length && !loading)) return false;
+    if (isImeComposing(event) || (!items.length && !loading)) return false;
     if (event.key === "Escape") {
       event.preventDefault();
       setDismissed(true);

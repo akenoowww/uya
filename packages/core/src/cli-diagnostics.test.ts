@@ -45,6 +45,8 @@ test("recognizes useful failure classes from CLI error syntax", () => {
     ['{"error":{"code":"quota_exceeded","message":"Daily limit reached"}}', "quota"],
     ['{"error":{"code":"payment_required","message":"Your Prepay credit balance is depleted."},"status_code":402}', "quota"],
     ["API Error: 429 insufficient_quota", "quota"],
+    ["You’ve hit your usage limit. Upgrade or try again at 3:45 PM UTC.", "quota"],
+    ["You've hit your usage limit. Please try again in 2 hours.", "quota"],
     ["Request failed with status code 429", "rate-limit"],
     ["403 Forbidden", "permission"],
     ["error EACCES: permission denied", "permission"],
@@ -53,6 +55,23 @@ test("recognizes useful failure classes from CLI error syntax", () => {
     ["getaddrinfo ENOTFOUND synthetic.invalid", "network"],
   ] as const;
   for (const [stderr, kind] of examples) expect(classifyCliDiagnostic(stderr)?.kind).toBe(kind);
+});
+
+test("appends only bounded safe reset time hints on quota errors and recognizes adapter flags", () => {
+  const curly = classifyCliDiagnostic("You’ve hit your usage limit. Try again at 3:45 PM UTC. secret-marker-123");
+  expect(curly?.kind).toBe("quota");
+  expect(curly?.message).toContain("Reset: 3:45 PM UTC.");
+  expect(curly?.message).not.toContain("secret-marker-123");
+
+  const duration = classifyCliDiagnostic("You've hit your usage limit. Resets in 2 hours 15 minutes.");
+  expect(duration?.kind).toBe("quota");
+  expect(duration?.message).toContain("Reset: 2 hours 15 minutes.");
+
+  for (const flag of ["--enable", "--file", "--resume", "--title", "--allowedTools", "--permission-mode", "--include-directories", "--add-dir"]) {
+    const issue = classifyCliDiagnostic(`error: unknown option '${flag}'`, [flag]);
+    expect(issue?.kind).toBe("unsupported-option");
+    expect(issue?.message).toContain(flag);
+  }
 });
 
 test("consumes a long stderr pipe and recognizes a diagnostic split across writes", async () => {

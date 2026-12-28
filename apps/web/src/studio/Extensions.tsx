@@ -6,7 +6,7 @@ import {
   TerminalWindow, Trash,
 } from "@phosphor-icons/react";
 import type { CapabilityPack } from "@ide/protocol";
-import { useWorkbench, useWorkbenchState } from "../workbenchContext";
+import { useTopModal, useWorkbench, useWorkbenchState } from "../workbenchContext";
 import { Failure, Loading, messageOf, Panel, type PanelProps } from "./IntegrationUI";
 
 const tabs = { catalog: "Каталог", installed: "Установленные", import: "Импорт JSON" };
@@ -102,6 +102,7 @@ function Marketplace({ workspacePath, configure, manifest, setManifest }: Market
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
   const file = useRef<HTMLInputElement>(null);
+  useTopModal(replacement !== undefined);
 
   useEffect(() => {
     if (!bridge) return;
@@ -179,6 +180,7 @@ function Marketplace({ workspacePath, configure, manifest, setManifest }: Market
       {message && <div className="ui-notice" role="status"><CheckCircle size={18} /><span className="ui-copy">{message}</span></div>}
       {tab === "import" ? <>
         <Modal centered opened={replacement !== undefined} onClose={() => setReplacement(undefined)}
+          closeButtonProps={{ "aria-label": "Закрыть" }}
           title="Заменить текущий JSON содержимым файла?" size="sm">
           <div className="uya-studio-actions">
             <Button variant="default" onClick={() => setReplacement(undefined)}>Оставить текущий</Button>
@@ -189,7 +191,7 @@ function Marketplace({ workspacePath, configure, manifest, setManifest }: Market
           </div>
         </Modal>
         <div className="ui-toolbar">
-          <div className="ui-copy">Манифест CapabilityPack <small>JSON до 64 КБ. Вместо значений ключей используйте шаблоны {"{{API_KEY}}"}.</small></div>
+          <div className="ui-copy">Манифест расширения (JSON) <small>JSON до 64 КБ. Вместо значений ключей используйте шаблоны {"{{API_KEY}}"}.</small></div>
           <input type="file" hidden ref={file} accept=".json,application/json" onChange={(event) => {
             const selected = event.currentTarget.files?.[0];
             event.currentTarget.value = "";
@@ -262,6 +264,7 @@ export function Extensions({ onClose, onDirty }: PanelProps & { onDirty?: (dirty
   const workspacePath = useWorkbenchState((s) => s.workspace?.path);
   const [discard, setDiscard] = useState(false);
   const [manifest, setManifest] = useState("");
+  useTopModal(discard);
   const dirty = !!manifest.trim();
   useEffect(() => {
     onDirty?.(dirty);
@@ -274,7 +277,7 @@ export function Extensions({ onClose, onDirty }: PanelProps & { onDirty?: (dirty
   const configure = () => dirty ? setDiscard(true) : openSettings();
   return <Panel title="Расширения" subtitle="Инструменты MCP и REST для всех проектов"
     actions={<button type="button" onClick={configure}><PlugsConnected size={16} /> Настройки расширений</button>}>
-    <Modal centered opened={discard} onClose={() => setDiscard(false)} title="Открыть настройки и сбросить изменения в JSON?" size="sm">
+    <Modal centered opened={discard} onClose={() => setDiscard(false)} closeButtonProps={{ "aria-label": "Закрыть" }} title="Открыть настройки и сбросить изменения в JSON?" size="sm">
       <div className="uya-studio-actions">
         <Button variant="default" onClick={() => setDiscard(false)}>Вернуться</Button>
         <Button color="red" onClick={openSettings}>Сбросить и перейти</Button>

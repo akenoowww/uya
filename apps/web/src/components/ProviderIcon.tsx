@@ -22,6 +22,7 @@ const PROVIDER_ICONS: ReadonlyMap<string, string> = new Map([
   ["gemini", geminiIconUrl],
   ["gemini-api", geminiIconUrl],
   ["kimi", kimiIconUrl],
+  ["kimi-code", kimiIconUrl],
   ["llamacpp", llamaCppIconUrl],
   ["lmstudio", lmStudioIconUrl],
   ["mlx", mlxIconUrl],
@@ -48,6 +49,17 @@ const PROVIDER_ICON_STYLES = `
     background: var(--uya-bg-control);
   }
 
+  .provider-icon--kimi-light,
+  :root[data-mantine-color-scheme="light"] .provider-icon[data-provider="kimi"],
+  :root[data-mantine-color-scheme="light"] .provider-icon[data-provider="kimi-code"] {
+    filter: brightness(0.58) contrast(1.42) saturate(1.55);
+  }
+
+  .provider-icon--framed[data-provider="kimi"],
+  .provider-icon--framed[data-provider="kimi-code"] {
+    border-color: color-mix(in oklab, var(--uya-info) 32%, var(--uya-border-default));
+  }
+
   .empty-emblem:has(> .provider-icon--framed) {
     /* Size the RunPane emblem in layout instead of scaling its raster image. */
     transform: none;
@@ -66,9 +78,16 @@ export function ProviderIcon({
   framed?: boolean;
 }) {
   const { colorScheme } = useMantineContext();
-  const src = providerId === "codex" && colorScheme === "dark"
+  const normalizedId = providerId?.trim().toLowerCase() || "custom";
+  const isKimi = normalizedId === "kimi" || normalizedId === "kimi-code";
+  const src = normalizedId === "codex" && colorScheme === "dark"
     ? openAiDarkIconUrl
-    : PROVIDER_ICONS.get(providerId ?? "custom") ?? customIconUrl;
+    : PROVIDER_ICONS.get(normalizedId) ?? customIconUrl;
+  const className = [
+    "provider-icon",
+    framed ? "provider-icon--framed" : "",
+    isKimi && colorScheme !== "dark" ? "provider-icon--kimi-light" : "",
+  ].filter(Boolean).join(" ");
 
   return (
     <>
@@ -78,7 +97,8 @@ export function ProviderIcon({
         alt=""
         width={size}
         height={size}
-        className={framed ? "provider-icon provider-icon--framed" : "provider-icon"}
+        data-provider={normalizedId}
+        className={className}
         draggable={false}
         aria-hidden="true"
       />

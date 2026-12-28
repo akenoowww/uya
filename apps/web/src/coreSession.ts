@@ -34,6 +34,10 @@ export function createCoreSession(store: WorkbenchStore) {
     }
   }
 
+  function stopVerifyPoll() {
+    stopChecks();
+  }
+
   function stopMissionPoll() {
     clearTimeout(missionPollTimer);
     missionPollTimer = undefined;
@@ -131,8 +135,16 @@ export function createCoreSession(store: WorkbenchStore) {
       const savedSequence = saved?.events.at(-1)?.seq ?? 0;
       const sequence = detail.events.at(-1)?.seq ?? 0;
       // A late socket packet must not turn a completed snapshot back into an active run.
-      if (saved && saved.run.status !== "running" && run.status === "running") return state;
-      if (savedSequence > sequence || (saved && savedSequence === sequence && saved.run.status === run.status)) return state;
+      if (saved && saved.run.status !== "running" && run.status === "running") {
+        if (saved.workspacePath !== undefined || detail.workspacePath === undefined) return state;
+        return { details: { ...state.details, [run.id]: { ...saved, workspacePath: detail.workspacePath } } };
+      }
+      if (saved && (savedSequence > sequence || (savedSequence === sequence && saved.run.status === run.status))) {
+        if (saved.workspacePath !== undefined || detail.workspacePath === undefined) return state;
+        // An RPC snapshot can arrive after newer stream events. Keep the stream and add only its missing scope.
+        return { details: { ...state.details, [run.id]: { ...saved, workspacePath: detail.workspacePath } } };
+      }
+      const workspacePath = detail.workspacePath === undefined ? saved?.workspacePath : detail.workspacePath;
       if (saved?.run.status === "running" && run.status !== "running") {
         shouldRefreshHistory = true;
         if (run.arenaId) shouldRefreshArena = true;
@@ -150,7 +162,7 @@ export function createCoreSession(store: WorkbenchStore) {
           }
         }
         if (saved && event.seq > savedSequence) {
-          if (event.type === "ui_command") {
+          if (event.type === "ui_command" && workspacePath === (state.workspace?.path ?? null) && !run.arenaId) {
             const key = `${run.id}:${event.seq}`;
             if (!handledUiCommands.has(key)) {
               handledUiCommands.add(key);
@@ -170,7 +182,7 @@ export function createCoreSession(store: WorkbenchStore) {
       const conversations = syncConversationStatus(state.conversations, state.paneRuns, run);
       const allConversations = syncConversationStatus(state.allConversations, state.paneRuns, run);
       return {
-        details: { ...state.details, [run.id]: detail },
+        details: { ...state.details, [run.id]: workspacePath === undefined ? detail : { ...detail, workspacePath } },
         history,
         ...(conversations !== state.conversations ? { conversations } : {}),
         ...(allConversations !== state.allConversations ? { allConversations } : {}),
@@ -241,24 +253,31 @@ export function createCoreSession(store: WorkbenchStore) {
         gitChangeCount: 0,
         gitChanges: [],
         projectRules: [],
+        projectMemoryShared: false,
         checkpoints: [],
         verifyPresets: [],
         activeArena: null,
       });
       return;
     }
-    const [gitRes, rulesRes, presetsRes, checkpointsRes, arenasRes, missionsRes] = await Promise.allSettled([
+    const [gitRes, rulesRes, presetsRes, checkpointsRes, arenasRes, missionsRes, memoryRes] = await Promise.allSettled([
       bridge.rpc("git.status", { workspacePath: root }),
       bridge.rpc("workspace.projectRules", { workspacePath: root }),
       bridge.rpc("verify.presets", { workspacePath: root }),
       bridge.rpc("checkpoints.list", { workspacePath: root, limit: 20 }),
       bridge.rpc("arena.list", { workspacePath: root, limit: 5 }),
       bridge.rpc("missions.list", { workspacePath: root, limit: 15 }),
+      bridge.rpc("memory.get", { workspacePath: root }),
     ]);
     if (generation !== metadataGeneration || store.getState().bridge !== bridge || store.getState().workspace !== workspace) return;
     const activeArena = arenasRes.status === "fulfilled" && previousArenaRequest === arenaGeneration
       ? arenasRes.value.find((arena) => arena.status === "active") ?? null
       : store.getState().activeArena;
+    const projectMemoryShared = memoryRes.status === "fulfilled" && Boolean(
+      memoryRes.value?.share
+      && memoryRes.value.notes
+      && Object.values(memoryRes.value.notes).some((text) => typeof text === "string" && text.trim().length > 0),
+    );
     let hasRunningMission = false;
     store.setState((state) => {
       const nextMissions = { ...state.missionsById };
@@ -273,6 +292,7 @@ export function createCoreSession(store: WorkbenchStore) {
         gitChangeCount: gitRes.status === "fulfilled" && gitRes.value.isRepo ? gitRes.value.changes.length : 0,
         gitChanges: gitRes.status === "fulfilled" && gitRes.value.isRepo ? gitRes.value.changes : [],
         projectRules: rulesRes.status === "fulfilled" ? rulesRes.value : [],
+        projectMemoryShared,
         verifyPresets: presetsRes.status === "fulfilled" ? presetsRes.value : [],
         checkpoints: checkpointsRes.status === "fulfilled" ? checkpointsRes.value : [],
         activeArena,
@@ -384,7 +404,7 @@ export function createCoreSession(store: WorkbenchStore) {
     replaceRunId?: string,
   ) {
     if (store.getState().bridge !== bridge) return;
-    recordDetail({ run, events: [] });
+    recordDetail({ run, events: [], workspacePath: root });
     const key = conversationKey(root, conversationId);
     store.setState((state) => {
       const existing = state.paneRuns[key] ?? [];
@@ -680,8 +700,10 @@ export function createCoreSession(store: WorkbenchStore) {
         delete agentDrafts[key];
         const followUps = { ...state.followUps };
         delete followUps[key];
+        const promptQueue = { ...state.promptQueue };
+        delete promptQueue[key];
         return {
-          agentDrafts, followUps,
+          agentDrafts, followUps, promptQueue,
           ...(conversationKey(state.workspace?.path ?? null, state.activeConversationId) === key
             ? {
               activeConversationId: crypto.randomUUID(), openSubagentTabs: [], activeSubagentTabId: null,
@@ -736,7 +758,7 @@ export function createCoreSession(store: WorkbenchStore) {
   return {
     start, refreshProviders, refreshHistory, invalidateHistoryRequests, setHistoryFilter, refreshWorkspaceMetadata,
     hydrate, addRun, readRun, cancelRun, respondApproval, respondInput, closeConversationSession,
-    restoreCheckpoint, startVerify, cancelVerify, refreshActiveArena, applyArenaSlot, discardArena,
+    restoreCheckpoint, startVerify, cancelVerify, stopVerifyPoll, refreshActiveArena, applyArenaSlot, discardArena,
     approveMission, cancelMission, setUiCommandHandler,
     deleteRun, deleteConversation, reportError, recordDetail,
   };

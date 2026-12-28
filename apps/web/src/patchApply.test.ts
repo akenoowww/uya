@@ -1,6 +1,69 @@
 import { describe, expect, test } from "bun:test";
 import type { RpcCall } from "@ide/protocol";
-import { applyUnifiedDiff, extractTargetPath, isShellLanguage, isUnifiedDiff, parseMultiFileUnifiedDiff, readPatchSource } from "./patchApply";
+import { applySelectedFiles, applyUnifiedDiff, extractTargetPath, isShellLanguage, isUnifiedDiff, parseMultiFileUnifiedDiff, readPatchSource } from "./patchApply";
+import type { EditorDrafts } from "./editorDrafts";
+import { patchSession, savePatch, syncPatchDraft } from "./patchSession";
+import { createWorkbenchStore } from "./workbenchStore";
+
+test("unmounted patch drafts survive a failed save but never transfer to another project", async () => {
+  const store = createWorkbenchStore();
+  const target = { mode: "apply" as const, path: "file.ts", proposedCode: "candidate" };
+  const session = patchSession(store, target);
+  session.edits.set(target.path, { rev: "base", text: "manual" });
+  session.selections.set("skip.ts", new Set());
+  syncPatchDraft(store, session);
+  expect(patchSession(store, { ...target })).toBe(session);
+  expect(patchSession(store, { ...target, proposedCode: "other" })).not.toBe(session);
+  expect(await savePatch(store, session, async () => {
+    expect(store.getState().pendingPatches.size).toBe(1);
+    expect(await savePatch(store, session, async () => [target.path])).toBeFalse();
+    throw new Error("conflict");
+  })).toBeFalse();
+  expect(store.getState().pendingPatches.size).toBe(0);
+  expect(store.getState().dirtyPatches.size).toBe(1);
+  expect(patchSession(store, target).edits.get(target.path)?.text).toBe("manual");
+  expect(await savePatch(store, session, async () => [target.path])).toBeTrue();
+  expect(store.getState().dirtyPatches.size).toBe(0);
+  expect(patchSession(store, target).completed.has(target.path)).toBeTrue();
+  store.setState({ editorDrafts: new Map(), dirtyPatches: new Map() });
+  expect(patchSession(store, target).completed.size).toBe(0);
+  expect(patchSession(store, target).selections.size).toBe(0);
+});
+
+test("selected patch uses one batch and retains the revision of every reviewed file", async () => {
+  const original = { path: "a", text: "a\nb\n", revision: "base" };
+  const entries = [
+    { path: "a", diff: "@@ -1 +1 @@\n-a\n+1\n@@ -2 +2 @@\n-b\n+2" },
+    { path: "ignored", diff: "skip" }, { path: "done", diff: "skip" },
+    { path: "b", diff: "--- /dev/null\n+++ b/b\n@@ -0,0 +1 @@\n+new", isNewFile: true },
+  ];
+  const calls: unknown[] = [];
+  const rpc = (async (method: string, params: { path: string }) => {
+    if (method !== "workspace.read") { calls.push({ method, params }); return null; }
+    if (params.path === "b") throw Object.assign(new Error("missing"), { code: -32004 });
+    expect(params.path).toBe("a");
+    return original;
+  }) as RpcCall;
+  const state = {
+    drafts: new Map() as EditorDrafts, completed: new Set(["done"]), revisions: new Map([["a", "old"]]),
+    edits: new Map([["b", { text: "manual", rev: null }]]),
+    selections: new Map([["ignored", new Set<number>()], ["a", new Set([1])]]),
+  };
+  await expect(applySelectedFiles(rpc, "/app", entries, state)).rejects.toThrow(/изменился/);
+  state.revisions.set("a", "base");
+  state.drafts.set("/app\0a", { baseline: original, text: "unsaved", view: null });
+  await expect(applySelectedFiles(rpc, "/app", entries, state)).rejects.toThrow(/сохраните/);
+  expect(calls).toEqual([]);
+  state.drafts.clear();
+  const saving = applySelectedFiles(rpc, "/app", entries, state);
+  // Changing the visible tab while reads are pending cannot broaden the selection.
+  state.selections.clear();
+  state.edits.clear();
+  expect(await saving).toEqual(["a", "b"]);
+  expect(calls).toEqual([{ method: "workspace.applyEdits", params: { workspacePath: "/app", edits: [
+    { ...original, text: "a\n2\n" }, { path: "b", text: "manual", revision: null },
+  ] } }]);
+});
 
 describe("patchApply", () => {
   test("applies only checked hunks against original positions, preserving final newline markers", () => {

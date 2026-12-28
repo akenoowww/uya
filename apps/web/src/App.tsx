@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { ActionIcon, Center, Drawer, Group, Loader, MantineProvider, Select, Text, Tooltip } from "@mantine/core";
 import { ArrowsOutSimple, CaretRight, TerminalWindow, X } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
@@ -9,10 +9,12 @@ import { AgentSidebar } from "./components/AgentSidebar";
 import { AgentTitlebar } from "./components/AgentTitlebar";
 import { AgentWorkspace } from "./components/AgentWorkspace";
 import { CommandPalette, openCommandPalette, toggleCommandPalette } from "./components/CommandPalette";
+import { HandoffModal } from "./components/HandoffModal";
 import { QuickOpenModal } from "./components/QuickOpenModal";
 import { AgentPromptLibrary } from "./components/PromptStarters";
 import { RightInspector } from "./components/RightInspector";
 import { UnifiedComposer } from "./components/UnifiedComposer";
+import { WorkbenchToasts } from "./components/WorkbenchToasts";
 import { Composer } from "./Composer";
 import { useProtectEditorDrafts } from "./editorDrafts";
 import { uyaCssVariablesResolver, uyaTheme } from "./mantineTheme";
@@ -22,8 +24,9 @@ import { useColorScheme } from "./theme";
 import { ActivityRail, WorkbenchDialogs, WorkbenchSidebar, WorkbenchStatus, WorkbenchTitlebar } from "./WorkbenchChrome";
 import { StudioHost } from "./studio/StudioHost";
 import { WorkbenchConnection } from "./WorkbenchConnection";
+import { WindowCloseGuard } from "./WindowCloseGuard";
 import { createWorkbench } from "./workbench";
-import { WorkbenchContext, useWorkbench, useWorkbenchState } from "./workbenchContext";
+import { WorkbenchContext, useTopModal, useWorkbench, useWorkbenchState } from "./workbenchContext";
 
 const WorkbenchDock = lazy(() => import("./WorkbenchDock").then((module) => ({ default: module.WorkbenchDock })));
 
@@ -31,6 +34,7 @@ function QuickOpenHost({ opened, onClose }: { opened: boolean; onClose: () => vo
   const { openFileInApp } = useWorkbench();
   const root = useWorkbenchState((state) => state.workspace?.path ?? null);
   const rpc = useWorkbenchState((state) => state.bridge?.rpc);
+  useTopModal(opened);
   return (
     <QuickOpenModal
       opened={opened}
@@ -40,6 +44,18 @@ function QuickOpenHost({ opened, onClose }: { opened: boolean; onClose: () => vo
       onOpenFile={(path) => openFileInApp(path)}
     />
   );
+}
+
+function HandoffHost() {
+  const { handoffDialog } = useWorkbench();
+  const [opened, setOpened] = useState(false);
+
+  useEffect(() => {
+    handoffDialog.current = () => setOpened(true);
+    return () => { handoffDialog.current = null; };
+  }, [handoffDialog]);
+
+  return <HandoffModal opened={opened} onClose={() => setOpened(false)} />;
 }
 
 function WorkspaceTerminalPanel() {
@@ -65,6 +81,7 @@ function WorkspaceTerminalPanel() {
         <Group flex={1} miw={0} gap="xs" wrap="nowrap">
           {sessions.length > 1 ? (
             <Select
+              size="xs"
               aria-label="Терминальная сессия"
               value={activeId}
               leftSection={<TerminalWindow size={14} aria-hidden="true" />}
@@ -87,7 +104,7 @@ function WorkspaceTerminalPanel() {
         </Group>
         <Group gap={4} wrap="nowrap">
           <Tooltip label={wide ? "Обычная ширина терминала" : "Расширить терминал"}>
-            <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Расширить терминал"
+            <ActionIcon size="sm" variant="subtle" color="gray" aria-label={wide ? "Обычная ширина терминала" : "Расширить терминал"}
               aria-pressed={wide} onClick={toggleRightPanelWide}>
               <ArrowsOutSimple size={15} />
             </ActionIcon>
@@ -127,12 +144,13 @@ function WorkbenchShell({
   update: ReturnType<typeof useAppUpdate>;
 }) {
   const { store, closeRightSidePane } = useWorkbench();
-  const { uiMode, leftSidebarOpen, mobileSidebarOpen, terminalOpen, rightPanelOpen } = useWorkbenchState(useShallow((state) => ({
+  const { uiMode, leftSidebarOpen, mobileSidebarOpen, terminalOpen, rightPanelOpen, agentSidebarWidth } = useWorkbenchState(useShallow((state) => ({
     uiMode: state.uiMode,
     leftSidebarOpen: state.leftSidebarOpen,
     mobileSidebarOpen: state.mobileSidebarOpen,
     rightPanelOpen: state.rightPanelOpen,
     terminalOpen: state.terminalOpen,
+    agentSidebarWidth: state.agentSidebarWidth,
   })));
   const compact = useMediaQuery(COMPACT_TERMINAL_QUERY, undefined, { getInitialValueInEffect: false });
   const narrow = useMediaQuery(NARROW_WINDOW, undefined, { getInitialValueInEffect: false });
@@ -167,8 +185,12 @@ function WorkbenchShell({
   }
 
   return (
-    <div className="agent-shell" data-terminal-open={terminalOpen}>
-      <div className="agent-main-column" inert={narrow && showInspector}>
+    <div
+      className="agent-shell"
+      data-terminal-open={terminalOpen}
+      style={{ "--agent-rail-width": `${agentSidebarWidth}px` } as CSSProperties}
+    >
+      <div className="agent-main-column" inert={Boolean(narrow && showInspector)}>
         <AgentTitlebar sidebarVisible={leftSidebarOpen && !floatNavigation} onOpenPalette={openCommandPalette} onRestartToUpdate={restart} />
         <div className="agent-body">
           {floatNavigation ? (
@@ -208,6 +230,7 @@ export function App() {
         <StudioHost />
         <WorkbenchShell update={update} />
         <WorkbenchDialogs />
+        <HandoffHost />
         <AgentPromptLibrary />
         <QuickOpenHost opened={quickOpen} onClose={() => setQuickOpen(false)} />
         <CommandPalette
@@ -215,6 +238,8 @@ export function App() {
           onCheckForUpdates={update.enabled ? update.checkForUpdates : undefined}
         />
         <AppUpdateDialog update={update} />
+        <WorkbenchToasts />
+        <WindowCloseGuard installing={update.installing} />
       </WorkbenchContext.Provider>
     </MantineProvider>
   );

@@ -91,7 +91,19 @@ fn cli_search_path(inherited: Option<&OsStr>, home: Option<&Path>) -> Option<OsS
     paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
     #[cfg(unix)]
     if let Some(home) = home {
-        paths.extend([".opencode/bin", ".volta/bin"].map(|relative| home.join(relative)));
+        paths.extend(
+            [
+                ".opencode/bin",
+                ".kimi-code/bin",
+                ".volta/bin",
+                ".npm-global/bin",
+                ".mise/shims",
+                ".asdf/shims",
+                ".nvm/current/bin",
+                ".fnm/current/bin",
+            ]
+            .map(|relative| home.join(relative)),
+        );
         #[cfg(target_os = "macos")]
         let pnpm = home.join("Library/pnpm");
         #[cfg(not(target_os = "macos"))]
@@ -116,8 +128,50 @@ fn cli_search_path(inherited: Option<&OsStr>, home: Option<&Path>) -> Option<OsS
     std::env::join_paths(paths.into_iter().filter(|path| path.is_absolute())).ok()
 }
 
+#[cfg(target_os = "macos")]
+const QUIT_MENU_ID: &str = "uya-quit";
+
+#[cfg(target_os = "macos")]
+fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+
+    // The native Quit selector terminates the process without requesting a window
+    // close. Replace only that item and retain Tauri's standard menus and shortcuts.
+    let menu = Menu::default(app)?;
+    let quit_title = PredefinedMenuItem::quit(app, None)?.text()?;
+    if let Some(application) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+        for (index, item) in application.items()?.iter().enumerate() {
+            let Some(predefined) = item.as_predefined_menuitem() else {
+                continue;
+            };
+            if predefined.text()? == quit_title {
+                let quit = MenuItem::with_id(app, QUIT_MENU_ID, quit_title, true, Some("Cmd+Q"))?;
+                application.remove(predefined)?;
+                application.insert(&quit, index)?;
+                break;
+            }
+        }
+    }
+    Ok(menu)
+}
+
 fn main() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(macos_menu).on_menu_event(|app, event| {
+        if event.id() == QUIT_MENU_ID {
+            if let Some(window) = app.get_webview_window("main") {
+                // A pending confirmation must be visible even when Uya was minimized.
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+                let _ = window.close();
+            } else {
+                app.exit(0);
+            }
+        }
+    });
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(Sidecar::default()))
         .manage(Arc::new(Terminals::default()))
@@ -204,7 +258,34 @@ fn shutdown_native_services(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::cli_search_path;
     use super::validate_external_url;
+    #[cfg(unix)]
+    use std::path::{Path, PathBuf};
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_search_path_includes_user_cli_and_version_manager_dirs() {
+        let home = Path::new("/Users/example");
+        let path = cli_search_path(Some("/usr/bin:/bin".as_ref()), Some(home)).unwrap();
+        let entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        for relative in [
+            ".kimi-code/bin",
+            ".npm-global/bin",
+            ".mise/shims",
+            ".asdf/shims",
+            ".nvm/current/bin",
+            ".fnm/current/bin",
+        ] {
+            let expected = home.join(relative);
+            assert!(
+                entries.contains(&expected),
+                "missing expected CLI path {}",
+                expected.display()
+            );
+        }
+    }
 
     #[test]
     fn external_urls_accept_http_and_https() {

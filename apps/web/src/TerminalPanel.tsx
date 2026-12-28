@@ -283,15 +283,15 @@ export function TerminalPanel({
       )}
       {session ? <div className="terminal-viewport" ref={viewport} /> : (
         <Stack align="center" justify="center" gap="xs" flex={1} p="lg" ta="center">
-          <TerminalWindow size={24} weight="duotone" color="var(--muted)" aria-hidden="true" />
+          <TerminalWindow size={24} weight="duotone" color="var(--uya-text-muted)" aria-hidden="true" />
           <Text size="sm" fw={600}>Интерактивный терминал</Text>
           <Text id={directoryHint} size="xs" c="dimmed">
-            {cwd ? "Запуск в папке проекта с правом записи." : "Запуск в домашней папке."}
+            {cwd ? "Запускается в папке проекта с правом записи." : "Запускается в домашней папке."}
           </Text>
           <Button
             size="compact-xs"
-            color="brand"
-            variant="light"
+            color="ink"
+            variant="filled"
             disabled={!bridge}
             leftSection={<Play size={12} weight="fill" aria-hidden="true" />}
             onClick={startSession}

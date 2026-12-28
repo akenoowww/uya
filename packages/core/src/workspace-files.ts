@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { link, lstat, mkdir, open, opendir, readdir, realpath, rename, rmdir, unlink } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, parse, relative as relativeTo, resolve, sep } from "node:path";
-import { isProtectedWorkspacePath, type BinaryFile, type DirectoryEntry, type TextFile } from "@ide/protocol";
+import { isProtectedWorkspacePath, type BinaryFile, type DirectoryEntry, type TextFile, type WorkspaceEdit } from "@ide/protocol";
 
 type WorkspaceErrorCode = "INVALID_INPUT" | "NO_WORKSPACE" | "NOT_FOUND" | "FORBIDDEN" | "CONFLICT" | "LIMIT" |
   "INVALID_PROMPT" | "IO";
@@ -20,6 +20,8 @@ const MAX_ENTRIES = 5000;
 const MAX_INDEX_DEPTH = 12;
 const MAX_INDEX_ENTRIES = 50_000;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+// In Unicode mode a valid surrogate pair matches its scalar value, never either half.
+const loneSurrogate = /[\uD800-\uDFFF]/u;
 
 const excludedNames: ReadonlySet<string> = new Set([
   "node_modules", ".next", ".venv", "__pycache__", ".DS_Store", "Thumbs.db", "desktop.ini",
@@ -34,7 +36,7 @@ function checkPath(path: string, kind: PathKind) {
 }
 
 export function relativePath(path: string, allowEmpty = false): string[] {
-  if (typeof path !== "string" || path.length > 4096 || /[\\\u0000-\u001f\u007f]/u.test(path) || isAbsolute(path)) {
+  if (typeof path !== "string" || path.length > 4096 || /[\\\u0000-\u001f\u007f]/u.test(path) || loneSurrogate.test(path) || isAbsolute(path)) {
     throw new WorkspaceError("INVALID_INPUT", "Enter a path relative to the project.");
   }
   if (allowEmpty && path === "") return [];
@@ -260,6 +262,10 @@ function sameVersion(first: Stats, second: Stats) {
 }
 
 export async function readText(root: string, relative: string, maxBytes = MAX_TEXT_BYTES): Promise<TextFile> {
+  return (await readTextSnapshot(root, relative, maxBytes)).file;
+}
+
+async function readTextSnapshot(root: string, relative: string, maxBytes = MAX_TEXT_BYTES) {
   const { path, stats } = await walk(root, relativePath(relative), "file");
   validFile(stats, maxBytes);
   const openFlags = (constants.O_RDONLY ?? 0) | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
@@ -287,7 +293,7 @@ export async function readText(root: string, relative: string, maxBytes = MAX_TE
     }
     const stamp = `${before.dev}:${before.ino}:${before.mtimeMs}:${before.ctimeMs}:`;
     const revision = createHash("sha256").update(stamp).update(data.subarray(0, offset)).digest("hex");
-    return { path: relative, text, revision };
+    return { file: { path: relative, text, revision }, stats: before };
   } finally {
     await handle.close();
   }
@@ -391,7 +397,7 @@ export function writeBinaryFile(root: string, relative: string, data: Uint8Array
 }
 
 export function validateText(text: string) {
-  if (typeof text !== "string" || text.includes("\0")) {
+  if (typeof text !== "string" || text.includes("\0") || loneSurrogate.test(text)) {
     throw new WorkspaceError("INVALID_INPUT", "Enter valid UTF-8 text.");
   }
   if (Buffer.byteLength(text) > MAX_TEXT_BYTES) throw new WorkspaceError("LIMIT", "Text files are limited to 1 MiB.");
@@ -401,7 +407,23 @@ export function writeText(root: string, relative: string, text: string, revision
   return mutate(() => saveText(root, relative, text, revision));
 }
 
-async function saveText(root: string, relative: string, text: string, revision?: string): Promise<TextFile> {
+async function checkedText(root: string, relative: string, expected: string | Stats) {
+  const { file, stats } = await readTextSnapshot(root, relative);
+  // A reader can keep a valid handle to an old inode after the path has been replaced.
+  const current = await fs(() => lstat(join(root, relative)));
+  const matches = typeof expected === "string"
+    ? file.revision === expected
+    // Publishing an inode by link/rename changes its ctime; check its identity instead.
+    : stats.dev === expected.dev && stats.ino === expected.ino && stats.size === expected.size;
+  if (!matches || !isSingleLinkFile(current) || !sameVersion(stats, current)) {
+    throw new WorkspaceError("CONFLICT", `${relative} changed. Reopen it before saving.`);
+  }
+  return file;
+}
+
+async function saveText(
+  root: string, relative: string, text: string, revision?: string, onPublished?: () => void,
+): Promise<TextFile> {
   validateText(text);
   const parts = relativePath(relative);
   const { path, stats } = await walk(root, parts, "file", revision === undefined);
@@ -411,11 +433,13 @@ async function saveText(root: string, relative: string, text: string, revision?:
 
   const temporary = join(dirname(path), `.ide-save-${randomUUID()}`);
   const handle = await fs(() => open(temporary, "wx", stats ? stats.mode & 0o777 : 0o600));
+  let prepared: Stats;
   try {
     try {
       if (stats && process.platform !== "win32") await fs(() => handle.chmod(stats.mode & 0o777));
       await fs(() => handle.writeFile(text, "utf8"));
       await fs(() => handle.sync());
+      prepared = await fs(() => handle.stat());
     } finally {
       await handle.close();
     }
@@ -429,13 +453,73 @@ async function saveText(root: string, relative: string, text: string, revision?:
         throw filesystemError(error);
       }
     } else {
-      if ((await readText(root, relative)).revision !== revision) throw conflict();
+      await checkedText(root, relative, revision);
       await fs(() => rename(temporary, path));
     }
+    onPublished?.();
   } finally {
     await unlink(temporary).catch(() => undefined);
   }
-  return readText(root, relative);
+  const saved = await checkedText(root, relative, prepared);
+  if (saved.text !== text) throw conflict();
+  return saved;
+}
+
+// Keep one place in the editor's mutation queue for preflight, publish and recovery.
+// Other processes can still write, so recovery must match the exact revision we published.
+export function writeTextBatch(root: string, edits: WorkspaceEdit[], assertCurrent: () => void): Promise<void> {
+  return mutate(async () => {
+    if (!edits.length || edits.length > 128) throw new WorkspaceError("LIMIT", "Select between 1 and 128 files.");
+    const originals = new Map<string, string | null>();
+    let bytes = 0;
+    for (const { path, text, revision } of edits) {
+      assertCurrent();
+      validateText(text);
+      if (originals.has(path)) throw new WorkspaceError("INVALID_INPUT", `Repeated patch path: ${path}`);
+      let before: string | null = null;
+      if (revision === null) {
+        await unoccupiedPath(root, relativePath(path), "file");
+      } else {
+        const file = await readText(root, path);
+        if (file.revision !== revision) throw new WorkspaceError("CONFLICT", `${path} changed. Reload the diff.`);
+        before = file.text;
+      }
+      bytes += Buffer.byteLength(text) + Buffer.byteLength(before ?? "");
+      if (bytes > 24 * MAX_TEXT_BYTES) throw new WorkspaceError("LIMIT", "Patch sources and results exceed 24 MiB.");
+      originals.set(path, before);
+    }
+
+    const written: Array<Pick<TextFile, "path" | "revision">> = [];
+    let unverified: string | undefined;
+    try {
+      for (const { path, text, revision } of edits) {
+        assertCurrent();
+        const saved = await saveText(root, path, text, revision ?? undefined, () => { unverified = path; });
+        written.push({ path, revision: saved.revision });
+        unverified = undefined;
+      }
+      assertCurrent();
+    } catch (error) {
+      const unresolved = unverified ? [unverified] : [];
+      for (const { path, revision } of written.reverse()) {
+        try {
+          const before = originals.get(path)!;
+          if (before === null) {
+            await checkedText(root, path, revision);
+            await fs(() => unlink(join(root, path)));
+          } else {
+            await saveText(root, path, before, revision);
+          }
+        } catch {
+          unresolved.push(path);
+        }
+      }
+      if (unresolved.length) {
+        throw new WorkspaceError("CONFLICT", "Patch interrupted. Check files that could not be safely restored: " + unresolved.join(", "));
+      }
+      throw error;
+    }
+  });
 }
 
 async function unoccupiedPath(root: string, parts: string[], kind: PathKind): Promise<string> {

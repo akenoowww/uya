@@ -3,8 +3,10 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { PlugsConnected, X } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
 import { ProviderIcon } from "./ProviderIcon";
-import { useWorkbench, useWorkbenchState } from "../workbenchContext";
-import { raceModelAvailable, resolveLeadProvider, resolveModel, resolveRaceProviders, resolveTeamProviders, shortModelName } from "../workbenchStore";
+import { useTopModal, useWorkbench, useWorkbenchState } from "../workbenchContext";
+import {
+  raceModelAvailable, resolveLeadProvider, resolveModel, resolveRaceProviders, resolveTeamProviders, shortModelName,
+} from "../workbenchStore";
 
 const NATIVE_SWITCH_SUPPORTED = typeof HTMLInputElement !== "undefined" && "switch" in HTMLInputElement.prototype;
 const NATIVE_CLOSEDBY_SUPPORTED = typeof HTMLDialogElement !== "undefined" && "closedBy" in HTMLDialogElement.prototype;
@@ -13,12 +15,24 @@ function isOutsideRect(clientX: number, clientY: number, rect: DOMRect): boolean
   return clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom;
 }
 
-export function TeamModal({ opened, race, onClose }: { opened: boolean; race: boolean; onClose: () => void }) {
+export function TeamModal({
+  opened,
+  race,
+  target,
+  onClose,
+}: {
+  opened: boolean;
+  race?: boolean;
+  target?: "team" | "race" | null;
+  onClose: () => void;
+}) {
+  const isRace = target !== undefined ? target === "race" : Boolean(race);
   const { toggleTeamProvider, openProviders, setRaceProviders, setLeadProvider } = useWorkbench();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const pressedOutsideRef = useRef(false);
   const titleId = useId();
   const idPrefix = useId();
+  useTopModal(opened);
 
   const { providers, teamProviderIds, leadProviderId, raceProviderIds, raceModels } = useWorkbenchState(useShallow((state) => ({
     providers: state.providers,
@@ -41,8 +55,19 @@ export function TeamModal({ opened, race, onClose }: { opened: boolean; race: bo
     () => new Set(resolveTeamProviders(providers, teamProviderIds).map((p) => p.id)),
     [providers, teamProviderIds],
   );
-  const activeTeamIds = race ? new Set(selected.filter((id) => availableStructured.some((p) => p.id === id))) : teamIds;
-  const missing = race && availableStructured.some((p) => activeTeamIds.has(p.id) && !raceModelAvailable(p, models[p.id]));
+  const activeTeamIds = useMemo(
+    () => isRace ? new Set(selected.filter((id) => availableStructured.some((p) => p.id === id))) : teamIds,
+    [isRace, selected, availableStructured, teamIds],
+  );
+  const firstFocusableIndex = useMemo(
+    () => availableStructured.findIndex((provider) => {
+      const inTeam = activeTeamIds.has(provider.id);
+      const locked = isRace ? !inTeam && activeTeamIds.size >= 4 : inTeam && activeTeamIds.size <= 1;
+      return !locked;
+    }),
+    [availableStructured, activeTeamIds, isRace],
+  );
+  const missing = isRace && availableStructured.some((p) => activeTeamIds.has(p.id) && !raceModelAvailable(p, models[p.id]));
   const validRace = !missing && activeTeamIds.size >= 2 && activeTeamIds.size <= 4;
 
   useEffect(() => {
@@ -92,7 +117,9 @@ export function TeamModal({ opened, race, onClose }: { opened: boolean; race: bo
       onPointerUp={handlePointerUp}
     >
       <header className="team-dialog-header">
-        <h1 id={titleId} className="team-dialog-title">{race ? "Участники сравнения" : "Команда моделей"}</h1>
+        <h2 id={titleId} className="team-dialog-title">
+          {isRace ? "Участники сравнения" : "Команда моделей"}
+        </h2>
         <button
           type="button"
           className="team-dialog-close"
@@ -103,53 +130,85 @@ export function TeamModal({ opened, race, onClose }: { opened: boolean; race: bo
         </button>
       </header>
 
-      <form method="dialog" className="team-dialog-form" onSubmit={(event) => {
-        if (!race) return;
-        if (!validRace) { event.preventDefault(); return; }
-        setRaceProviders([...activeTeamIds], models);
-      }}>
+      <form
+        method="dialog"
+        className="team-dialog-form"
+        onSubmit={(event) => {
+          if (!isRace) return;
+          if (!validRace) {
+            event.preventDefault();
+            return;
+          }
+          setRaceProviders([...activeTeamIds], models);
+        }}
+      >
         <p className="team-dialog-hint">
-          {race ? "Выберите от двух до четырёх подключений и по одной модели для каждого. Все получат один запрос."
+          {isRace
+            ? "Выберите от двух до четырёх подключений и по одной модели для каждого. Все получат один запрос."
             : "Ведущая модель отвечает в чате и может обращаться к другим участникам."}
         </p>
         {availableStructured.length === 0 ? (
           <div className="team-dialog-empty">
             <p>Нет подключённых моделей.</p>
+            <button
+              type="button"
+              className="team-dialog-secondary"
+              autoFocus
+              onClick={() => {
+                dialogRef.current?.close();
+                openProviders();
+              }}
+            >
+              <PlugsConnected size={14} aria-hidden="true" />
+              Подключить
+            </button>
           </div>
         ) : (
           <fieldset className="team-roster-fieldset">
-            <legend className="visually-hidden">{race ? "Выбор участников" : "Модели в команде"}</legend>
+            <legend className="visually-hidden">{isRace ? "Выбор участников" : "Модели в команде"}</legend>
             <div className="team-roster-list">
               {availableStructured.map((provider, index) => {
                 const inTeam = activeTeamIds.has(provider.id);
-                const locked = race ? !inTeam && activeTeamIds.size >= 4 : inTeam && activeTeamIds.size <= 1;
+                const locked = isRace ? !inTeam && activeTeamIds.size >= 4 : inTeam && activeTeamIds.size <= 1;
                 const inputId = `${idPrefix}-${provider.id}`;
                 const defaultModel = shortModelName(resolveModel(provider, undefined) ?? provider.defaultModel);
                 const selectedModel = models[provider.id] ?? "";
                 const unavailable = !raceModelAvailable(provider, selectedModel);
                 const choices = [...new Set(provider.models)].filter((item) => raceModelAvailable(provider, item));
-                const chooseModel = race && inTeam && (choices.length > 0 || unavailable);
+                const chooseModel = isRace && inTeam && (choices.length > 0 || unavailable);
                 return (
                   <div key={provider.id} className={`team-roster-row${locked ? " is-locked" : ""}`}>
                     <label htmlFor={inputId} className="team-roster-model">
                       <ProviderIcon providerId={provider.id} size={18} framed={false} />
-                      <span className="team-roster-name">{provider.name}{race && !chooseModel && defaultModel && <small>{defaultModel}</small>}</span>
+                      <span className="team-roster-name">
+                        {provider.name}
+                        {isRace && !chooseModel && defaultModel && <small>{defaultModel}</small>}
+                      </span>
                     </label>
                     {chooseModel && (
-                      <select className="team-roster-select" aria-label={`Модель для ${provider.name}`}
-                        value={selectedModel} title={selectedModel || defaultModel || "Авто"} aria-invalid={unavailable}
+                      <select
+                        className="team-roster-select"
+                        aria-label={`Модель для ${provider.name}`}
+                        value={selectedModel}
+                        title={selectedModel || defaultModel || "Авто"}
+                        aria-invalid={unavailable}
                         onChange={(event) => {
                           const model = event.currentTarget.value;
                           setEdits((prev) => ({ ...prev, [provider.id]: model }));
-                        }}>
+                        }}
+                      >
                         <option value="">{defaultModel ? `Авто · ${defaultModel}` : "Авто"}</option>
                         {unavailable && <option value={selectedModel} disabled>Недоступна · {selectedModel}</option>}
                         {choices.map((model) => <option value={model} key={model}>{model}</option>)}
                       </select>
                     )}
-                    {!race && inTeam && (provider.id === lead?.id
+                    {!isRace && inTeam && (provider.id === lead?.id
                       ? <span className="team-lead">Ведущая</span>
-                      : <button type="button" className="team-lead" onClick={() => setLeadProvider(provider.id)}>Назначить ведущей</button>)}
+                      : (
+                        <button type="button" className="team-lead" onClick={() => setLeadProvider(provider.id)}>
+                          Назначить ведущей
+                        </button>
+                      ))}
                     <input
                       id={inputId}
                       name="teamProviders"
@@ -158,12 +217,15 @@ export function TeamModal({ opened, race, onClose }: { opened: boolean; race: bo
                       className="team-switch"
                       checked={inTeam}
                       disabled={locked}
-                      autoFocus={index === 0}
+                      autoFocus={index === firstFocusableIndex}
                       role={NATIVE_SWITCH_SUPPORTED ? undefined : "switch"}
                       data-switch-fallback={NATIVE_SWITCH_SUPPORTED ? undefined : "true"}
                       {...({ switch: "" } as Record<string, string>)}
                       onChange={() => {
-                        if (!race) { toggleTeamProvider(provider.id); return; }
+                        if (!isRace) {
+                          toggleTeamProvider(provider.id);
+                          return;
+                        }
                         const ids = [...activeTeamIds];
                         setSelection(inTeam ? ids.filter((id) => id !== provider.id) : [...ids, provider.id]);
                       }}
@@ -175,16 +237,31 @@ export function TeamModal({ opened, race, onClose }: { opened: boolean; race: bo
           </fieldset>
         )}
 
-        {missing && <p role="alert" className="team-dialog-hint team-roster-error">Выбранная модель недоступна. Укажите другую или выберите «Авто».</p>}
+        {missing && (
+          <p role="alert" className="team-dialog-hint team-roster-error">
+            Выбранная модель недоступна. Укажите другую или выберите «Авто».
+          </p>
+        )}
         <footer className="team-dialog-footer">
-          <button type="button" className="team-dialog-secondary" onClick={() => {
-            dialogRef.current?.close();
-            openProviders();
-          }}>
-            <PlugsConnected size={15} aria-hidden="true" /> Подключения
+          <button
+            type="button"
+            className="team-dialog-secondary"
+            onClick={() => {
+              dialogRef.current?.close();
+              openProviders();
+            }}
+          >
+            <PlugsConnected size={15} aria-hidden="true" />
+            Подключения
           </button>
-          <button type="submit" value="done" disabled={race && !validRace} className="team-dialog-done">
-            {race ? `Готово · ${activeTeamIds.size}/4` : "Готово"}
+          <button
+            type="submit"
+            value="done"
+            disabled={isRace && !validRace}
+            className="team-dialog-done"
+            autoFocus={availableStructured.length > 0 && firstFocusableIndex === -1}
+          >
+            {isRace ? `Готово · ${activeTeamIds.size}/4` : "Готово"}
           </button>
         </footer>
       </form>

@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Accordion, ActionIcon, Alert, Badge, Box, Button, Code, Divider, Group, Menu, Stack, Text, Title,
+  Accordion, ActionIcon, Alert, Badge, Box, Button, Code, Divider, Group, Menu, Progress, Stack, Text, Title,
 } from "@mantine/core";
 import {
-  ArrowClockwise, ArrowSquareOut, Check, DotsThree, PencilSimple, Plus, TerminalWindow, Trash,
+  ArrowClockwise, ArrowSquareOut, Check, DotsThree, PencilSimple, Plus, SignIn, TerminalWindow, Trash,
 } from "@phosphor-icons/react";
-import type { Provider } from "@ide/protocol";
+import type { CliDoctorEntry, CliDoctorReport, CliQuotaItem, Provider } from "@ide/protocol";
 import { ProviderIcon } from "./components/ProviderIcon";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
 import { resolveLeadProvider } from "./workbenchStore";
@@ -43,6 +43,65 @@ const runtimeAddresses: Readonly<Record<string, string | undefined>> = {
   mlx: "127.0.0.1:8080",
 };
 
+function doctorIdForProvider(providerId: string): string {
+  return providerId === "antigravity" ? "agy" : providerId;
+}
+
+function authBadge(entry: CliDoctorEntry): { label: string; color: string } {
+  if (!entry.installed || entry.authStatus === "not_installed") {
+    return { label: "Не установлен", color: "gray" };
+  }
+  if (entry.id === "ollama") {
+    return entry.authStatus === "authenticated"
+      ? { label: "Запущен", color: "teal" }
+      : { label: "Не запущен", color: "yellow" };
+  }
+  switch (entry.authStatus) {
+    case "authenticated":
+      return { label: "Авторизован", color: "teal" };
+    case "unauthenticated":
+      return { label: "Нужен вход", color: "yellow" };
+    case "limited":
+      return { label: "Лимит", color: "orange" };
+    default:
+      return { label: "Установлен", color: "gray" };
+  }
+}
+
+function quotaColor(pct?: number): string {
+  if (pct === undefined) return "gray";
+  if (pct <= 10) return "red";
+  if (pct <= 35) return "yellow";
+  return "teal";
+}
+
+function formatResetTime(iso?: string): string | undefined {
+  if (!iso) return undefined;
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return undefined;
+  const date = new Date(ts);
+  const now = new Date();
+  const sameDay = date.toDateString() === now.toDateString();
+  const formatted = sameDay
+    ? date.toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })
+    : date.toLocaleString("ru", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return `сброс ${formatted}`;
+}
+
+function compactQuotaBadges(quotas?: CliQuotaItem[]): { label: string; pct: number }[] {
+  if (!quotas?.length) return [];
+  const grouped = new Map<string, number>();
+  for (const item of quotas) {
+    if (item.remainingPct === undefined) continue;
+    const group = item.label.replace(/\s*\([^)]*\)\s*$/, "").trim() || item.label;
+    const prev = grouped.get(group);
+    if (prev === undefined || item.remainingPct < prev) {
+      grouped.set(group, item.remainingPct);
+    }
+  }
+  return Array.from(grouped.entries()).map(([label, pct]) => ({ label, pct }));
+}
+
 function describeProvider(provider: Provider) {
   if (provider.kind === "runtime") {
     if (provider.structured) return `Сервер отвечает · доступно моделей: ${provider.models?.length ?? 0}`;
@@ -52,8 +111,9 @@ function describeProvider(provider: Provider) {
     const command = provider.configuredCommand ?? (provider.id === "antigravity" ? "agy" : provider.id);
     return `Команда ${command} не найдена`;
   }
-  if (provider.structured) return `CLI найден · ${provider.terminal ? "чат и терминал" : "чат"}`;
-  return "CLI найден · только терминал";
+  const prefix = /\bCLI\b/i.test(provider.name) ? "Найден" : "CLI найден";
+  if (provider.structured) return `${prefix} · ${provider.terminal ? "чат и терминал" : "чат"}`;
+  return `${prefix} · только терминал`;
 }
 
 function providerHelp(provider: Provider): string {
@@ -65,8 +125,8 @@ function providerHelp(provider: Provider): string {
       provider.detail === "System or legacy OpenCode configuration is available in the interactive terminal.") {
     return "Текущую конфигурацию поддерживает интерактивный терминал.";
   }
-  if (provider.id === "opencode" && provider.available) return "Сохранённые профили OpenCode доступны в его терминале. Чат Uya использует авторизацию из окружения CLI.";
-  if (provider.id === "kimi" && provider.available) return "Диалог с Kimi Code ведётся в его собственном терминале.";
+  if (provider.id === "opencode" && provider.available) return "OpenCode использует сохранённую авторизацию CLI и работает через ACP в чате и терминале.";
+  if (provider.id === "kimi" && provider.available) return "Kimi Code работает через ACP в чате и доступен в интерактивном терминале.";
   if (provider.id.startsWith("custom-") && !provider.available) return "Проверьте команду или укажите абсолютный путь в настройках этого CLI.";
   if (provider.id.startsWith("custom-") && provider.structuredArgs !== undefined && !provider.structured) {
     return "Структурированный режим недоступен на этом компьютере.";
@@ -75,10 +135,43 @@ function providerHelp(provider: Provider): string {
 }
 
 export function ProviderConnections({ providers, busy, rpcAvailable, onRefresh, onCreate, onEdit, onRemove, onClose }: Props) {
-  const { setLeadProvider, openProviderTerminal, openExternalUrl } = useWorkbench();
+  const { setLeadProvider, openProviderTerminal, openInteractiveTerminal, openExternalUrl } = useWorkbench();
+  const bridge = useWorkbenchState((state) => state.bridge);
   const providersReady = useWorkbenchState((state) => state.providersReady);
   const leadId = useWorkbenchState((state) => state.leadProviderId);
   const [terminalError, setTerminalError] = useState("");
+  const [doctorReport, setDoctorReport] = useState<CliDoctorReport | null>(null);
+  const [doctorBusy, setDoctorBusy] = useState(false);
+  const doctorSeq = useRef(0);
+
+  const runDoctor = useCallback(async () => {
+    if (!bridge || !rpcAvailable) return;
+    const seq = ++doctorSeq.current;
+    setDoctorBusy(true);
+    try {
+      const report = await bridge.rpc("diagnostics.cliDoctor", {});
+      if (doctorSeq.current === seq) setDoctorReport(report);
+    } catch {
+      // Doctor status is supplemental; keep provider list usable on transient errors.
+    } finally {
+      if (doctorSeq.current === seq) setDoctorBusy(false);
+    }
+  }, [bridge, rpcAvailable]);
+
+  useEffect(() => {
+    if (!bridge || !rpcAvailable) return;
+    void runDoctor();
+    return () => { doctorSeq.current += 1; };
+  }, [bridge, rpcAvailable, runDoctor]);
+
+  const doctorById = useMemo(() => {
+    const map = new Map<string, CliDoctorEntry>();
+    for (const entry of doctorReport?.entries ?? []) {
+      map.set(entry.id, entry);
+    }
+    return map;
+  }, [doctorReport]);
+
   const detected = providers.filter((provider) => provider.available);
   const missing = providers.filter((provider) => !provider.available);
   const effectiveLead = resolveLeadProvider(providers, leadId);
@@ -90,6 +183,7 @@ export function ProviderConnections({ providers, busy, rpcAvailable, onRefresh, 
   function refresh() {
     setTerminalError("");
     onRefresh();
+    void runDoctor();
   }
 
   function showTerminal(provider: Provider) {
@@ -97,21 +191,54 @@ export function ProviderConnections({ providers, busy, rpcAvailable, onRefresh, 
     else setTerminalError(`Не удалось открыть ${provider.name}. Обновите список подключений и повторите попытку.`);
   }
 
-  function actions(provider: Provider) {
+  function runLogin(provider: Provider, doctor: CliDoctorEntry) {
+    if (!doctor.loginCommand?.length) return;
+    const [binary, ...args] = doctor.loginCommand;
+    const executable = doctor.command ?? binary;
+    const title = doctor.id === "ollama" ? `${provider.name} · сервер` : `${provider.name} · вход`;
+    if (openInteractiveTerminal(title, [executable, ...args], `login:${doctor.id}`)) {
+      onClose();
+    } else {
+      setTerminalError(`Не удалось запустить терминал для ${provider.name}.`);
+    }
+  }
+
+  function actions(provider: Provider, doctor?: CliDoctorEntry) {
     const current = effectiveLead?.id === provider.id;
     const pinned = current && leadId === provider.id;
     const guide = setupGuides[provider.id];
+    const showLoginButton = Boolean(
+      doctor?.installed && doctor.loginCommand?.length && doctor.authStatus !== "authenticated" && (
+        doctor.authStatus === "unauthenticated"
+        || doctor.authStatus === "limited"
+        || doctor.id === "ollama"
+        || doctor.id === "gemini"
+      ),
+    );
     return (
-      <Group gap={6} px="xs" py={4}>
+      <Group gap={6} px="xs" py={4} wrap="nowrap" style={{ flexShrink: 0 }}>
+        {showLoginButton && doctor && (
+          <Button
+            size="compact-sm"
+            variant={doctor.authStatus === "unauthenticated" ? "filled" : "light"}
+            color={doctor.authStatus === "unauthenticated" ? "ink" : "yellow"}
+            leftSection={<SignIn size={14} />}
+            disabled={disabled}
+            aria-label={doctor.id === "ollama" ? `Запустить ${provider.name}` : `Войти в ${provider.name}`}
+            onClick={() => runLogin(provider, doctor)}
+          >
+            {doctor.id === "ollama" ? "Запустить" : "Войти"}
+          </Button>
+        )}
         {provider.available && provider.structured && (
           pinned ? (
-            <Badge variant="light" color="brand" leftSection={<Check size={12} />} title="Ведущий провайдер в агентском виде">
+            <Badge size="xs" variant="light" color="brand" leftSection={<Check size={12} />} title="Ведущий провайдер в агентском виде">
               Ведущий
             </Badge>
           ) : (
-            <Button size="compact-sm" variant="light" disabled={disabled}
+            <Button size="compact-sm" variant="light" color="ink" disabled={disabled}
               aria-label={`Выбрать ${provider.name} ведущим`} onClick={() => setLeadProvider(provider.id)}>
-              Выбрать ведущим
+              {current ? "Закрепить ведущим" : "Выбрать ведущим"}
             </Button>
           )
         )}
@@ -122,7 +249,7 @@ export function ProviderConnections({ providers, busy, rpcAvailable, onRefresh, 
           </Button>
         )}
         {guide && (!provider.available || (provider.kind === "runtime" && !provider.structured)) && (
-          <Button size="compact-sm" variant="subtle" rightSection={<ArrowSquareOut size={13} />}
+          <Button size="compact-sm" variant="subtle" color="gray" rightSection={<ArrowSquareOut size={13} />}
             aria-label={`Инструкция по подключению ${provider.name}`} onClick={() => void openExternalUrl(guide)}>
             Инструкция
           </Button>
@@ -130,7 +257,7 @@ export function ProviderConnections({ providers, busy, rpcAvailable, onRefresh, 
         {provider.id.startsWith("custom-") && (
           <Menu withinPortal position="bottom-end">
             <Menu.Target>
-              <ActionIcon variant="subtle" disabled={disabled} aria-label={`Настройки ${provider.name}`}>
+              <ActionIcon variant="subtle" color="gray" disabled={disabled} aria-label={`Настройки ${provider.name}`}>
                 <DotsThree size={18} weight="bold" />
               </ActionIcon>
             </Menu.Target>
@@ -145,6 +272,9 @@ export function ProviderConnections({ providers, busy, rpcAvailable, onRefresh, 
   }
 
   function connection(provider: Provider) {
+    const doctor = doctorById.get(doctorIdForProvider(provider.id));
+    const badge = doctor ? authBadge(doctor) : undefined;
+    const compactQuotas = compactQuotaBadges(doctor?.quotas);
     const help = providerHelp(provider);
     const capabilities = [
       provider.supportedModes?.includes("agent") ? "Изменения в проекте" : provider.supportedModes?.includes("read-only") ? "Чтение проекта" : null,
@@ -155,26 +285,86 @@ export function ProviderConnections({ providers, busy, rpcAvailable, onRefresh, 
 
     return (
       <Accordion.Item key={provider.id} value={provider.id}>
-        <Group gap={0} pe={4}>
-          <Accordion.Control icon={<ProviderIcon providerId={provider.id} size={20} />}
-            aria-label={`Подробности подключения ${provider.name}`}>
-            <Text span display="block" size="sm" fw={600}>{provider.name}</Text>
-            <Text span display="block" size="xs" c="dimmed">
-              {describeProvider(provider)}
-              {effectiveLead?.id === provider.id && leadId !== provider.id && " · ведущий по умолчанию"}
-            </Text>
+        <Group gap={0} pe={4} align="center">
+          <Accordion.Control aria-label={`Подробности подключения ${provider.name}`}>
+            <Group gap="sm" wrap="nowrap" align="center" style={{ minWidth: 0 }}>
+              <ProviderIcon providerId={provider.id} size={20} />
+              <Box style={{ minWidth: 0, flex: 1 }}>
+                <Group gap={6} wrap="wrap" align="center" style={{ minWidth: 0 }}>
+                  <Text span size="sm" fw={600}>{provider.name}</Text>
+                  {doctor?.version && (
+                    <Badge size="xs" variant="outline" color="gray" ff="monospace">v{doctor.version}</Badge>
+                  )}
+                  {badge && (
+                    <Badge size="xs" variant="light" color={badge.color}>{badge.label}</Badge>
+                  )}
+                  {compactQuotas.length > 0 && (
+                    <Badge
+                      size="xs"
+                      variant="light"
+                      color={quotaColor(Math.min(...compactQuotas.map((item) => item.pct)))}
+                      ff="monospace"
+                    >
+                      {compactQuotas.map((item) => `${item.label} ${item.pct}%`).join(" · ")}
+                    </Badge>
+                  )}
+                </Group>
+                <Text span display="block" size="xs" c="dimmed">
+                  {doctor?.account ? `${doctor.account} · ` : ""}{describeProvider(provider)}
+                  {effectiveLead?.id === provider.id && leadId !== provider.id && " · ведущий по умолчанию"}
+                </Text>
+              </Box>
+            </Group>
           </Accordion.Control>
-          {actions(provider)}
+          {actions(provider, doctor)}
         </Group>
         <Accordion.Panel>
           <Stack gap="xs">
+            {doctor?.detail && (
+              <Group justify="space-between" gap="xs" wrap="wrap">
+                <Text size="sm">{doctor.detail}</Text>
+                {doctor.installed && doctor.loginCommand?.length && (
+                  <Button
+                    size="compact-xs"
+                    variant="subtle"
+                    color="gray"
+                    leftSection={<SignIn size={13} />}
+                    disabled={disabled}
+                    onClick={() => runLogin(provider, doctor)}
+                  >
+                    {doctor.id === "ollama" ? "Запустить сервер" : "Войти / сменить аккаунт"}
+                  </Button>
+                )}
+              </Group>
+            )}
+            {doctor?.quotas && doctor.quotas.length > 0 && (
+              <Stack gap={6}>
+                <Text size="xs" fw={600} c="dimmed">Квоты</Text>
+                {doctor.quotas.map((quota) => {
+                  const resetLabel = formatResetTime(quota.resetAt);
+                  return (
+                    <Stack key={quota.label} gap={3}>
+                      <Group justify="space-between" gap="xs" wrap="nowrap">
+                        <Text size="xs">{quota.label}{resetLabel ? ` · ${resetLabel}` : ""}</Text>
+                        <Text size="xs" fw={600} ff="monospace">
+                          {quota.remainingPct !== undefined ? `${quota.remainingPct}%` : "—"}
+                        </Text>
+                      </Group>
+                      {quota.remainingPct !== undefined && (
+                        <Progress value={quota.remainingPct} color={quotaColor(quota.remainingPct)} size="sm" radius="sm" />
+                      )}
+                    </Stack>
+                  );
+                })}
+              </Stack>
+            )}
             {provider.command && (
               <Text size="sm">Исполняемый файл · <Code style={{ overflowWrap: "anywhere" }}>{provider.command}</Code></Text>
             )}
             {provider.defaultModel && <Text size="sm">Модель по умолчанию · {provider.defaultModel}</Text>}
-            {capabilities.length > 0 && <Group gap={5}>{capabilities.map((label) => <Badge key={label} variant="light" color="gray" size="sm">{label}</Badge>)}</Group>}
+            {capabilities.length > 0 && <Group gap={5}>{capabilities.map((label) => <Badge key={label} variant="light" color="gray" size="xs">{label}</Badge>)}</Group>}
             {help && <Text size="sm" c="dimmed">{help}</Text>}
-            {!provider.command && !provider.defaultModel && !capabilities.length && !help && (
+            {!provider.command && !provider.defaultModel && !capabilities.length && !help && !doctor?.detail && (
               <Text size="sm" c="dimmed">{provider.models?.join(", ") || describeProvider(provider)}</Text>
             )}
           </Stack>
@@ -186,13 +376,13 @@ export function ProviderConnections({ providers, busy, rpcAvailable, onRefresh, 
   return (
     <Stack gap="md">
       <Text size="sm" c="dimmed">
-        Uya находит установленные CLI и локальные модели. Для входа в аккаунт откройте терминал нужного CLI.
+        Uya находит установленные CLI, проверяет статус авторизации и живые квоты. Для входа в аккаунт нажмите «Войти» или откройте терминал CLI.
       </Text>
       <Group gap="xs">
-        <Button variant="default" leftSection={<ArrowClockwise size={15} />} disabled={disabled} onClick={refresh}>
-          Обновить список
+        <Button variant="default" leftSection={<ArrowClockwise size={15} />} loading={busy || doctorBusy} disabled={!rpcAvailable} onClick={refresh}>
+          Проверить подключения
         </Button>
-        <Button variant="light" leftSection={<Plus size={15} />} disabled={disabled} onClick={onCreate}>
+        <Button color="ink" leftSection={<Plus size={15} />} disabled={disabled} onClick={onCreate}>
           Добавить свой CLI
         </Button>
       </Group>
@@ -207,7 +397,7 @@ export function ProviderConnections({ providers, busy, rpcAvailable, onRefresh, 
       {detected.length > 0 ? (
         <Stack component="section" gap="xs" aria-label="Обнаруженные подключения">
           <Title order={3} size="h5">На этом компьютере</Title>
-          <Accordion multiple variant="separated" radius="md" order={4}
+          <Accordion multiple variant="separated" chevronPosition="left" radius="md" order={4}
             styles={{ itemTitle: { flex: "1 1 13rem", minWidth: 0 }, label: { overflowWrap: "anywhere" } }}>
             {detected.map(connection)}
           </Accordion>
@@ -220,32 +410,36 @@ export function ProviderConnections({ providers, busy, rpcAvailable, onRefresh, 
             : "На этом компьютере пока не найдены CLI и серверы с моделями."}</Text>
       )}
       {missing.length > 0 && (
-        <Accordion variant="contained" order={3} defaultValue={detected.length ? null : "catalog"}>
+        <Accordion variant="separated" radius="md" order={3} defaultValue={detected.length ? null : "catalog"}>
           <Accordion.Item value="catalog">
             <Accordion.Control aria-label={`Доступно для подключения (${missing.length})`}>
               <Group component="span" gap="xs">
                 <Text span size="sm" fw={600}>Доступно для подключения</Text>
-                <Badge color="gray" variant="light" size="sm">{missing.length}</Badge>
+                <Badge color="gray" variant="light" size="xs">{missing.length}</Badge>
               </Group>
             </Accordion.Control>
             <Accordion.Panel>
               <Stack gap="sm">
                 <Text size="sm" c="dimmed">Для Claude Code и Codex нужен соответствующий CLI. После установки или запуска сервера с локальной моделью обновите список.</Text>
                 {missing.map((provider) => {
+                  const doctor = doctorById.get(doctorIdForProvider(provider.id));
                   const help = providerHelp(provider);
                   return (
                     <Stack key={provider.id} gap="xs">
                       <Divider />
-                      <Group gap="xs" justify="space-between">
+                      <Group gap="xs" justify="space-between" align="center">
                         <Group gap="xs" wrap="nowrap" style={{ flex: "1 1 13rem", minWidth: 0 }}>
                           <ProviderIcon providerId={provider.id} size={20} />
                           <Box style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-                            <Text size="sm" fw={600}>{provider.name}</Text>
+                            <Group gap={6} wrap="wrap">
+                              <Text size="sm" fw={600}>{provider.name}</Text>
+                              <Badge size="xs" variant="light" color="gray">Не установлен</Badge>
+                            </Group>
                             <Text size="xs" c="dimmed">{describeProvider(provider)}</Text>
                             {help && <Text size="xs" c="dimmed">{help}</Text>}
                           </Box>
                         </Group>
-                        {actions(provider)}
+                        {actions(provider, doctor)}
                       </Group>
                     </Stack>
                   );

@@ -1,4 +1,4 @@
-import { Badge, Button, DataList, Fieldset, Group, Select, Stack, Switch, Text } from "@mantine/core";
+import { Badge, Button, Divider, Fieldset, Group, Select, Stack, Switch, Text } from "@mantine/core";
 import { FolderOpen, TerminalWindow } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
 import { CHAT_MODE_META, useChatModes } from "./components/AccessModePicker";
@@ -59,6 +59,7 @@ export function ProjectAccessSettings({ onClose }: { onClose: () => void }) {
           </Group>
           {workspace && (
             <Switch
+              color="ink"
               label="Добавлять инструкции проекта к запросам"
               description={projectRules.length
                 ? projectRules.map((rule) => rule.path).join(", ")
@@ -97,18 +98,19 @@ export function ProjectAccessSettings({ onClose }: { onClose: () => void }) {
         )}
         {targets.length > 0 ? (
           <Fieldset legend={effectiveAccessLabel} radius="md">
-            <DataList withDivider size="sm" gap="xs" labelWidth="45%">
-              {targets.map((item) => (
-                <DataList.Item key={item.id}>
-                  <DataList.ItemLabel>{item.name}</DataList.ItemLabel>
-                  <DataList.ItemValue>
-                    <Badge color="gray" variant="light">
-                      {CHAT_MODE_META[modeForRun(resolveAccessMode(item, requested, !!workspace), policy, current === "plan")].label}
+            <Stack gap={8}>
+              {targets.map((item, idx) => (
+                <Stack key={item.id} gap={8}>
+                  {idx > 0 && <Divider />}
+                  <Group justify="space-between" align="center" gap="xs" wrap="nowrap">
+                    <Text size="sm" c="dimmed">{item.name}</Text>
+                    <Badge size="xs" color="gray" variant="light">
+                      {CHAT_MODE_META[modeForRun(resolveAccessMode(item, requested, Boolean(workspace)), policy, current === "plan")].label}
                     </Badge>
-                  </DataList.ItemValue>
-                </DataList.Item>
+                  </Group>
+                </Stack>
               ))}
-            </DataList>
+            </Stack>
           </Fieldset>
         ) : classic ? (
           <Text size="xs" c="dimmed">Выберите панель с моделью в режиме чата, чтобы настроить её доступ.</Text>

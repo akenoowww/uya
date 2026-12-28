@@ -8,14 +8,25 @@ import { isEnterSubmit, shortcutKey } from "./shortcuts";
 import { taskChatText, taskTextFields } from "./studio/taskText";
 import { readConversationMarkdown } from "./conversationMarkdown";
 import { activityAlerts } from "./studio/runtime";
+import { reviewExit, updateBlocker } from "./exitReview";
 import type { Bridge } from "./bridge";
-import { createWorkbench } from "./workbench";
+import { createWorkbench, type ProjectConfirmRequest } from "./workbench";
+import { layoutForStorage } from "./dockLayout";
+import type { SerializedDockview } from "dockview-react";
+import {
+  formatBytesCompact, formatCacheHitPct, formatCostUsd, formatRelativeAge,
+} from "./formatters";
+import { groupRunEvents, pendingApprovalsForRun } from "./runEvents";
 import { matchSlashSuggestions, parseSlashInvocation } from "./slashCommands";
 import { clearTerminalSession, readLatestTerminalOutput, recordTerminalOutput, stripAnsi } from "./terminalBuffer";
+import { buildHandoffBrief, formatConversationMarkdown, redactSecrets } from "./threadExport";
 import {
-  conversationKey, draftTitle, estimateContextBudget, formatDurationCompact, isSubagentRunForConversation, paneDisplayTitle,
-  resolveRaceProviders, switchAgentDraft, visibleSidebarChats,
-  resolveAccessMode, resolveLeadProvider, resolveModel, routingTargets, sortSidebarProjects, workspaceLabel,
+  clampAgentSidebarWidth, computeThreadAttentionState, conversationKey, draftTitle, enqueuePromptInMap,
+  estimateContextBudget, formatDurationCompact, isImeComposing, isSubagentRunForConversation,
+  nextAccessMode, paneDisplayTitle, popLastQueuedPromptInMap, removeQueuedPromptInMap,
+  resolveAccessMode, resolveLeadProvider, resolveModel, resolveRaceProviders, routingTargets,
+  shiftQueuedPromptInMap, sortSidebarProjects, switchAgentDraft, togglePinnedKey,
+  updateQueuedPromptInMap, visibleSidebarChats, workspaceLabel,
 } from "./workbenchStore";
 import type { DockSnapshot } from "./workbenchStore";
 
@@ -66,6 +77,46 @@ test("studio opens globally before project selection, then targets tasks without
   expect(workbench.store.getState().studioPage).toBe("memory");
   workbench.closeStudio();
   expect(workbench.store.getState()).toMatchObject({ studioPage: null, composer: "unfinished" });
+});
+
+test("agent run history keeps the board, active conversation and draft in place", async () => {
+  const workbench = createWorkbench();
+  workbench.store.setState({
+    bridge: {} as Bridge, uiMode: "agent", workspace: { path: "/app", name: "app" },
+    activeConversationId: "chat", composer: "not sent", contextPaths: ["main.ts"],
+  });
+  workbench.openStudio();
+  await workbench.openHistory("task-run");
+  expect(workbench.store.getState()).toMatchObject({
+    historyRunId: "task-run", studioPage: "tasks", uiMode: "agent",
+    activeConversationId: "chat", composer: "not sent", contextPaths: ["main.ts"],
+  });
+});
+
+test("restart checks the core for hidden work and rechecks drafts after the reply", async () => {
+  const { store } = createWorkbench();
+  const activity = { running: true, writing: false };
+  const bridge = { rpc: async (method: string) => { expect(method).toBe("app.activity"); return activity; } } as Bridge;
+  store.setState({ bridge });
+  expect(updateBlocker(await reviewExit(store))).toContain("агентов");
+  activity.running = false;
+  activity.writing = true;
+  expect(updateBlocker(await reviewExit(store))).toContain("операции");
+  activity.writing = false;
+  const pending = reviewExit(store);
+  store.setState({ studioDirty: true });
+  expect(updateBlocker(await pending)).toContain("черновиками");
+  store.setState({ studioDirty: false, composer: "unsent" });
+  expect((await reviewExit(store)).drafts).toBeTrue();
+  store.setState({ composer: "", dirtyPatches: new Map([["open-patch", { mode: "apply", path: "test" }]]) });
+  expect((await reviewExit(store)).drafts).toBeTrue();
+  store.setState({ dirtyPatches: new Map(), terminalSessions: [{ id: "shell", title: "Shell", cwd: null }] });
+  const idle = await reviewExit(store);
+  expect(idle.terminals).toBeTrue();
+  expect(updateBlocker(idle)).toBeNull(); // the native updater handles terminal consent
+  const reconnecting = reviewExit(store);
+  store.setState({ bridge: null });
+  expect(updateBlocker(await reconnecting)).toContain("подключение");
 });
 
 test("studio alerts have stable keys without prompt, command or path content", () => {
@@ -699,9 +750,96 @@ test("resolveAccessMode respects agent and read-only modes with or without a wor
   expect(parseAccessModeArg("invalid")).toBeUndefined();
 });
 
-test("formatDurationCompact formats sub-second ms and multi-second durations cleanly", () => {
-  expect(formatDurationCompact(420)).toBe("420 ms");
-  expect(formatDurationCompact(6686)).toBe("6.7 s");
+test("formatDurationCompact formats sub-second ms, seconds, and minutes in RU cleanly", () => {
+  expect(formatDurationCompact(420)).toBe("420 мс");
+  expect(formatDurationCompact(6686)).toBe("6.7 с");
+  expect(formatDurationCompact(65_000)).toBe("1 м 5 с");
+  expect(formatDurationCompact(120_000)).toBe("2 м");
+});
+
+test("shared formatters produce consistent cost, bytes, relative age, and cache hit strings", () => {
+  expect(formatCostUsd(0.0042)).toBe("$0.0042");
+  expect(formatCostUsd(0.12)).toBe("$0.12");
+  expect(formatCostUsd(1.25)).toBe("$1.25");
+  expect(formatBytesCompact(512)).toBe("512 Б");
+  expect(formatBytesCompact(2048)).toBe("2.0 КБ");
+  expect(formatBytesCompact(2.5 * 1024 * 1024)).toBe("2.5 МБ");
+  const now = 1_700_000_000_000;
+  expect(formatRelativeAge(now - 10_000, now)).toBe("сейчас");
+  expect(formatRelativeAge(now - 5 * 60_000, now)).toBe("5 мин");
+  expect(formatRelativeAge(now - 2 * 3_600_000, now)).toBe("2 ч");
+  expect(formatRelativeAge(now - 3 * 86_400_000, now)).toBe("3 д");
+  expect(formatRelativeAge(now - 35 * 86_400_000, now)).toBe("1 мес");
+  expect(formatCacheHitPct(50, 100)).toBe("50%");
+  expect(formatCacheHitPct(0, 100)).toBeNull();
+  expect(formatCacheHitPct(10, 0)).toBeNull();
+});
+
+test("reviewExit ignores stale classic terminal dock panes in agent mode and tracks classic terminal panels", async () => {
+  const { store } = createWorkbench();
+  const bridge = { rpc: async () => ({ running: false, writing: false }) } as unknown as Bridge;
+  store.setState({
+    bridge,
+    uiMode: "agent",
+    terminalSessions: [],
+    dock: {
+      chatPanes: [{ id: "run-1", config: { mode: "terminal" } }],
+      hasTerminalTool: true,
+    },
+  });
+  expect((await reviewExit(store)).terminals).toBeFalse();
+
+  store.setState({ terminalSessions: [{ id: "shell", title: "Оболочка", cwd: null }] });
+  expect((await reviewExit(store)).terminals).toBeTrue();
+
+  store.setState({ uiMode: "classic", terminalSessions: [] });
+  expect((await reviewExit(store)).terminals).toBeTrue();
+
+  store.setState({
+    dock: {
+      chatPanes: [{ id: "run-1", config: { mode: "structured" } }],
+      hasTerminalTool: true,
+    },
+  });
+  expect((await reviewExit(store)).terminals).toBeTrue();
+
+  store.setState({
+    dock: {
+      chatPanes: [{ id: "run-1", config: { mode: "structured" } }],
+      hasTerminalTool: false,
+    },
+  });
+  expect((await reviewExit(store)).terminals).toBeFalse();
+});
+
+test("isImeComposing detects direct, nativeEvent, and keyCode 229 IME states", () => {
+  expect(isImeComposing({ keyCode: 13, nativeEvent: { isComposing: false } })).toBe(false);
+  expect(isImeComposing({ isComposing: true })).toBe(true);
+  expect(isImeComposing({ nativeEvent: { isComposing: true } })).toBe(true);
+  expect(isImeComposing({ keyCode: 229 })).toBe(true);
+  expect(isImeComposing({ nativeEvent: { keyCode: 229 } })).toBe(true);
+});
+
+test("runEvents groups consecutive text/tool/synapse events and extracts unresolved approvals", () => {
+  const approval = {
+    requestId: "req-2", runId: "r1", toolName: "shell", toolKind: "shell" as const,
+    title: "Run tests", command: "bun test", options: [], createdAt: 1,
+  };
+  const events: RunDetail["events"] = [
+    { runId: "r1", seq: 1, type: "text", text: "Hello " },
+    { runId: "r1", seq: 2, type: "text", text: "world" },
+    { runId: "r1", seq: 3, type: "tool", text: "ls", meta: { id: "t1", name: "shell", kind: "shell", status: "running" } },
+    { runId: "r1", seq: 4, type: "tool", text: "ls output", meta: { id: "t1", name: "shell", kind: "shell", status: "done" } },
+    { runId: "r1", seq: 5, type: "approval_request", request: { ...approval, requestId: "req-1" } },
+    { runId: "r1", seq: 6, type: "approval_resolved", requestId: "req-1", decision: "allow_once" },
+    { runId: "r1", seq: 7, type: "approval_request", request: approval },
+  ];
+  const grouped = groupRunEvents(events);
+  expect(grouped).toHaveLength(2);
+  expect(grouped[0]).toEqual({ seq: 1, type: "text", text: "Hello world" });
+  expect(grouped[1]).toMatchObject({ seq: 3, type: "tool", text: "ls output", meta: { id: "t1", status: "done" } });
+  expect(pendingApprovalsForRun(events, "running")).toEqual([approval]);
+  expect(pendingApprovalsForRun(events, "succeeded")).toEqual([]);
 });
 
 test("v0.4.0 slash commands parse cleanly", () => {
@@ -820,16 +958,167 @@ test("attachment and work-mode slash commands parse cleanly", () => {
   });
 });
 
-test("changing chats clears attached native files", async () => {
+test("clicking the current thread retains its draft and switching chats clears it only on consent", async () => {
   const workbench = createWorkbench();
   const file = { id: "archive", name: "sample.zip", path: "/fixture/sample.zip", bytes: 64 };
   const bridge = { rpc: async () => [] } as unknown as Bridge;
-  workbench.store.setState({ bridge, fileAttachments: [file] });
-  await workbench.openThread({
+  const requests: ProjectConfirmRequest[] = [];
+  workbench.projectConfirm.current = (request) => requests.push(request);
+  const initial = { activeConversationId: "original", composer: "pending", contextPaths: ["main.ts"], fileAttachments: [file] };
+  workbench.store.setState({ bridge, ...initial });
+  const target = {
     id: "another-chat", title: "Another chat", providerId: "fixture", workspacePath: null,
-    lastRunAt: 0, lastStatus: "succeeded", turnCount: 1,
+    lastRunAt: 0, lastStatus: "succeeded" as const, turnCount: 1,
+  };
+  await workbench.openThread({ ...target, id: "original" });
+  expect(requests).toHaveLength(0);
+  expect(workbench.store.getState()).toMatchObject(initial);
+  await workbench.openThread(target);
+  expect(requests).toHaveLength(1);
+  expect(workbench.store.getState()).toMatchObject(initial);
+  requests[0]!.onConfirm();
+  expect(workbench.store.getState()).toMatchObject({
+    activeConversationId: target.id, composer: "", contextPaths: [], fileAttachments: [],
   });
-  expect(workbench.store.getState().fileAttachments).toEqual([]);
+});
+
+test("a project switch protects hidden split drafts, patch edits and templates together, then resets project state", async () => {
+  const { workbench, requests } = workbenchWithRunRecorder();
+  const previous = workbench.store.getState().bridge!;
+  const confirmations: ProjectConfirmRequest[] = [];
+  workbench.projectConfirm.current = (request) => confirmations.push(request);
+  const bridge = {
+    ...previous, prepareRecentFolder: async (path: string) => path,
+    activateFolder: async () => {}, listRecentFolders: async () => [],
+    rpc: async (method: string, params: { path?: string }) => {
+      if (method === "workspace.open") return { name: "B", path: params.path };
+      if (method === "runs.start") return previous.rpc("runs.start", params as RunInput);
+      return [];
+    },
+  } as unknown as Bridge;
+  workbench.store.setState({
+    bridge, workspace: { name: "A", path: "/A" }, providers: [claude, codex],
+    paneDrafts: { pane: "unsent" }, panePromptHistory: { pane: ["old"] }, agentPromptHistory: ["old"],
+    lastBroadcastRunIds: ["A1", "A2"], lastBroadcastGroupId: "old", raceRunIds: ["A1", "A2"],
+    editorDrafts: new Map([["file", { baseline: { path: "file", text: "", revision: "old" }, text: "draft", view: null }]]),
+    dirtyPatches: new Map([["diff", { mode: "apply", path: "main.ts" }]]),
+    promptDirty: true, pendingPatches: new Set(["diff"]),
+    gitBranch: "old", gitChangeCount: 1, verifyPresets: [{ id: "test", command: "old", label: "Check", source: "fixture" }],
+  });
+  await workbench.pickProject(false, "/B");
+  expect(confirmations).toHaveLength(0);
+  expect(workbench.store.getState().workspace?.path).toBe("/A");
+  workbench.store.setState({ pendingPatches: new Set() });
+  await workbench.pickProject(false, "/B");
+  expect(confirmations).toHaveLength(1);
+  expect(confirmations[0]!.description).toMatch(/редакторе.*патчах.*шаблоне.*черновики/);
+  expect(workbench.store.getState().paneDrafts.pane).toBe("unsent");
+  await confirmations[0]!.onConfirm();
+  expect(workbench.store.getState()).toMatchObject({
+    workspace: { path: "/B" }, paneDrafts: {}, panePromptHistory: {}, agentPromptHistory: [],
+    lastBroadcastRunIds: [], lastBroadcastGroupId: null, raceRunIds: [], verifyPresets: [],
+    gitBranch: null, gitChangeCount: 0,
+  });
+  expect(workbench.store.getState().dirtyPatches.size).toBe(0);
+  expect(workbench.store.getState().editorDrafts.size).toBe(0);
+  await workbench.runJudge({ providerId: "claude", preset: "review" });
+  expect(requests).toHaveLength(0);
+});
+
+test("layout changes protect shared context and preserve drafts belonging to classic splits", () => {
+  const { store, projectConfirm, setUiMode } = createWorkbench();
+  const requests: ProjectConfirmRequest[] = [];
+  projectConfirm.current = (request) => requests.push(request);
+  store.setState({
+    uiMode: "classic", composer: "broadcast", paneDrafts: { one: "split draft" },
+    attachments: [{ path: "@git-diff", text: "unsent" }],
+  });
+  setUiMode("agent");
+  expect(store.getState().uiMode).toBe("classic");
+  expect(store.getState().attachments).toHaveLength(1);
+  requests[0]!.onConfirm();
+  expect(store.getState()).toMatchObject({ uiMode: "agent", composer: "", attachments: [], paneDrafts: { one: "split draft" } });
+});
+
+test("late verify and git responses never attach to another project or split", async () => {
+  const workbench = createWorkbench();
+  const { store } = workbench;
+  let finish!: (value: unknown) => void;
+  const bridge = { rpc: async () => new Promise((resolve) => { finish = resolve; }) } as Bridge;
+  const root = { name: "A", path: "/A" };
+  store.setState({ bridge, workspace: root });
+  const starting = workbench.core.startVerify("test");
+  store.setState({ workspace: { name: "B", path: "/B" } });
+  finish({ id: "v1", workspacePath: "/A", status: "failed", output: "from A" });
+  await starting;
+  expect(store.getState().activeVerify).toBeNull();
+  const dock = { chatPanes: ["one", "two"].map((id) => ({ id, config: { conversationId: id } })), activePaneId: "one" };
+  store.setState({ uiMode: "classic", dock });
+  const attaching = workbench.attachGitDiff();
+  store.setState({ dock: { ...dock, activePaneId: "two" } });
+  finish({ diff: "from split one" });
+  await attaching;
+  expect(store.getState().attachments).toEqual([]);
+});
+
+test("a failed start cannot restore a previous thread's prompt into the next chat", async () => {
+  const workbench = createWorkbench();
+  let fail!: (reason: Error) => void;
+  const bridge = { rpc: async () => new Promise((_, reject) => { fail = reject; }) } as Bridge;
+  const { store } = workbench;
+  store.setState({ bridge, providers: [claude], activeConversationId: "A", composer: "draft A" });
+  const pending = workbench.sendAgentMessage();
+  expect(store.getState().submitting).toBeTrue();
+  workbench.startNewThread();
+  expect(store.getState().activeConversationId).toBe("A");
+  store.setState({ activeConversationId: "B", error: "" });
+  fail(new Error("not started"));
+  await pending;
+  expect(store.getState()).toMatchObject({ composer: "", error: "", submitting: false });
+});
+
+test("disabling project instructions excludes project memory even when no instructions were detected", async () => {
+  const { workbench, requests } = workbenchWithRunRecorder();
+  workbench.store.setState({
+    workspace: { name: "A", path: "/A" }, providers: [claude], composer: "question",
+    projectRules: [], includeProjectRules: false,
+  });
+  await workbench.sendAgentMessage();
+  expect(requests[0]?.includeProjectRules).toBe(false);
+});
+
+test("history learns its workspace from a same-sequence snapshot and retains it across streamed events", () => {
+  const { store, core } = createWorkbench();
+  const run = { id: "run", providerId: "test", prompt: "test", startedAt: 0, status: "running" as const };
+  core.recordDetail({ run, events: [] });
+  core.recordDetail({ run, events: [], workspacePath: "/A" });
+  expect(store.getState().details.run.workspacePath).toBe("/A");
+  const commands: string[] = [];
+  core.setUiCommandHandler((command) => commands.push(command.action));
+  const event = { runId: run.id, seq: 1, type: "ui_command" as const, command: { action: "open_file" as const, path: "a" } };
+  store.setState({ workspace: { name: "B", path: "/B" } });
+  core.recordDetail({ run, events: [event] });
+  expect(store.getState().details.run.workspacePath).toBe("/A");
+  expect(commands).toEqual([]);
+  store.setState({ workspace: { name: "A", path: "/A" } });
+  core.recordDetail({ run, events: [event, { ...event, seq: 2 }] });
+  expect(commands).toEqual(["open_file"]);
+});
+
+test("cached classic layout omits transient patch panels and their contents without mutating live tabs", () => {
+  const id = "diff:apply:1:a";
+  const group = { id: "g", views: [id, "run-1"], activeView: id };
+  const layout = {
+    panels: { "run-1": { id: "run-1" }, [id]: { id, params: { diffTarget: { proposedCode: "unsaved code" } } } },
+    grid: { root: { type: "branch", data: [{ type: "leaf", data: group }] } },
+    floatingGroups: [{ data: { id: "floating", views: [id] } }],
+  } as unknown as SerializedDockview;
+  const saved = layoutForStorage(layout);
+  expect(JSON.stringify(saved)).not.toMatch(/diff:apply|unsaved code/);
+  expect(saved.grid.root.data).toEqual([{ type: "leaf", data: { id: "g", views: ["run-1"], activeView: "run-1" } }]);
+  expect(saved.floatingGroups).toEqual([]);
+  expect(layout.panels[id]).toBeDefined();
+  expect(group.activeView).toBe(id);
 });
 
 test.each(["native", "core", "lost reply"] as const)("closing a project handles %s failure without granting access again", async (failure) => {
@@ -863,7 +1152,7 @@ test.each(["native", "core", "lost reply"] as const)("closing a project handles 
   const frame = globalThis.requestAnimationFrame;
   globalThis.requestAnimationFrame = () => 0;
   try {
-    await workbench.closeProject();
+    await workbench.closeProject(true);
     expect(calls).toEqual(failure === "native" ? ["deactivate"] : [...closeOrder, "workspace.close"]);
     if (failure !== "lost reply") {
       const error = failure === "core" ? "close failed Повторите закрытие или откройте папку заново." : "close failed";
@@ -872,7 +1161,7 @@ test.each(["native", "core", "lost reply"] as const)("closing a project handles 
       expect(coreActive).toBe(true);
       calls.length = 0;
       manualRetry = true;
-      await workbench.closeProject();
+      await workbench.closeProject(true);
       expect(calls).toEqual(closeOrder);
     }
     expect(nativeActive).toBe(false);
@@ -1023,4 +1312,370 @@ test("the agent remembers access per folder and keeps legacy restrictions until 
     if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
+});
+
+test("promptQueue pure helpers enqueue, update, remove, pop, and shift per conversation key", () => {
+  const keyA = conversationKey("/app", "conv-a");
+  const keyB = conversationKey("/app", "conv-b");
+
+  const empty = enqueuePromptInMap({}, keyA, "   ");
+  expect(empty.item).toBeNull();
+  expect(empty.nextMap).toEqual({});
+
+  const first = enqueuePromptInMap({}, keyA, "  First follow-up  ", "q1", 100);
+  expect(first.item).toEqual({ id: "q1", text: "First follow-up", createdAt: 100 });
+  const second = enqueuePromptInMap(first.nextMap, keyA, "Second follow-up", "q2", 200);
+  const other = enqueuePromptInMap(second.nextMap, keyB, "Other chat", "q3", 300);
+
+  const updated = updateQueuedPromptInMap(other.nextMap, keyA, "q2", "Edited second");
+  expect(updated[keyA]?.map((item) => item.text)).toEqual(["First follow-up", "Edited second"]);
+
+  const popped = popLastQueuedPromptInMap(updated, keyA);
+  expect(popped.popped?.text).toBe("Edited second");
+  expect(popped.nextMap[keyA]?.map((item) => item.id)).toEqual(["q1"]);
+
+  const shifted = shiftQueuedPromptInMap(popped.nextMap, keyA);
+  expect(shifted.shifted?.id).toBe("q1");
+  expect(shifted.nextMap[keyA]).toBeUndefined();
+  expect(shifted.nextMap[keyB]?.map((item) => item.id)).toEqual(["q3"]);
+
+  const removed = removeQueuedPromptInMap(shifted.nextMap, keyB, "q3");
+  expect(removed).toEqual({});
+});
+
+test("promptQueue auto-dispatches on succeeded run, preserves queue on cancelled/failed, and interrupts on sendNow", async () => {
+  const workbench = createWorkbench();
+  const started: RunInput[] = [];
+  const cancelled: string[] = [];
+  const bridge = {
+    rpc: async (method: string, params: Record<string, unknown>) => {
+      if (method === "runs.start") {
+        const input = params as unknown as RunInput;
+        started.push(input);
+        return {
+          id: `run-auto-${started.length}`,
+          conversationId: input.conversationId,
+          providerId: input.providerId ?? "claude",
+          prompt: input.prompt,
+          status: "running",
+          startedAt: 2000 + started.length,
+        } satisfies RunSummary;
+      }
+      if (method === "runs.cancel") {
+        cancelled.push(String(params.id));
+        return null;
+      }
+      if (method === "runs.list" || method === "runs.conversations") return [];
+      if (method === "runs.get") {
+        return {
+          run: { id: String(params.id), providerId: "claude", prompt: "", status: "running", startedAt: 2000 },
+          events: [],
+        };
+      }
+      return null;
+    },
+    subscribe: () => () => {},
+  } as unknown as Bridge;
+
+  const convId = "conv-queue";
+  const key = conversationKey("/app", convId);
+  const runningRun: RunSummary = {
+    id: "run-1",
+    conversationId: convId,
+    providerId: "claude",
+    prompt: "Initial task",
+    status: "running",
+    startedAt: 1000,
+  };
+  workbench.store.setState({
+    bridge,
+    uiMode: "agent",
+    workMode: "team",
+    workspace: { name: "app", path: "/app" },
+    providers: [claude, codex],
+    leadProviderId: claude.id,
+    activeConversationId: convId,
+    details: { "run-1": { run: runningRun, events: [], workspacePath: "/app" } },
+    paneRuns: { [key]: ["run-1"] },
+  });
+
+  const q1 = workbench.enqueuePrompt("Follow-up one");
+  const q2 = workbench.enqueuePrompt("Follow-up two");
+  expect(q1).not.toBeNull();
+  expect(q2).not.toBeNull();
+  expect(workbench.store.getState().promptQueue[key]).toHaveLength(2);
+  expect(workbench.store.getState().toasts.at(-1)?.message).toBe("Добавлено в очередь");
+
+  // Transition to cancelled must preserve the queue without dispatching.
+  workbench.core.recordDetail({
+    run: { ...runningRun, status: "cancelled", finishedAt: 1200 },
+    events: [{ runId: "run-1", seq: 1, type: "status", run: { ...runningRun, status: "cancelled" } }],
+    workspacePath: "/app",
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(started).toHaveLength(0);
+  expect(workbench.store.getState().promptQueue[key]).toHaveLength(2);
+
+  // Transition another running turn to failed must also preserve the queue.
+  const failingRun: RunSummary = { ...runningRun, id: "run-fail", startedAt: 1300 };
+  workbench.store.setState((s) => ({
+    details: { ...s.details, "run-fail": { run: failingRun, events: [], workspacePath: "/app" } },
+    paneRuns: { [key]: ["run-1", "run-fail"] },
+  }));
+  workbench.core.recordDetail({
+    run: { ...failingRun, status: "failed", error: "boom", finishedAt: 1400 },
+    events: [{ runId: "run-fail", seq: 1, type: "status", run: { ...failingRun, status: "failed" } }],
+    workspacePath: "/app",
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(started).toHaveLength(0);
+  expect(workbench.store.getState().promptQueue[key]).toHaveLength(2);
+
+  // Transition a running turn to succeeded must auto-dispatch the first queued prompt.
+  const okRun: RunSummary = { ...runningRun, id: "run-ok", startedAt: 1500 };
+  workbench.store.setState((s) => ({
+    details: { ...s.details, "run-ok": { run: okRun, events: [], workspacePath: "/app" } },
+    paneRuns: { [key]: ["run-1", "run-fail", "run-ok"] },
+  }));
+  workbench.core.recordDetail({
+    run: { ...okRun, status: "succeeded", finishedAt: 1600 },
+    events: [{ runId: "run-ok", seq: 1, type: "status", run: { ...okRun, status: "succeeded" } }],
+    workspacePath: "/app",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(started).toHaveLength(1);
+  expect(started[0]?.prompt).toBe("Follow-up one");
+  expect(workbench.store.getState().promptQueue[key]?.map((item) => item.id)).toEqual([q2!.id]);
+
+  // sendQueuedPromptNow cancels the currently running turn and dispatches the chosen item immediately.
+  await workbench.sendQueuedPromptNow(q2!.id);
+  expect(cancelled).toContain("run-auto-1");
+  expect(started).toHaveLength(2);
+  expect(started[1]?.prompt).toBe("Follow-up two");
+  expect(workbench.store.getState().promptQueue[key]).toBeUndefined();
+});
+
+test("formatConversationMarkdown formats metadata, tools, changed files, and redacts secrets", () => {
+  const secretSk = "sk-proj-1234567890abcdefghijklmnop";
+  const secretGhp = "ghp_1234567890abcdefghijklmnopQRSTUV";
+  const secretGcp = "AIzaSyD1234567890abcdefghijklmnop";
+  const secretBearer = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload";
+
+  expect(redactSecrets(`keys: ${secretSk} ${secretGhp} ${secretGcp} ${secretBearer}`))
+    .toBe("keys: [REDACTED] [REDACTED] [REDACTED] Bearer [REDACTED]");
+
+  const detail: RunDetail = {
+    run: {
+      id: "r1",
+      providerId: "claude",
+      providerName: "Claude Code",
+      model: "claude-sonnet-4-6",
+      prompt: `Проверь токен ${secretSk} и ${secretGhp}`,
+      status: "succeeded",
+      startedAt: 1000,
+      finishedAt: 3500,
+      inputTokens: 1200,
+      outputTokens: 350,
+      estimatedCostUsd: 0.015,
+      changedFiles: [
+        { path: "src/auth.ts", status: "modified" },
+        { path: "src/auth.test.ts", status: "added" },
+      ],
+    },
+    events: [
+      { runId: "r1", seq: 1, type: "tool", text: "", meta: { id: "t1", name: "shell", kind: "shell", status: "done", command: `curl -H "${secretBearer}" https://api.example.com` } },
+      { runId: "r1", seq: 2, type: "text", text: `Ключ ${secretGcp} убран из конфигурации.` },
+    ],
+  };
+
+  const md = formatConversationMarkdown("Аудит безопасности", "uya-ide", [detail], Date.UTC(2026, 0, 15, 10, 0, 0));
+  expect(md).toContain("# Аудит безопасности");
+  expect(md).toContain("- **Проект:** uya-ide");
+  expect(md).toContain("- **Ходов:** 1");
+  expect(md).toContain("Claude Code (claude-sonnet-4-6)");
+  expect(md).toContain("$0.01");
+  expect(md).toContain("### Инструменты");
+  expect(md).toContain("### Изменённые файлы");
+  expect(md).toContain("- `~` `src/auth.ts`");
+  expect(md).toContain("- `+` `src/auth.test.ts`");
+  expect(md).not.toContain(secretSk);
+  expect(md).not.toContain(secretGhp);
+  expect(md).not.toContain(secretGcp);
+  expect(md).not.toContain("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9");
+  expect(md).toContain("[REDACTED]");
+});
+
+test("buildHandoffBrief summarizes initial goal, changed files, latest conclusion, and verification context", () => {
+  const run1: RunDetail = {
+    run: {
+      id: "r1",
+      providerId: "claude",
+      prompt: "Добавь поддержку очереди сообщений в композере",
+      status: "succeeded",
+      startedAt: 1000,
+      changedFiles: [{ path: "apps/web/src/workbenchStore.ts", status: "modified" }],
+    },
+    events: [
+      { runId: "r1", seq: 1, type: "text", text: "Обновил хранилище." },
+    ],
+  };
+  const run2: RunDetail = {
+    run: {
+      id: "r2",
+      providerId: "codex",
+      prompt: "Теперь подключи UI и тесты",
+      status: "succeeded",
+      startedAt: 2000,
+      changedFiles: [
+        { path: "apps/web/src/workbenchStore.ts", status: "modified" },
+        { path: "apps/web/src/components/UnifiedComposer.tsx", status: "modified" },
+      ],
+    },
+    events: [
+      { runId: "r2", seq: 1, type: "tool", text: "", meta: { id: "t1", name: "shell", kind: "shell", status: "done", command: "bun test apps/web" } },
+      { runId: "r2", seq: 2, type: "text", text: "UI готов. Следующий шаг: проверить E2E сценарии и токен sk-proj-1234567890abcdefgh." },
+    ],
+  };
+
+  const brief = buildHandoffBrief([run1, run2], "ide");
+  expect(brief).toContain("Проект: `ide`");
+  expect(brief).toContain("## Исходная цель");
+  expect(brief).toContain("Добавь поддержку очереди сообщений в композере");
+  expect(brief).toContain("## Последний запрос пользователя");
+  expect(brief).toContain("Теперь подключи UI и тесты");
+  expect(brief).toContain("## Изменённые файлы (2)");
+  expect(brief).toContain("apps/web/src/workbenchStore.ts");
+  expect(brief).toContain("apps/web/src/components/UnifiedComposer.tsx");
+  expect(brief).toContain("## Последний итог и следующие шаги");
+  expect(brief).toContain("UI готов. Следующий шаг");
+  expect(brief).not.toContain("sk-proj-1234567890abcdefgh");
+  expect(brief).toContain("[REDACTED]");
+  expect(brief).toContain("bun test apps/web");
+});
+
+test("nextAccessMode and workbench.cycleAccessMode cycle agent -> read-only -> isolated with toast feedback", () => {
+  expect(nextAccessMode("agent")).toBe("read-only");
+  expect(nextAccessMode("read-only")).toBe("isolated");
+  expect(nextAccessMode("isolated")).toBe("agent");
+  expect(nextAccessMode("agent", ["isolated", "agent"])).toBe("isolated");
+  expect(nextAccessMode("isolated", ["isolated"])).toBe("isolated");
+
+  const workbench = createWorkbench();
+  const fullProvider: Provider = { ...claude, supportedModes: ["agent", "read-only", "isolated"] };
+  workbench.store.setState({
+    uiMode: "agent",
+    workspace: { name: "ide", path: "/ide" },
+    providers: [fullProvider],
+    leadProviderId: fullProvider.id,
+    permissionMode: "agent",
+    permissionModeExplicit: true,
+  });
+
+  expect(workbench.cycleAccessMode()).toBe("read-only");
+  expect(workbench.store.getState().permissionMode).toBe("read-only");
+  expect(workbench.store.getState().toasts.at(-1)?.message).toContain("Только чтение");
+
+  expect(workbench.cycleAccessMode()).toBe("isolated");
+  expect(workbench.store.getState().permissionMode).toBe("isolated");
+
+  expect(workbench.cycleAccessMode()).toBe("agent");
+  expect(workbench.store.getState().permissionMode).toBe("agent");
+});
+
+test("Wave 3 slash commands (/handoff, /export, /doctor, /review) parse and execute properly", async () => {
+  expect(parseSlashInvocation("/handoff")).toEqual({
+    command: expect.objectContaining({ name: "handoff" }),
+    arg: "",
+  });
+  expect(parseSlashInvocation("/export")).toEqual({
+    command: expect.objectContaining({ name: "export" }),
+    arg: "",
+  });
+  expect(parseSlashInvocation("/md")).toEqual({
+    command: expect.objectContaining({ name: "export" }),
+    arg: "",
+  });
+  expect(parseSlashInvocation("/doctor")).toEqual({
+    command: expect.objectContaining({ name: "doctor" }),
+    arg: "",
+  });
+  expect(parseSlashInvocation("/review security")).toEqual({
+    command: expect.objectContaining({ name: "review" }),
+    arg: "security",
+  });
+  expect(matchSlashSuggestions("/han").map((c) => c.name)).toEqual(["handoff"]);
+  expect(matchSlashSuggestions("/doc").map((c) => c.name)).toEqual(["doctor"]);
+
+  const workbench = createWorkbench();
+  let handoffOpened = 0;
+  workbench.handoffDialog.current = () => { handoffOpened += 1; };
+
+  expect(workbench.executeSlashCommand("/handoff")).toBe(true);
+  expect(handoffOpened).toBe(1);
+
+  expect(workbench.executeSlashCommand("/doctor")).toBe(true);
+  expect(workbench.store.getState().studioPage).toBe("diagnostics");
+
+  const bridge = {
+    rpc: async (method: string) => {
+      if (method === "git.diff") return { staged: false, diff: "diff --git a/a.ts b/a.ts\n+const x = 1;\n" };
+      return [];
+    },
+  } as unknown as Bridge;
+  workbench.store.setState({ bridge, workspace: { name: "ide", path: "/ide" }, studioPage: null });
+  await workbench.prepareCodeReview("безопасность");
+  expect(workbench.store.getState().attachments.some((a) => a.path === "@git-diff")).toBe(true);
+  expect(workbench.store.getState().composer).toContain("@git-diff");
+  expect(workbench.store.getState().composer).toContain("безопасность");
+});
+
+test("toasts deduplicate rapid identical messages, cap at 3, and dismiss cleanly", () => {
+  const workbench = createWorkbench();
+  const id1 = workbench.pushToast("Сохранено", "success");
+  const id1Dup = workbench.pushToast("Сохранено", "success");
+  expect(id1Dup).toBe(id1);
+  expect(workbench.store.getState().toasts).toHaveLength(1);
+
+  workbench.pushToast("Второе", "info");
+  workbench.pushToast("Третье", "warning");
+  workbench.pushToast("Четвёртое", "error");
+  expect(workbench.store.getState().toasts.map((t) => t.message)).toEqual(["Второе", "Третье", "Четвёртое"]);
+
+  const toDismiss = workbench.store.getState().toasts[0]!.id;
+  workbench.dismissToast(toDismiss);
+  expect(workbench.store.getState().toasts.map((t) => t.message)).toEqual(["Третье", "Четвёртое"]);
+});
+
+test("sidebar attention state, pinning, and width clamping helpers work reliably", () => {
+  expect(clampAgentSidebarWidth(100)).toBe(190);
+  expect(clampAgentSidebarWidth(500)).toBe(380);
+  expect(clampAgentSidebarWidth(260)).toBe(260);
+  expect(togglePinnedKey([], "k1")).toEqual(["k1"]);
+  expect(togglePinnedKey(["k1"], "k1")).toEqual([]);
+
+  const baseConv = { lastRunAt: 1000, lastStatus: "succeeded" as const };
+  expect(computeThreadAttentionState(baseConv, [])).toBe("idle");
+  expect(computeThreadAttentionState({ lastRunAt: 1000, lastStatus: "running" }, [])).toBe("running");
+  expect(computeThreadAttentionState({ lastRunAt: 1000, lastStatus: "failed" }, [])).toBe("error");
+
+  const approvalRun: RunDetail = {
+    run: { id: "r1", providerId: "claude", prompt: "x", status: "running", startedAt: 2000 },
+    events: [{
+      runId: "r1",
+      seq: 1,
+      type: "approval_request",
+      request: {
+        requestId: "req-1",
+        runId: "r1",
+        toolName: "shell",
+        toolKind: "shell",
+        title: "Run command",
+        options: [],
+        createdAt: 2001,
+      },
+    }],
+  };
+  expect(computeThreadAttentionState(baseConv, [approvalRun])).toBe("approval");
 });

@@ -9,7 +9,7 @@ import type { CliModelDiscoverer } from "./cli-models";
 import { discoverNativeCatalog } from "./native-catalog";
 import {
   gitBranches, gitCheckout, gitCommit, gitCreateBranch, gitDiff, gitDiscard,
-  gitLog, gitStage, gitStatus, gitUnstage,
+  gitLog, gitShowCommit, gitStage, gitStash, gitStatus, gitUnstage,
 } from "./git";
 import { History } from "./history";
 import { createTaskHandlers } from "./tasks";
@@ -39,6 +39,24 @@ const AUTH_TIMEOUT_MS = 5_000;
 type SocketData = { runId?: string; authTimeout?: ReturnType<typeof setTimeout> };
 type Socket = ServerWebSocket<SocketData>;
 type Handlers = { [Method in RpcMethod]: (params: RpcParams<Method>) => RpcResult<Method> | Promise<RpcResult<Method>> };
+interface Lifecycle {
+  shutdownTasks?: () => Promise<void>;
+  workspaceChanged?: () => void;
+  tasksBusy?: () => boolean;
+  writes: number;
+}
+
+// These operations can be in flight before a job appears in an active map,
+// or can modify project files without creating a run at all.
+const pendingWork = new Set<RpcMethod>([
+  "runs.start", "runs.delete", "runs.deleteConversation",
+  "missions.approve", "verify.start",
+  "capabilities.invoke", "capabilities.remove", "extensions.install",
+  "workspace.write", "workspace.create", "workspace.applyEdits", "workspace.rename", "workspace.remove",
+  "checkpoints.restore", "arena.create", "arena.verify", "arena.apply", "arena.discard", "arena.prune", "prompts.write",
+  "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.createBranch", "git.stash",
+  "github.checkoutPr", "github.createPr",
+]);
 
 function rpcHandlers(
   history: History,
@@ -51,7 +69,7 @@ function rpcHandlers(
   matrix: CapabilityMatrixEngine,
   capabilities: CapabilityHub,
   missions: MissionCoordinator,
-  lifecycle: { shutdownTasks?: () => Promise<void>; workspaceChanged?: () => void },
+  lifecycle: Lifecycle,
 ): Handlers {
   function checkWorkspace(requested: string | null) {
     if (requested !== (workspace.path ?? null)) {
@@ -64,15 +82,61 @@ function rpcHandlers(
     if (requested !== undefined) checkWorkspace(requested);
     return root;
   }
+  async function currentArena(arenaId: string, refresh = false) {
+    const root = requireRoot(undefined);
+    const arena = await arenas.get(arenaId, false);
+    checkWorkspace(root);
+    checkWorkspace(arena.workspacePath);
+    if (!refresh) return arena;
+    const refreshed = await arenas.get(arenaId, true);
+    checkWorkspace(root);
+    return refreshed;
+  }
+  async function startArenaCheck(arenaId: string, slotId: string, command: string, root: string) {
+    const arena = await currentArena(arenaId);
+    checkWorkspace(root);
+    if (arena.status !== "active") {
+      throw new RpcError(-32009, "That arena is not active in the current workspace.");
+    }
+    const slot = arena.slots.find((entry) => entry.id === slotId);
+    if (!slot || slot.status === "discarded" || slot.status === "applied") throw new RpcError(-32004, "Arena slot not found.");
+    if (slot.status === "running" || slot.verify?.status === "running") throw new RpcError(-32009, "The arena slot is busy.");
+
+    arenas.recordVerify(arenaId, slotId, { command, status: "running" });
+    const started = await verify.start({ workspacePath: root, cwd: slot.worktreePath, command }).catch((error) => {
+      arenas.recordVerify(arenaId, slotId, { command, status: "failed", output: "Could not start the verify command." });
+      throw error;
+    });
+    const done = verify.wait(started.id).then((result) => {
+      const updated = arenas.recordVerify(arenaId, slotId, {
+        command, status: result.status, exitCode: result.exitCode,
+        durationMs: result.finishedAt ? result.finishedAt - result.startedAt : undefined,
+        output: result.output,
+      });
+      if (result.status === "passed" || result.status === "failed") {
+        history.recordModelOutcome(root, slot.providerId, slot.model, {
+          verifyPassed: result.status === "passed" ? 1 : 0, verifyTotal: 1,
+        });
+      }
+      return updated;
+    });
+    return { started, done };
+  }
+
   return {
     ...createTaskHandlers({
       history, runs, verify, providers, requireRoot, arenas,
+      registerActivity: (busy) => { lifecycle.tasksBusy = busy; },
       onShutdown: (callback) => { lifecycle.shutdownTasks = callback; },
       onWorkspaceChange: (callback) => { lifecycle.workspaceChanged = callback; },
     }),
     ...createInspectorHandlers(requireRoot),
     ...createIntegrationHandlers({ requireRoot, providers, capabilities }),
     ...createStudioHandlers(history, requireRoot),
+    "app.activity": () => ({
+      running: runs.busy || missions.busy || verify.busy || Boolean(lifecycle.tasksBusy?.()),
+      writing: lifecycle.writes > 0,
+    }),
     "providers.list": ({ refresh }) => providers.list(refresh),
     "providers.catalog": async ({ providerId, workspacePath }) => {
       const root = requireRoot(workspacePath);
@@ -176,6 +240,11 @@ function rpcHandlers(
       if (requestedPath !== undefined) checkWorkspace(requestedPath);
       return workspace.write(params);
     },
+    "workspace.applyEdits": async ({ workspacePath, edits }) => {
+      checkWorkspace(workspacePath);
+      await workspace.applyEdits(edits);
+      return null;
+    },
     "workspace.create": ({ workspacePath: requestedPath, ...params }) => {
       if (requestedPath !== undefined) checkWorkspace(requestedPath);
       return workspace.create(params);
@@ -198,57 +267,34 @@ function rpcHandlers(
     "git.stage": ({ workspacePath, ...params }) => gitStage(requireRoot(workspacePath), params),
     "git.unstage": ({ workspacePath, ...params }) => gitUnstage(requireRoot(workspacePath), params),
     "git.discard": ({ workspacePath, paths }) => gitDiscard(requireRoot(workspacePath), paths),
-    "git.commit": ({ workspacePath, message }) => gitCommit(requireRoot(workspacePath), message),
+    "git.commit": ({ workspacePath, message, sign }) => gitCommit(requireRoot(workspacePath), message, sign),
     "git.branches": ({ workspacePath }) => gitBranches(requireRoot(workspacePath)),
     "git.checkout": ({ workspacePath, branch }) => gitCheckout(requireRoot(workspacePath), branch),
     "git.createBranch": ({ workspacePath, name, checkout }) => gitCreateBranch(requireRoot(workspacePath), name, checkout),
     "git.log": ({ workspacePath, limit }) => gitLog(requireRoot(workspacePath), limit),
+    "git.showCommit": ({ workspacePath, hash }) => gitShowCommit(requireRoot(workspacePath), hash),
+    "git.stash": ({ workspacePath, ...params }) => gitStash(requireRoot(workspacePath), params),
     "checkpoints.list": ({ workspacePath, limit }) => checkpoints.list(requireRoot(workspacePath), limit),
     "checkpoints.restore": ({ id, workspacePath }) => checkpoints.restore(id, requireRoot(workspacePath)),
     "arena.create": ({ workspacePath, prompt, slots, includeDirty }) =>
       arenas.create(requireRoot(workspacePath), { prompt, slots, includeDirty }),
-    "arena.get": ({ id }) => arenas.get(id, true),
+    "arena.get": ({ id }) => currentArena(id, true),
     "arena.list": ({ workspacePath, limit }) => {
       if (workspacePath !== undefined) checkWorkspace(workspacePath);
-      return arenas.list(workspacePath ?? workspace.path, limit);
+      return arenas.list(requireRoot(workspacePath), limit);
     },
-    "arena.slotDiff": ({ arenaId, slotId, path }) => arenas.slotDiff(arenaId, slotId, path),
+    "arena.slotDiff": async ({ arenaId, slotId, path }) => {
+      const arena = await currentArena(arenaId);
+      const diff = await arenas.slotDiff(arenaId, slotId, path);
+      checkWorkspace(arena.workspacePath);
+      return diff;
+    },
     "arena.verify": async ({ arenaId, slotId, command }) => {
-      const arena = await arenas.get(arenaId, false);
-      const slot = arena.slots.find((item) => item.id === slotId);
-      if (!slot) throw new RpcError(-32004, "Arena slot not found.");
-      arenas.recordVerify(arenaId, slotId, { command, status: "running" });
-      const started = await verify.start({
-        workspacePath: arena.workspacePath,
-        cwd: slot.worktreePath,
-        command,
-        onFinish: (finished) => {
-          arenas.recordVerify(arenaId, slotId, {
-            command,
-            status: finished.status,
-            exitCode: finished.exitCode,
-            durationMs: finished.finishedAt ? finished.finishedAt - finished.startedAt : undefined,
-            output: finished.output,
-          });
-        },
-      });
-      const completed = await verify.wait(started.id);
-      if (completed.status === "passed" || completed.status === "failed") {
-        history.recordModelOutcome(arena.workspacePath, slot.providerId, slot.model, {
-          verifyPassed: completed.status === "passed" ? 1 : 0,
-          verifyTotal: 1,
-        });
-      }
-      return arenas.recordVerify(arenaId, slotId, {
-        command,
-        status: completed.status,
-        exitCode: completed.exitCode,
-        durationMs: completed.finishedAt ? completed.finishedAt - completed.startedAt : undefined,
-        output: completed.output,
-      });
+      const check = await startArenaCheck(arenaId, slotId, command, requireRoot(undefined));
+      return check.done;
     },
     "arena.apply": async ({ arenaId, slotId, mode, branchName, cleanup }) => {
-      const arena = await arenas.get(arenaId, false);
+      const arena = await currentArena(arenaId);
       const winningSlot = arena.slots.find((item) => item.id === slotId);
       const applied = await arenas.apply(arenaId, slotId, { mode, branchName, cleanup });
       if (winningSlot) {
@@ -257,39 +303,21 @@ function rpcHandlers(
       return applied;
     },
     "arena.discard": async ({ arenaId }) => {
+      await currentArena(arenaId);
       await arenas.discard(arenaId);
       return null;
     },
+    "arena.health": () => arenas.health(),
+    "arena.prune": () => arenas.pruneOrphaned(workspace.path),
     "verify.presets": ({ workspacePath }) => discoverVerifyPresets(requireRoot(workspacePath)),
     "verify.start": async ({ command, workspacePath, arenaId, arenaSlotId }) => {
       const root = requireRoot(workspacePath);
-      let cwd = root;
-      let onFinish: ((run: RpcResult<"verify.get">) => void) | undefined;
-      if (arenaId || arenaSlotId) {
-        if (!arenaId || !arenaSlotId) throw new RpcError(-32602, "Provide both arenaId and arenaSlotId.");
-        const arena = await arenas.get(arenaId, false);
-        if (arena.workspacePath !== root) throw new RpcError(-32009, "That arena belongs to a different workspace.");
-        const slot = arena.slots.find((item) => item.id === arenaSlotId);
-        if (!slot) throw new RpcError(-32004, "Arena slot not found.");
-        cwd = slot.worktreePath;
-        arenas.recordVerify(arenaId, arenaSlotId, { command, status: "running" });
-        onFinish = (finished) => {
-          arenas.recordVerify(arenaId, arenaSlotId, {
-            command,
-            status: finished.status,
-            exitCode: finished.exitCode,
-            durationMs: finished.finishedAt ? finished.finishedAt - finished.startedAt : undefined,
-            output: finished.output,
-          });
-          if (finished.status === "passed" || finished.status === "failed") {
-            history.recordModelOutcome(root, slot.providerId, slot.model, {
-              verifyPassed: finished.status === "passed" ? 1 : 0,
-              verifyTotal: 1,
-            });
-          }
-        };
-      }
-      return verify.start({ workspacePath: root, cwd, command, onFinish });
+      if (!arenaId && !arenaSlotId) return verify.start({ workspacePath: root, command });
+      if (!arenaId || !arenaSlotId) throw new RpcError(-32602, "Provide both arenaId and arenaSlotId.");
+      const check = await startArenaCheck(arenaId, arenaSlotId, command, root);
+      // The async API returns a run handle immediately. The shared completion records the slot result.
+      void check.done.catch(() => undefined);
+      return check.started;
     },
     "verify.get": ({ id }) => verify.get(id),
     "verify.cancel": async ({ id }) => {
@@ -355,7 +383,7 @@ const workspaceCodes = {
   CONFLICT: -32009, LIMIT: -32010, INVALID_PROMPT: -32602, IO: -32011,
 } as const;
 
-async function handleRpc(request: Request, handlers: Handlers, headers: Headers) {
+async function handleRpc(request: Request, handlers: Handlers, headers: Headers, lifecycle: Lifecycle) {
   const response = (value: unknown) => Response.json(value, { headers });
   const dispatch = <Method extends RpcMethod>(method: Method, params: unknown) =>
     handlers[method](parseRpcParams(method, params));
@@ -376,8 +404,14 @@ async function handleRpc(request: Request, handlers: Handlers, headers: Headers)
     const call = envelope.data;
     id = call.id;
     if (!isRpcMethod(call.method)) throw new RpcError(-32601, "Unknown RPC method.");
-    const result = await dispatch(call.method, call.params);
-    return response({ jsonrpc: "2.0", id, result });
+    const tracked = pendingWork.has(call.method);
+    if (tracked) lifecycle.writes++;
+    try {
+      const result = await dispatch(call.method, call.params);
+      return response({ jsonrpc: "2.0", id, result });
+    } finally {
+      if (tracked) lifecycle.writes--;
+    }
   } catch (cause) {
     const error = cause instanceof RpcError ? { code: cause.code, message: cause.message }
       : cause instanceof WorkspaceError ? { code: workspaceCodes[cause.code], message: cause.message }
@@ -476,25 +510,13 @@ export function startServer(options: ServerOptions) {
         signal,
       }),
     executeVerifyStep: async ({ command, workspacePath, signal }) => {
-      const started = await verify.start({ workspacePath, cwd: workspacePath, command });
-      const onAbort = () => {
-        try {
-          verify.cancel(started.id);
-        } catch {
-          // Already finished.
-        }
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        return await verify.wait(started.id);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
+      const started = await verify.start({ workspacePath, cwd: workspacePath, command, signal });
+      return verify.wait(started.id);
     },
   });
 
   let serverPort: number | undefined;
-  const lifecycle: { shutdownTasks?: () => Promise<void>; workspaceChanged?: () => void } = {};
+  const lifecycle: Lifecycle = { writes: 0 };
   const handlers = rpcHandlers(
     history, providers, runs, workspace, checkpoints, arenas, verify, matrix, capabilities, missions, lifecycle,
   );
@@ -554,7 +576,7 @@ export function startServer(options: ServerOptions) {
         if (request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
           return new Response(null, { status: 415, headers });
         }
-        return handleRpc(request, handlers, headers);
+        return handleRpc(request, handlers, headers, lifecycle);
       },
       websocket: {
         maxPayloadLength: 4096,

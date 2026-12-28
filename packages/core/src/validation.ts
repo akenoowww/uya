@@ -3,6 +3,9 @@ import type { RpcMethod, RpcParams } from "@ide/protocol";
 import * as z from "zod";
 import { inspectorSchemas } from "./inspector";
 import { integrationSchemas } from "./integrations-schema";
+import {
+  capabilityDomain, effortLevel, entityId, executionMode, nonEmptyNoNull, safeModelName, textNoNull, workspacePath,
+} from "./schema-primitives";
 import { taskSchemas } from "./tasks-schema";
 import { studioSchemas } from "./studio-schema";
 
@@ -14,12 +17,7 @@ export class RpcError extends Error {
 }
 
 function text(label: string, max: number, allowEmpty = false) {
-  const error = `${label} must be ${allowEmpty ? "text" : "nonempty text"} of at most ${max} characters without NUL.`;
-  // Match the existing UTF-16 limits; Zod's string length checks count Unicode code points.
-  return z.string({ error }).refine(
-    (value) => value.length <= max && !value.includes("\0") && (allowEmpty || value.trim() !== ""),
-    { error },
-  );
+  return allowEmpty ? textNoNull(max, label) : nonEmptyNoNull(max, label);
 }
 
 function integer(label: string, min: number, max: number) {
@@ -33,38 +31,35 @@ function boundedArray<T extends z.ZodType>(item: T, limit: number, error: string
     .pipe(z.array(item));
 }
 
-const projectPath = text("Project path", 4096);
+const projectPath = workspacePath;
 const filePath = text("File path", 4096);
 const fileText = text("File content", 1_048_576, true);
 const revision = text("Revision", 256);
 const providerId = text("Provider ID", 100);
 const runId = text("Run ID", 100);
-const entityId = (label: string) => text(label, 100).regex(/^[A-Za-z0-9_-]+$/, { error: `Invalid ${label.toLowerCase()}.` });
 const conversationId = text("Conversation ID", 100)
   .regex(/^[A-Za-z0-9_-]+$/, { error: "Invalid conversation ID." });
 const broadcastGroupId = text("Broadcast group ID", 100)
   .regex(/^[A-Za-z0-9_-]+$/, { error: "Invalid broadcast group ID." });
-const effortLevel = z.enum(["minimal", "low", "medium", "high", "xhigh", "max"], { error: "Unknown effort level." });
-const executionMode = z.enum(["isolated", "read-only", "agent"], { error: "Unknown execution mode." });
 const approvalDecision = z.union([
   z.enum(["allow_once", "allow_search", "allow_session", "reject"]),
   z.strictObject({ kind: z.enum(["allow_always", "reject_always"]), optionId: text("Approval option ID", 512) }),
 ], { error: "Unknown approval decision." });
-const capabilityDomain = z.enum(
-  ["code", "webdev", "text", "vision", "search", "audio", "image", "video"],
-  { error: "Unknown capability domain." },
-);
 const capabilityOutputKind = z.enum(
   ["text", "json", "audio", "image", "video", "file"],
   { error: "Unknown capability output kind." },
 );
-const modelName = text("Model", 256).refine((value) => !value.startsWith("-") && !/[\x00-\x1f\x7f]/.test(value), {
-  error: "Invalid model name.",
-});
+const modelName = safeModelName();
 const gitBranchName = text("Branch name", 256).refine(
   (value) => !value.startsWith("-") && !/[\s~^:?*[\]\\]|\.\.|@\{|\/\/|\/$|\.$|\.lock$/u.test(value),
   { error: "Invalid Git branch name." },
 );
+const gitCommitHash = text("Commit hash", 64).regex(/^[0-9a-f]{7,40}$/u, {
+  error: "Invalid Git commit hash.",
+});
+const gitStashRef = text("Stash reference", 32).regex(/^stash@\{\d+\}$/u, {
+  error: "Invalid Git stash reference.",
+});
 const attachmentByteLimit = 128 * 1024;
 const attachments = boundedArray(z.object({
   path: filePath,
@@ -326,6 +321,7 @@ const missionStepOverride = z.object({
 
 const rpcParams: { [Method in RpcMethod]: z.ZodType<RpcParams<Method>> } = {
   ...inspectorSchemas, ...integrationSchemas, ...taskSchemas, ...studioSchemas,
+  "app.activity": z.strictObject({}),
   "providers.list": z.object({ refresh: z.boolean({ error: "Refresh must be a boolean." }).optional() }),
   "providers.catalog": z.object({ providerId, workspacePath: projectPath }),
   "providers.add": customProvider,
@@ -372,6 +368,11 @@ const rpcParams: { [Method in RpcMethod]: z.ZodType<RpcParams<Method>> } = {
   "workspace.read": z.object({ path: filePath, workspacePath: projectPath.optional() }),
   "workspace.readBinary": z.object({ path: filePath, workspacePath: projectPath.optional() }),
   "workspace.write": z.object({ path: filePath, text: fileText, revision, workspacePath: projectPath.optional() }),
+  "workspace.applyEdits": z.strictObject({
+    workspacePath: projectPath,
+    edits: boundedArray(z.strictObject({ path: filePath, text: fileText, revision: revision.nullable() }),
+      128, "A patch can change at most 128 files.").refine((entries) => entries.length > 0, "Select a file to apply."),
+  }),
   "workspace.create": z.object({
     path: filePath,
     kind: z.enum(["file", "directory"], { error: "Choose a file or directory." }),
@@ -405,6 +406,7 @@ const rpcParams: { [Method in RpcMethod]: z.ZodType<RpcParams<Method>> } = {
   }),
   "git.commit": z.object({
     message: text("Commit message", 8192),
+    sign: z.boolean({ error: "Sign must be a boolean." }).optional(),
     workspacePath: projectPath.optional(),
   }),
   "git.branches": z.object({ workspacePath: projectPath.optional() }),
@@ -419,6 +421,16 @@ const rpcParams: { [Method in RpcMethod]: z.ZodType<RpcParams<Method>> } = {
   }),
   "git.log": z.object({
     limit: integer("Commit limit", 1, 100).optional(),
+    workspacePath: projectPath.optional(),
+  }),
+  "git.showCommit": z.object({
+    hash: gitCommitHash,
+    workspacePath: projectPath.optional(),
+  }),
+  "git.stash": z.object({
+    action: z.enum(["list", "push", "pop", "drop"], { error: "Unknown Git stash action." }),
+    message: text("Stash message", 512).optional(),
+    ref: gitStashRef.optional(),
     workspacePath: projectPath.optional(),
   }),
   "checkpoints.list": z.object({
@@ -460,6 +472,8 @@ const rpcParams: { [Method in RpcMethod]: z.ZodType<RpcParams<Method>> } = {
     cleanup: z.boolean({ error: "Cleanup must be a boolean." }).optional(),
   }),
   "arena.discard": z.object({ arenaId: entityId("Arena ID") }),
+  "arena.health": z.object({}),
+  "arena.prune": z.object({}),
   "verify.presets": z.object({ workspacePath: projectPath.optional() }),
   "verify.start": z.object({
     command: text("Verify command", 1024),

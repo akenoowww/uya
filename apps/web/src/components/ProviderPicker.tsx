@@ -44,7 +44,7 @@ export function ProviderPicker({ value, providers, onChange }: Props) {
           rightSectionWidth={20}
         >
           <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-            <ProviderIcon providerId={current?.id} size={13} />
+            <ProviderIcon providerId={current?.id} size={13} framed={false} />
             <Text size="xs" fw={600} truncate="end">
               {label}
             </Text>
@@ -62,14 +62,14 @@ export function ProviderPicker({ value, providers, onChange }: Props) {
                 <Combobox.Option value={entry.id} key={entry.id} active={selected} aria-selected={selected} title={entry.name}>
                   <Group gap={8} wrap="nowrap" justify="space-between">
                     <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-                      <ProviderIcon providerId={entry.id} size={13} />
+                      <ProviderIcon providerId={entry.id} size={13} framed={false} />
                       <Text size="xs" fw={520} truncate="end">{entry.name}</Text>
                     </Group>
                     <Group gap={6} wrap="nowrap">
                       <Badge size="xs" variant="light" color={entry.kind === "runtime" ? "teal" : "gray"} radius="sm">
                         {badgeLabel}
                       </Badge>
-                      {selected && <Check size={12} weight="bold" color="var(--accent)" />}
+                      {selected && <Check size={12} weight="bold" color="var(--uya-accent)" />}
                     </Group>
                   </Group>
                 </Combobox.Option>

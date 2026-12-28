@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, writeFileSync } from "node:fs";
+import * as fileOps from "node:fs/promises";
 import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { fixtureLink } from "./fixture-links";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Workspace } from "./workspace";
-import { canonicalAttachmentPath } from "./workspace-files";
+import { canonicalAttachmentPath, writeTextBatch } from "./workspace-files";
 
 let fixture: string;
 let project: string;
@@ -22,7 +24,120 @@ afterEach(async () => {
   await rm(fixture, { recursive: true, force: true });
 });
 
+describe("multi-file patches", () => {
+  test("rejects malformed Unicode before any write and accepts complete Unicode characters", async () => {
+    await writeFile(join(project, "a"), "original");
+    const before = await workspace.read({ path: "a" });
+    for (const invalid of ["\uD800", "text\uDC00"]) {
+      await expect(workspace.applyEdits([
+        { ...before, text: "replacement" }, { path: "b", text: invalid, revision: null },
+      ])).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      await expect(workspace.write({ ...before, text: invalid })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      await expect(workspace.applyEdits([{ path: invalid, text: "x", revision: null }]))
+        .rejects.toMatchObject({ code: "INVALID_INPUT" });
+      expect(await workspace.read({ path: "a" })).toEqual(before);
+    }
+    expect(await fileOps.readdir(project)).toEqual(["a"]);
+    await workspace.applyEdits([{ ...before, text: "🪺 Ұя" }]);
+    expect((await workspace.read({ path: "a" })).text).toBe("🪺 Ұя");
+  });
+
+  test("preflights every target before publishing, including missing parents, duplicate and protected paths", async () => {
+    await writeFile(join(project, "a.txt"), "original");
+    const first = { ...await workspace.read({ path: "a.txt" }), text: "replacement" };
+    for (const second of [
+      first, { ...first, revision: null }, { path: "missing/b", text: "b", revision: null },
+      { path: ".git/config", text: "blocked", revision: null }, { path: "../b", text: "b", revision: null },
+      { path: "b", text: "a".repeat(1024 * 1024 + 1), revision: null },
+    ]) {
+      await expect(workspace.applyEdits([first, second])).rejects.toThrow();
+      expect((await workspace.read({ path: "a.txt" })).revision).toBe(first.revision);
+    }
+    await workspace.applyEdits([first, { path: "b", text: "second", revision: null }]);
+    expect((await workspace.read({ path: "a.txt" })).text).toBe("replacement");
+    expect((await workspace.read({ path: "b" })).text).toBe("second");
+  });
+
+  test("rolls back published replacements and creations on a late conflict without touching the external edit", async () => {
+    await writeFile(join(project, "a"), "\uFEFForiginal\r\n");
+    await writeFile(join(project, "b"), "old");
+    const a = await workspace.read({ path: "a" });
+    const b = await workspace.read({ path: "b" });
+    await expect(writeTextBatch(project, [
+      { ...a, text: "replacement" }, { path: "new", text: "new", revision: null }, { ...b, text: "stale" },
+    ], () => {
+      if (existsSync(join(project, "new"))) writeFileSync(join(project, "b"), "newer");
+    })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await workspace.read({ path: "a" })).text).toBe(a.text);
+    expect((await workspace.read({ path: "b" })).text).toBe("newer");
+    expect(existsSync(join(project, "new"))).toBe(false);
+  });
+
+  test("never reverts a file edited by someone else after publication", async () => {
+    await expect(writeTextBatch(project, [
+      { path: "new", text: "draft", revision: null }, { path: "last", text: "other", revision: null },
+    ], () => {
+      if (existsSync(join(project, "new"))) {
+        writeFileSync(join(project, "new"), "external");
+        throw new Error("project changed");
+      }
+    })).rejects.toThrow(/could not be safely restored: new/);
+    expect((await workspace.read({ path: "new" })).text).toBe("external");
+    expect(existsSync(join(project, "last"))).toBe(false);
+  });
+
+  test("rollback leaves a replacement with identical bytes in place even if swapped before readback", async () => {
+    const target = join(project, "new");
+    const replacement = join(fixture, "replacement");
+    await writeFile(replacement, "same text");
+    const originalLink = fileOps.link;
+    let swapped = false;
+    const publish = spyOn(fileOps, "link").mockImplementation(async (from, to) => {
+      await originalLink(from, to);
+      if (to === target) {
+        await fileOps.rename(replacement, target);
+        swapped = true;
+      }
+    });
+    try {
+      await expect(writeTextBatch(project, [{ path: "new", text: "same text", revision: null }], () => {
+        if (swapped) throw new Error("project changed");
+      })).rejects.toThrow(/could not be safely restored: new/);
+      expect(swapped).toBe(true);
+      expect(await readFile(target, "utf8")).toBe("same text");
+    } finally {
+      publish.mockRestore();
+    }
+  });
+
+  test("rejects queued work if the project changed, even before the first write", async () => {
+    const writing = workspace.applyEdits([{ path: "new", text: "draft", revision: null }]);
+    workspace.close();
+    await expect(writing).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(existsSync(join(project, "new"))).toBe(false);
+  });
+});
+
 describe("workspace files", () => {
+  test("a single save never adopts an intervening replacement as its own revision", async () => {
+    const target = join(project, "report.txt");
+    await writeFile(target, "before");
+    const before = await workspace.read({ path: "report.txt" });
+    const replacement = join(fixture, "replacement");
+    await writeFile(replacement, "external");
+    const originalRename = fileOps.rename;
+    const publish = spyOn(fileOps, "rename").mockImplementation(async (from, to) => {
+      await originalRename(from, to);
+      if (to === target) await originalRename(replacement, target);
+    });
+    try {
+      await expect(workspace.write({ ...before, text: "proposed" })).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(await readFile(target, "utf8")).toBe("external");
+    } finally {
+      publish.mockRestore();
+    }
+  });
+
   test("requires the submitted local attachment path to identify the selected file", async () => {
     const path = join(project, "notes.txt");
     await writeFile(path, "fixture");
@@ -97,7 +212,7 @@ describe("workspace files", () => {
   });
 
   test("protects private config paths and allows explicitly named example files", async () => {
-    for (const folder of ["var/ai", ".codex", "credentials.ts"]) {
+    for (const folder of ["var/ai", ".codex", ".kimi", ".kimi-code", "credentials.ts"]) {
       await mkdir(join(project, folder), { recursive: true });
       await writeFile(join(project, folder, "source.ts"), "// synthetic fixture\n");
     }
@@ -114,7 +229,14 @@ describe("workspace files", () => {
     expect(await workspace.list({ path: "var" })).toEqual([]);
     expect((await workspace.read({ path: "providers.example.json" })).text).toBe("{}");
     expect((await workspace.read({ path: ".env.production.example" })).text).toBe("PUBLIC_SAMPLE=true");
-    for (const path of [...protectedFiles, "var/ai/source.ts", ".codex/source.ts", "credentials.ts/source.ts"]) {
+    for (const path of [
+      ...protectedFiles,
+      "var/ai/source.ts",
+      ".codex/source.ts",
+      ".kimi/source.ts",
+      ".kimi-code/source.ts",
+      "credentials.ts/source.ts",
+    ]) {
       await expect(workspace.read({ path })).rejects.toMatchObject({ code: "FORBIDDEN" });
     }
     await expect(workspace.open({ path: join(project, "var/ai") })).rejects.toMatchObject({ code: "FORBIDDEN" });

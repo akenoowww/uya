@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { Checkbox } from "@mantine/core";
 import { ArrowClockwise, ArrowSquareOut, Browser, Code, CursorClick, Desktop, DeviceMobile, Paperclip, X } from "@phosphor-icons/react";
 import { inspectorAddress, type InspectorPreview, type InspectorSource } from "@ide/protocol";
 import { errorMessage } from "../bridge";
 import { MAX_MEDIA_ATTACHMENTS, MAX_TEXT_ATTACHMENTS, MAX_TOTAL_MEDIA_BYTES } from "../fileAttachments";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
+import { isImeComposing } from "../workbenchStore";
 import { mountPreview, type ElementSnapshot } from "./previewDocument";
 import "./inspector.css";
 
@@ -162,13 +164,15 @@ function PreviewPanel({ root, onClose }: { root: string; onClose: () => void }) 
           <button type="button" aria-pressed={!isFile} onClick={() => setMode("url")}>Сервер</button>
         </div>
         <span className="inspect-spacer" />
-        {isFile && <label className="inspect-check"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />Автообновление</label>}
+        {isFile && <Checkbox size="xs" className="inspect-check" label="Автообновление" checked={auto} onChange={(e) => setAuto(e.currentTarget.checked)} />}
         <div className="inspect-segment" role="group" aria-label="Ширина предпросмотра">
-          <button type="button" title="На всю ширину" aria-pressed={!mobile} onClick={() => setMobile(false)}><Desktop size={17} /></button>
-          <button type="button" title="Телефон · до 390 px" aria-pressed={mobile} onClick={() => setMobile(true)}><DeviceMobile size={17} /></button>
+          <button type="button" title="На всю ширину" aria-label="На всю ширину" aria-pressed={!mobile} onClick={() => setMobile(false)}><Desktop size={17} aria-hidden="true" /></button>
+          <button type="button" title="Телефон · до 390 px" aria-label="Телефон (до 390 px)" aria-pressed={mobile} onClick={() => setMobile(true)}><DeviceMobile size={17} aria-hidden="true" /></button>
         </div>
       </header>
-      <form className="inspect-actions inspect-source" onSubmit={(e) => {
+      <form className="inspect-actions inspect-source" onKeyDown={(e) => {
+        if (e.key === "Enter" && isImeComposing(e)) e.preventDefault();
+      }} onSubmit={(e) => {
         e.preventDefault();
         if (!isFile && url) setRequested(url);
         setRefresh(refresh + 1);
@@ -178,7 +182,7 @@ function PreviewPanel({ root, onClose }: { root: string; onClose: () => void }) 
             {!files?.length && <option value="">{files ? "HTML-файлов нет" : "Поиск файлов…"}</option>}
             {files?.map((path) => <option key={path} value={path}>{path}</option>)}
           </select>
-          <button type="submit" title="Обновить список и предпросмотр"><ArrowClockwise size={16} /></button>
+          <button type="submit" title="Обновить список и предпросмотр" aria-label="Обновить список и предпросмотр"><ArrowClockwise size={16} aria-hidden="true" /></button>
           <button type="button" disabled={!selected} onClick={() => { openFileInApp(selected); onClose(); }}>
             <Code size={16} /> Открыть код
           </button>
@@ -223,7 +227,7 @@ function PreviewPanel({ root, onClose }: { root: string; onClose: () => void }) 
           <div className="inspect-actions">
             <CursorClick size={16} /><strong>Элемент</strong>
             <span className="inspect-spacer" />
-            <button type="button" title="Снять выделение" onClick={() => setPicked(null)}><X size={15} /></button>
+            <button type="button" title="Снять выделение" aria-label="Снять выделение" onClick={() => setPicked(null)}><X size={15} aria-hidden="true" /></button>
           </div>
           <div className="inspect-element-text">
             <code>{picked.selector}</code>
@@ -232,7 +236,7 @@ function PreviewPanel({ root, onClose }: { root: string; onClose: () => void }) 
             <pre>{picked.styles}</pre>
           </div>
           {attachError && <p className="inspect-error" role="alert">{attachError}</p>}
-          <label className="inspect-check"><input type="checkbox" checked={png} onChange={(e) => setPng(e.target.checked)} />Добавить снимок PNG</label>
+          <Checkbox size="xs" className="inspect-check" label="Добавить снимок PNG" checked={png} onChange={(e) => setPng(e.currentTarget.checked)} />
           <button type="button" disabled={attaching} className="inspect-primary" onClick={() => void attach()}>
             <Paperclip size={16} /> {attaching ? "Прикрепляем…" : "Вложить в чат"}
           </button>

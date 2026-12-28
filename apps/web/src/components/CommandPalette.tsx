@@ -1,17 +1,17 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Badge, Group, Kbd } from "@mantine/core";
 import { Spotlight, spotlight } from "@mantine/spotlight";
 import type { SpotlightActionData, SpotlightActionGroupData } from "@mantine/spotlight";
 import {
-  ArrowClockwise, ArrowCounterClockwise, BookOpen, Brain, Broadcast, ChartBar, ClockCounterClockwise,
-  Columns, ColumnsPlusRight, Desktop, FileMagnifyingGlass, FolderOpen, GearSix, GitBranch, Keyboard,
-  MagnifyingGlass, Moon, NotePencil, Paperclip, Play, PlugsConnected, Robot, Scales, SidebarSimple,
-  SlidersHorizontal, Sparkle, Sun, TerminalWindow, UsersThree,
+  ArrowBendUpRight, ArrowClockwise, ArrowCounterClockwise, BookOpen, Brain, Broadcast, ChartBar, ClockCounterClockwise,
+  Columns, ColumnsPlusRight, Desktop, Export, FileMagnifyingGlass, FolderOpen, GearSix, GitBranch, GitDiff, Keyboard,
+  MagnifyingGlass, Moon, NotePencil, Paperclip, Play, PlugsConnected, Robot, Scales, ShieldCheck, SidebarSimple,
+  SlidersHorizontal, Sparkle, Stethoscope, Sun, TerminalWindow, UsersThree,
 } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
 import { focusPaneInput, formatShortcut, isMac } from "../shortcuts";
 import { setColorSchemePreference, toggleColorScheme } from "../theme";
-import { useWorkbench, useWorkbenchState } from "../workbenchContext";
+import { useTopModal, useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
   activeChatPane, conversationKey, paneDisplayTitle, providerForPane, resolveLeadProvider,
   resolveModel,
@@ -40,6 +40,9 @@ export function CommandPalette({
   onCheckForUpdates?: () => Promise<void>;
 }) {
   const workbench = useWorkbench();
+  const [opened, setOpened] = useState(false);
+  useTopModal(opened);
+  const dirtyPatches = useWorkbenchState((state) => state.dirtyPatches);
   const canFindInChat = useWorkbenchState((state) => {
     const pane = state.uiMode === "classic" ? activeChatPane(state.dock) : undefined;
     if (state.uiMode === "classic" && (!pane || pane.config.mode === "terminal")) return false;
@@ -76,6 +79,15 @@ export function CommandPalette({
   const { current: chatMode, choices: chatModes } = useChatModes(modePaneId);
   const actions = useMemo<SpotlightActionGroupData[]>(() => {
     const groups: SpotlightActionGroupData[] = [];
+    if (dirtyPatches.size) groups.push({
+      group: "Несохранённые патчи",
+      actions: Array.from(dirtyPatches, ([id, target]) => ({
+        id: "patch-" + id, label: "Вернуться к патчу · " + target.path,
+        keywords: ["patch", "diff", "черновик", "правки"],
+        leftSection: <NotePencil size={15} />,
+        onClick: () => workbench.openDiffInApp(target),
+      })),
+    });
     groups.push({
       group: "Студия",
       actions: studioSections.filter((section) => workspace || !section.project).map(({ id, label, icon: Icon, keywords }) => ({
@@ -303,6 +315,47 @@ export function CommandPalette({
 
     const actionItems: SpotlightActionData[] = [
       {
+        id: "handoff-thread",
+        label: "Передать контекст в новый чат",
+        description: "Собрать сжатую выжимку и продолжить работу с чистого контекста (/handoff)",
+        keywords: ["handoff", "transfer", "контекст", "передать", "новый чат"],
+        leftSection: <ArrowBendUpRight size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        onClick: () => workbench.openHandoff(),
+      },
+      {
+        id: "export-markdown",
+        label: "Экспортировать чат в Markdown",
+        description: "Скопировать текущий диалог в буфер обмена с очисткой секретов (/export)",
+        keywords: ["export", "markdown", "md", "экспорт", "копировать", "чат"],
+        leftSection: <Export size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        onClick: () => void workbench.exportActiveConversationMarkdown(),
+      },
+      {
+        id: "prepare-review",
+        label: "Код-ревью по @git-diff (/review)",
+        description: "Прикрепить текущие правки Git и подготовить структурированный ревью-промпт",
+        keywords: ["review", "git", "diff", "ревью", "код-ревью"],
+        leftSection: <GitDiff size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        onClick: () => void workbench.prepareCodeReview(),
+      },
+      {
+        id: "studio-doctor",
+        label: "Диагностика среды и подключений (/doctor)",
+        description: "Открыть диагностику CLI-агентов, окружения и ошибок",
+        keywords: ["doctor", "diagnostics", "диагностика", "cli", "проверка"],
+        leftSection: <Stethoscope size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        onClick: () => workbench.openStudio("diagnostics"),
+      },
+      {
+        id: "cycle-access-mode",
+        label: "Переключить режим доступа",
+        description: "Переключать по кругу: Агент → Только чтение → Изолированно",
+        keywords: ["access", "mode", "permission", "доступ", "режим", "cycle"],
+        leftSection: <ShieldCheck size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        rightSection: <Kbd>{formatShortcut("cycle-access-mode")}</Kbd>,
+        onClick: () => workbench.cycleAccessMode(),
+      },
+      {
         id: "attach-files",
         label: browserOnly ? "Вставить текст из файла" : "Прикрепить файлы или изображения…",
         description: browserOnly ? "Добавить код или текст к черновику" : "Выбрать код, PDF или изображения с диска",
@@ -408,8 +461,9 @@ export function CommandPalette({
         },
         ...(workspace && gitBranch ? [{
           id: "toggle-arena",
-          label: "Переключить Арену worktree",
+          label: "Переключить Арену веток",
           description: "Запустить модели в изолированных ветках Git",
+          keywords: ["arena", "worktree", "арена", "ветки"],
           leftSection: <GitBranch size={15} weight="duotone" color="var(--uya-positive)" />,
           onClick: () => workbench.toggleArena(),
         }] : []),
@@ -619,16 +673,16 @@ export function CommandPalette({
       {
         id: "open-usage",
         label: "Статистика и скорость моделей",
-        description: "TTFT, токены, стоимость и распределение по усилиям",
-        keywords: ["usage", "stats", "tokens", "статистика", "токены"],
+        description: "Первый ответ, токены, стоимость и распределение по усилиям",
+        keywords: ["usage", "stats", "tokens", "ttft", "статистика", "токены"],
         leftSection: <ChartBar size={15} weight="duotone" />,
         onClick: () => workbench.openUsage(),
       },
       {
         id: "open-shortcuts",
-        label: "Горячие клавиши и slash-команды",
+        label: "Горячие клавиши и команды через /",
         description: "Справка по всем сочетаниям клавиш",
-        keywords: ["shortcuts", "keys", "клавиши", "справка"],
+        keywords: ["shortcuts", "slash", "keys", "клавиши", "справка", "команды"],
         leftSection: <Keyboard size={15} weight="duotone" />,
         rightSection: <Kbd>{formatShortcut("shortcuts")}</Kbd>,
         onClick: () => workbench.openShortcuts(),
@@ -657,7 +711,7 @@ export function CommandPalette({
   }, [
     uiMode, workMode, leadProviderId, leadModel, leadEffort, modePaneId, chatMode, chatModes,
     activePane, activeProvider, chatPanes, checkpoints, dock.activePaneId, gitBranch,
-    canFindInChat, onCheckForUpdates, onOpenQuickOpen, providers, verifyPresets, workbench, workspace,
+    canFindInChat, onCheckForUpdates, onOpenQuickOpen, providers, verifyPresets, workbench, workspace, dirtyPatches,
   ]);
 
   return (
@@ -668,9 +722,11 @@ export function CommandPalette({
       highlightQuery
       scrollable
       maxHeight={400}
+      onSpotlightOpen={() => setOpened(true)}
+      onSpotlightClose={() => setOpened(false)}
       searchProps={{
         leftSection: <MagnifyingGlass size={15} />,
-        placeholder: browserOnly ? "Найти действие или шаблон…" : "Найти команду, модель или шаблон…",
+        placeholder: browserOnly ? "Найти действие или шаблон…" : "Введите команду, модель или шаблон…",
       }}
     />
   );

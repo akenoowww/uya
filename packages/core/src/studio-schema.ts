@@ -1,7 +1,7 @@
 import * as z from "zod";
+import { textNoNull, workspacePath } from "./schema-primitives";
 
-const workspacePath = z.string().trim().min(1).max(32768).refine((path) => !path.includes("\0"));
-const field = z.string().refine((text) => text.length <= 3000 && !text.includes("\0"));
+const field = textNoNull(3000);
 const project = z.strictObject({ workspacePath });
 
 export const studioSchemas = {

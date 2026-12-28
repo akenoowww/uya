@@ -1,8 +1,13 @@
-import { execFile } from "node:child_process";
 import { lstat, unlink } from "node:fs/promises";
-import { devNull } from "node:os";
 import { join } from "node:path";
-import type { GitBranch, GitCommit, GitCommitResult, GitDiffResult, GitFileStatus, GitStatus } from "@ide/protocol";
+import type {
+  GitBranch, GitCommit, GitCommitDetail, GitCommitResult, GitDiffResult, GitFileStatus, GitStashAction,
+  GitStashEntry, GitStashResult, GitStatus,
+} from "@ide/protocol";
+import {
+  boundedDiff, decode, diffFlags, exactPathspec, execGit, filterOverrides, GitExecError,
+  type GitExecOutput, MAX_DIFF_BYTES, MAX_PATHSPEC_BYTES, pathspecBatches, splitNulRecords,
+} from "./git-exec";
 import {
   canonicalDirectory,
   isProtectedRelativePath,
@@ -13,95 +18,19 @@ import {
   workspaceFileExists,
 } from "./workspace-files";
 
-const MAX_GIT_OUTPUT = 2 * 1024 * 1024;
-const MAX_DIFF_BYTES = 512 * 1024;
-const MAX_PATHSPEC_BYTES = 16 * 1024;
-const DIFF_TRUNCATED = "\n[Diff truncated at 512 KiB]\n";
-const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const gitFlags = [
-  "--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false",
-  "-c", `core.hooksPath=${devNull}`, "-c", "maintenance.auto=false",
-];
-const diffFlags = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=all"];
+const GIT_ERROR_MESSAGE = "Git could not read this workspace.";
+const GIT_COMMIT_HASH = /^[0-9a-f]{7,40}$/u;
+const GIT_STASH_REF = /^stash@\{\d+\}$/u;
 const rawDiffFlags = [...diffFlags, "--raw", "-z"];
-const gitLocalEnv = new Set([
-  "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
-  "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
-]);
 
-class GitError extends WorkspaceError {
-  constructor(readonly exitCode?: string | number | null) {
-    super("IO", "Git could not read this workspace.");
-  }
-}
-
-type GitOutput = { stdout: Buffer; truncated: boolean };
 type Repository = {
   root: string;
   prefix: string;
-  run: (args: string[], allowTruncation?: boolean, input?: string) => Promise<GitOutput>;
+  run: (args: string[], allowTruncation?: boolean, input?: string) => Promise<GitExecOutput>;
 };
 
-function runGit(root: string, args: string[], allowTruncation = false, input?: string): Promise<GitOutput> {
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: "0",
-    LC_ALL: "C",
-    GIT_NO_LAZY_FETCH: "1",
-    GIT_ALLOW_PROTOCOL: "",
-  };
-  for (const name of Object.keys(env)) {
-    if (gitLocalEnv.has(name.toUpperCase())) delete env[name];
-  }
-  return new Promise((resolve, reject) => {
-    const child = execFile("git", [...gitFlags, ...args], {
-      cwd: root, timeout: 8000, maxBuffer: MAX_GIT_OUTPUT, encoding: "buffer", env,
-    }, (error, stdout) => {
-      if (!error) resolve({ stdout, truncated: false });
-      else if (allowTruncation && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") resolve({ stdout, truncated: true });
-      else reject(new GitError(error.code));
-    });
-    if (input !== undefined) {
-      child.stdin?.on("error", () => undefined);
-      child.stdin?.end(input);
-    }
-  });
-}
-
-function decode(bytes: Buffer | undefined): string | undefined {
-  if (!bytes) return undefined;
-  try {
-    return decoder.decode(bytes);
-  } catch {
-    return undefined;
-  }
-}
-
-function* nulRecords(bytes: Buffer): Generator<Buffer> {
-  let offset = 0;
-  for (let end = bytes.indexOf(0); end !== -1; end = bytes.indexOf(0, offset)) {
-    yield bytes.subarray(offset, end);
-    offset = end + 1;
-  }
-}
-
-async function filterOverrides(root: string): Promise<string[]> {
-  let stdout: Buffer;
-  try {
-    ({ stdout } = await runGit(root, ["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$"]));
-  } catch (error) {
-    if (error instanceof GitError && error.exitCode === 1) return [];
-    throw error;
-  }
-  const overrides = new Set<string>();
-  for (const record of nulRecords(stdout)) {
-    const name = decode(record);
-    if (!name || /[=\u0000-\u001f\u007f]/u.test(name)) throw new GitError();
-    overrides.add(`${name}=${name.endsWith(".required") ? "false" : ""}`);
-  }
-  // Even read-only status and diff commands can run a configured clean filter.
-  return [...overrides].flatMap((option) => ["-c", option]);
+function runGit(root: string, args: string[], allowTruncation = false, input?: string): Promise<GitExecOutput> {
+  return execGit(root, args, { allowTruncation, input, errorMessage: GIT_ERROR_MESSAGE });
 }
 
 async function repositoryFor(input: string): Promise<Repository | undefined> {
@@ -111,13 +40,13 @@ async function repositoryFor(input: string): Promise<Repository | undefined> {
     root = await canonicalDirectory(input);
     probe = decode((await runGit(root, ["rev-parse", "--is-inside-work-tree", "--show-prefix"])).stdout);
   } catch (error) {
-    if (error instanceof GitError || (error instanceof WorkspaceError && error.code === "NOT_FOUND")) return undefined;
+    if (error instanceof GitExecError || (error instanceof WorkspaceError && error.code === "NOT_FOUND")) return undefined;
     throw error;
   }
   const workTree = /^true\r?\n/u.exec(probe ?? "");
   if (!workTree) return undefined;
   const prefix = probe!.slice(workTree[0].length).replace(/\r?\n$/u, "");
-  const overrides = await filterOverrides(root);
+  const overrides = await filterOverrides(root, GIT_ERROR_MESSAGE);
   return { root, prefix, run: (args, allowTruncation, input) => runGit(root, [...overrides, ...args], allowTruncation, input) };
 }
 
@@ -163,7 +92,8 @@ export async function gitStatus(root: string): Promise<GitStatus> {
     "status", "--porcelain=v2", "--branch", "-z", "--ahead-behind", "--untracked-files=all",
     "--find-renames=100%", "--ignore-submodules=all",
   ]);
-  const records = nulRecords(stdout);
+  const records = splitNulRecords(stdout);
+  let conflictedCount = 0;
   for (const bytes of records) {
     const renamed = bytes[0] === 0x32 && bytes[1] === 0x20;
     const oldPath = renamed ? workspacePath(repository, decode(records.next().value)) : undefined;
@@ -181,6 +111,13 @@ export async function gitStatus(root: string): Promise<GitStatus> {
     } else if (record.startsWith("? ")) {
       const path = workspacePath(repository, record.slice(2));
       if (path && await canShowPath(repository.root, path)) result.changes.push({ path, status: "untracked", staged: false });
+    } else if (record.startsWith("u ")) {
+      const entry = /^u ([A-Z]{2}) [^ ]+ ([0-7]{6}) ([0-7]{6}) ([0-7]{6}) ([0-7]{6}) [^ ]+ [^ ]+ [^ ]+ /u.exec(record);
+      if (!entry || !entry.slice(2).every(regularOrMissingMode)) continue;
+      const path = workspacePath(repository, record.slice(entry[0].length));
+      if (!path || !(await canShowPath(repository.root, path))) continue;
+      result.changes.push({ path, status: "conflicted", staged: false });
+      conflictedCount++;
     } else {
       const entry = /^[12] ([A-Z.]{2}) [^ ]+ ([0-7]{6}) ([0-7]{6}) ([0-7]{6}) [^ ]+ [^ ]+ /u.exec(record);
       if (!entry || !entry.slice(2).every(regularOrMissingMode) || (renamed && !oldPath)) continue;
@@ -194,36 +131,15 @@ export async function gitStatus(root: string): Promise<GitStatus> {
       if (unstaged) result.changes.push({ path, status: unstaged, staged: false });
     }
   }
+  if (conflictedCount > 0) result.conflictedCount = conflictedCount;
   return result;
 }
 
-function exactPathspec(path: string, ignoreCase = false): string {
-  // Force a wildcard match so Git does not also match the path as a directory prefix.
-  // Escaping the first character and any glob syntax makes that match exact.
-  return (ignoreCase ? ":(top,glob,icase)" : ":(top,glob)") + path.replace(/^.|[\\*?[\]]/gu, "\\$&");
-}
-
-function* pathspecBatches(pathspecs: Iterable<string>): Generator<string[]> {
-  let batch: string[] = [];
-  let bytes = 0;
-  for (const pathspec of pathspecs) {
-    const size = Buffer.byteLength(pathspec) + 1;
-    if (batch.length && bytes + size > MAX_PATHSPEC_BYTES) {
-      yield batch;
-      batch = [];
-      bytes = 0;
-    }
-    batch.push(pathspec);
-    bytes += size;
-  }
-  if (batch.length) yield batch;
-}
-
 function* rawChanges(stdout: Buffer) {
-  const records = nulRecords(stdout);
+  const records = splitNulRecords(stdout);
   for (const header of records) {
     const entry = /^:([0-7]{6}) ([0-7]{6}) [^ ]+ [^ ]+ ([A-Z])\d*$/u.exec(header.toString("ascii"));
-    if (!entry) throw new GitError();
+    if (!entry) throw new GitExecError(GIT_ERROR_MESSAGE);
     const paths = [decode(records.next().value)];
     if (entry[3] === "R" || entry[3] === "C") paths.push(decode(records.next().value));
     yield { paths, regular: entry.slice(1, 3).every(regularOrMissingMode) };
@@ -251,14 +167,6 @@ async function changedPaths(repository: Repository, staged: boolean, path?: stri
   return { paths, blocked };
 }
 
-function boundedDiff(diff: string, truncated = false): string {
-  const bytes = Buffer.from(diff, "utf8");
-  if (!truncated && bytes.length <= MAX_DIFF_BYTES) return diff;
-  let end = Math.min(bytes.length, MAX_DIFF_BYTES - Buffer.byteLength(DIFF_TRUNCATED));
-  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
-  return bytes.subarray(0, end).toString("utf8") + DIFF_TRUNCATED;
-}
-
 async function patchFor(repository: Repository, paths: string[], staged: boolean): Promise<string> {
   const args = [...diffFlags, "--patch", "--src-prefix=a/", "--dst-prefix=b/"];
   args.push(staged ? "--find-renames=100%" : "--no-renames");
@@ -278,16 +186,16 @@ const missingText: TextSnapshot = { exists: false, text: "" };
 
 async function objectText(repository: Repository, path: string, side: "HEAD" | ":0"): Promise<TextSnapshot> {
   const gitPath = repository.prefix + path;
-  let listing: GitOutput;
+  let listing: GitExecOutput;
   try {
     listing = side === "HEAD"
       ? await repository.run(["ls-tree", "--full-tree", "-z", "HEAD", "--", ":(top,literal)" + gitPath])
       : await repository.run(["ls-files", "--full-name", "--stage", "-z", "--", exactPathspec(gitPath)]);
   } catch (error) {
-    if (side === "HEAD" && error instanceof GitError && error.exitCode === 128) return missingText;
+    if (side === "HEAD" && error instanceof GitExecError && error.exitCode === 128) return missingText;
     throw error;
   }
-  for (const bytes of nulRecords(listing.stdout)) {
+  for (const bytes of splitNulRecords(listing.stdout)) {
     const record = decode(bytes);
     const tab = record?.indexOf("\t") ?? -1;
     if (record === undefined || tab < 0 || record.slice(tab + 1) !== gitPath) continue;
@@ -296,7 +204,7 @@ async function objectText(repository: Repository, path: string, side: "HEAD" | "
     if (mode === "040000") return missingText;
     if (!mode || !regularMode(mode)) return { exists: true };
     const object = side === "HEAD" ? stageOrObject : objectOrType;
-    if (!object || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(object)) throw new GitError();
+    if (!object || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(object)) throw new GitExecError(GIT_ERROR_MESSAGE);
     // Read the checked HEAD or stage-0 blob even if the ref or index changes.
     const { stdout, truncated } = await repository.run(["show", "--no-textconv", object, "--"], true);
     if (truncated || stdout.length > MAX_TEXT_BYTES) return { exists: true };
@@ -396,7 +304,7 @@ async function checkedSelection(repository: Repository, { paths, all }: FileSele
   return selected;
 }
 
-async function runPathCommand(repository: Repository, args: string[], paths: string[]): Promise<void> {
+async function runPathCommand(repository: Repository, args: string[], paths: string[], trailingDash = true): Promise<void> {
   if (!paths.length) return;
   const pathspecs = paths.map((path) => exactPathspec(repository.prefix + path));
   const input = pathspecs.join("\0") + "\0";
@@ -404,7 +312,11 @@ async function runPathCommand(repository: Repository, args: string[], paths: str
     await repository.run([...args, "--", ...pathspecs]);
   } else {
     // Keep large selections in one index transaction without exceeding argv limits.
-    await repository.run([...args, "--pathspec-from-file=-", "--pathspec-file-nul", "--"], false, input);
+    await repository.run(
+      [...args, "--pathspec-from-file=-", "--pathspec-file-nul", ...(trailingDash ? ["--"] : [])],
+      false,
+      input,
+    );
   }
 }
 
@@ -427,9 +339,9 @@ async function safeIndexPaths(repository: Repository, paths: string[]): Promise<
   const unsafeParents = new Set<string>();
   for (const batch of pathspecBatches(pathspecs)) {
     const { stdout } = await repository.run(["ls-files", "--full-name", "--stage", "-z", "--", ...batch]);
-    for (const record of nulRecords(stdout)) {
+    for (const record of splitNulRecords(stdout)) {
       const tab = record.indexOf(0x09);
-      if (tab < 0) throw new GitError();
+      if (tab < 0) throw new GitExecError(GIT_ERROR_MESSAGE);
       const bytes = record.subarray(tab + 1);
       const name = decode(bytes);
       if (regularMode(record.toString("ascii", 0, 6)) && workspacePath(repository, name) !== undefined) continue;
@@ -504,7 +416,7 @@ async function gitSucceeds(repository: Repository, args: string[]): Promise<bool
     await repository.run(args);
     return true;
   } catch (error) {
-    if (error instanceof GitError && error.exitCode === 1) return false;
+    if (error instanceof GitExecError && error.exitCode === 1) return false;
     throw error;
   }
 }
@@ -588,27 +500,27 @@ async function currentBranch(repository: Repository): Promise<string> {
     const { stdout } = await repository.run(["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]);
     return stdout.toString("utf8").trimEnd().slice(localBranchPrefix.length);
   } catch (error) {
-    if (error instanceof GitError && error.exitCode === 1) return "HEAD";
+    if (error instanceof GitExecError && error.exitCode === 1) return "HEAD";
     throw error;
   }
 }
 
-async function readLog(repository: Repository, limit: number): Promise<GitCommit[]> {
+async function readLog(repository: Repository, limit: number, rev = "HEAD"): Promise<GitCommit[]> {
   const { stdout } = await repository.run([
     "log", "-z", "-n", String(limit), "--no-show-signature", "--no-notes", "--encoding=UTF-8",
-    "--format=%H%x00%h%x00%s%x00%an%x00%aI%x1e", "HEAD", "--",
+    "--format=%H%x00%h%x00%s%x00%an%x00%aI%x1e", rev, "--",
   ]);
   const fields = stdout.toString("utf8").split("\0");
   const commits: GitCommit[] = [];
   for (let start = 0; start + 4 < fields.length; start += 5) {
     const [hash, shortHash, subject, author, date] = fields.slice(start, start + 5);
-    if (!hash || !shortHash || !date.endsWith("\x1e")) throw new GitError();
+    if (!hash || !shortHash || !date.endsWith("\x1e")) throw new GitExecError(GIT_ERROR_MESSAGE);
     commits.push({ hash, shortHash, subject, author, date: date.slice(0, -1) });
   }
   return commits;
 }
 
-export function gitCommit(root: string, message: string): Promise<GitCommitResult> {
+export function gitCommit(root: string, message: string, sign = false): Promise<GitCommitResult> {
   return mutateGit(root, async (repository) => {
     const text = message.trim();
     if (!text || text.includes("\0")) throw new WorkspaceError("INVALID_INPUT", "Enter a valid commit message.");
@@ -616,9 +528,10 @@ export function gitCommit(root: string, message: string): Promise<GitCommitResul
     if (!(await checkTreeChanges(repository, staged))) {
       throw new WorkspaceError("CONFLICT", "There are no staged changes to commit.");
     }
-    await repository.run(["commit", "--quiet", "--no-gpg-sign", "--cleanup=verbatim", "-m", text]);
+    const signFlag = sign === true ? "--gpg-sign" : "--no-gpg-sign";
+    await repository.run(["commit", "--quiet", signFlag, "--cleanup=verbatim", "-m", text]);
     const [commit] = await readLog(repository, 1);
-    if (!commit) throw new GitError();
+    if (!commit) throw new GitExecError(GIT_ERROR_MESSAGE);
     return { hash: commit.hash, shortHash: commit.shortHash, branch: await currentBranch(repository), subject: commit.subject };
   });
 }
@@ -629,7 +542,7 @@ export async function gitBranches(root: string): Promise<GitBranch[]> {
     "for-each-ref", "--format=%(HEAD)%00%(refname:lstrip=2)%00%(upstream:short)%00%(objectname:short)", localBranchPrefix,
   ]);
   const output = decode(stdout);
-  if (output === undefined) throw new GitError();
+  if (output === undefined) throw new GitExecError(GIT_ERROR_MESSAGE);
   const branches = output.split("\n").filter(Boolean).map((line) => {
     const [head, name, upstream, commit] = line.split("\0");
     return { name, current: head === "*", ...(upstream ? { upstream } : {}), ...(commit ? { commit } : {}) };
@@ -678,7 +591,7 @@ export function gitCreateBranch(root: string, name: string, checkout = true): Pr
     try {
       await repository.run(checkout !== false ? [...switchFlags, "-c", name] : ["branch", "--", name]);
     } catch (error) {
-      if (error instanceof GitError && await branchExists(repository, ref)) {
+      if (error instanceof GitExecError && await branchExists(repository, ref)) {
         throw new WorkspaceError("CONFLICT", "That branch already exists.");
       }
       throw error;
@@ -692,4 +605,172 @@ export async function gitLog(root: string, limit = 25): Promise<GitCommit[]> {
   if (!(await hasHead(repository))) return [];
   const count = Math.max(1, Math.min(100, Math.trunc(Number.isNaN(limit) ? 25 : limit)));
   return readLog(repository, count);
+}
+
+export async function gitShowCommit(root: string, hash: string): Promise<GitCommitDetail> {
+  if (!GIT_COMMIT_HASH.test(hash)) {
+    throw new WorkspaceError("INVALID_INPUT", "Invalid Git commit hash.");
+  }
+  const repository = await requireRepository(root);
+  let resolved: string;
+  try {
+    resolved = (await repository.run(["rev-parse", "--verify", "--quiet", `${hash}^{commit}`])).stdout.toString("ascii").trim();
+  } catch (error) {
+    if (error instanceof GitExecError && (error.exitCode === 1 || error.exitCode === 128)) {
+      throw new WorkspaceError("NOT_FOUND", "That Git commit does not exist.");
+    }
+    throw error;
+  }
+  const [commit] = await readLog(repository, 1, resolved);
+  if (!commit) throw new GitExecError(GIT_ERROR_MESSAGE);
+
+  const { stdout: rawTree } = await repository.run([
+    "diff-tree", "--root", "--no-commit-id", "-r", "-m", "--first-parent",
+    ...rawDiffFlags.slice(1), "--find-renames=100%", resolved, "--",
+  ]);
+  const paths = new Set<string>();
+  const blocked = new Set<string>();
+  for (const change of rawChanges(rawTree)) {
+    const [first, second] = change.paths.map((name) => workspacePath(repository, name));
+    if (change.paths.length === 2) {
+      if (!change.regular || !first || !second) {
+        if (first) blocked.add(first);
+        if (second) blocked.add(second);
+        continue;
+      }
+      paths.add(first);
+      paths.add(second);
+    } else if (first && change.regular) {
+      paths.add(first);
+    }
+  }
+  const selected = [...paths].filter((path) => !blocked.has(path));
+  if (!selected.length) return { ...commit, diff: "", truncated: false };
+
+  const showArgs = [
+    "show", "-m", "--first-parent", ...diffFlags.slice(1),
+    "--no-notes", "--no-show-signature", "--format=",
+    "--stat", "--patch", "--find-renames=100%", "--src-prefix=a/", "--dst-prefix=b/", resolved,
+  ];
+  const pathspecs = selected.map((path) => exactPathspec(repository.prefix + path));
+  let diff = "";
+  for (const batch of pathspecBatches(pathspecs)) {
+    const { stdout, truncated } = await repository.run([...showArgs, "--", ...batch], true);
+    diff += stdout.toString("utf8");
+    if (truncated || Buffer.byteLength(diff, "utf8") > MAX_DIFF_BYTES) {
+      return { ...commit, diff: boundedDiff(diff, true), truncated: true };
+    }
+  }
+  return { ...commit, diff, truncated: false };
+}
+
+async function readStashes(repository: Repository): Promise<GitStashEntry[]> {
+  const { stdout } = await repository.run([
+    "stash", "list", "-z", "--no-notes", "--encoding=UTF-8", "--format=%gd%x00%gs%x00%aI%x1e",
+  ]);
+  const fields = stdout.toString("utf8").split("\0");
+  const entries: GitStashEntry[] = [];
+  for (let start = 0; start + 2 < fields.length; start += 3) {
+    const [ref, message, date] = fields.slice(start, start + 3);
+    if (!ref || !date?.endsWith("\x1e")) throw new GitExecError(GIT_ERROR_MESSAGE);
+    entries.push({ ref, message: message ?? "", date: date.slice(0, -1) });
+  }
+  return entries;
+}
+
+function checkedStashRef(ref: string | undefined): string {
+  const target = ref ?? "stash@{0}";
+  if (!GIT_STASH_REF.test(target)) {
+    throw new WorkspaceError("INVALID_INPUT", "Invalid Git stash reference.");
+  }
+  return target;
+}
+
+async function requireStashRef(repository: Repository, ref: string | undefined): Promise<string> {
+  const target = checkedStashRef(ref);
+  if (!(await gitSucceeds(repository, ["rev-parse", "--verify", "--quiet", `${target}^{commit}`]))) {
+    throw new WorkspaceError("NOT_FOUND", "That Git stash does not exist.");
+  }
+  return target;
+}
+
+export async function gitStash(
+  root: string,
+  options: { action: GitStashAction; message?: string; ref?: string },
+): Promise<GitStashResult> {
+  if (options.action === "list") {
+    const repository = await requireRepository(root);
+    return { action: "list", entries: await readStashes(repository) };
+  }
+  if (options.action === "push") {
+    const text = options.message?.trim();
+    if (options.message !== undefined && (!text || text.includes("\0"))) {
+      throw new WorkspaceError("INVALID_INPUT", "Enter a valid stash message.");
+    }
+    return mutateGit(root, async (repository) => {
+      if (!(await hasHead(repository))) {
+        throw new WorkspaceError("CONFLICT", "Create an initial commit before stashing changes.");
+      }
+      const [staged, unstaged] = await Promise.all([
+        changedPaths(repository, true),
+        changedPaths(repository, false),
+      ]);
+      const candidates: string[] = [];
+      for (const path of new Set([...staged.paths, ...unstaged.paths])) {
+        if (!staged.blocked.has(path) && await canShowPath(repository.root, path)) candidates.push(path);
+      }
+      const safe = [...(await safeIndexPaths(repository, candidates))];
+      if (!safe.length) throw new WorkspaceError("CONFLICT", "There are no local changes to stash.");
+      const args = ["-c", "commit.gpgsign=false", "stash", "push", "--quiet", ...(text ? ["-m", text] : [])];
+      await runPathCommand(repository, args, safe, false);
+      return {
+        action: "push",
+        entries: await readStashes(repository),
+        status: await gitStatus(repository.root),
+      };
+    });
+  }
+  if (options.action === "pop") {
+    checkedStashRef(options.ref);
+    return mutateGit(root, async (repository) => {
+      const target = await requireStashRef(repository, options.ref);
+      const parents = (await repository.run(["rev-list", "--parents", "-n", "1", target]))
+        .stdout.toString("ascii").trim().split(/\s+/u);
+      const [stashCommit, baseCommit, , untrackedCommit] = parents;
+      if (!stashCommit || !baseCommit) throw new GitExecError(GIT_ERROR_MESSAGE);
+      const { stdout } = await repository.run([
+        "diff-tree", "--no-commit-id", "-r", ...rawDiffFlags.slice(1), "--ignore-submodules=none", "--no-renames",
+        baseCommit, stashCommit, "--",
+      ]);
+      await checkTreeChanges(repository, rawChanges(stdout));
+      if (untrackedCommit) {
+        const { stdout: untracked } = await repository.run([
+          "diff-tree", "--root", "--no-commit-id", "-r", ...rawDiffFlags.slice(1), "--ignore-submodules=none", "--no-renames",
+          untrackedCommit, "--",
+        ]);
+        await checkTreeChanges(repository, rawChanges(untracked));
+      }
+      if (!(await gitSucceeds(repository, ["stash", "pop", "--quiet", target]))) {
+        throw new WorkspaceError("CONFLICT", "Could not apply that stash cleanly due to local conflicts.");
+      }
+      return {
+        action: "pop",
+        entries: await readStashes(repository),
+        status: await gitStatus(repository.root),
+      };
+    });
+  }
+  if (options.action === "drop") {
+    checkedStashRef(options.ref);
+    return mutateGit(root, async (repository) => {
+      const target = await requireStashRef(repository, options.ref);
+      await repository.run(["stash", "drop", "--quiet", target]);
+      return {
+        action: "drop",
+        entries: await readStashes(repository),
+        status: await gitStatus(repository.root),
+      };
+    });
+  }
+  throw new WorkspaceError("INVALID_INPUT", "Unknown Git stash action.");
 }

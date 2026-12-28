@@ -25,7 +25,7 @@ export function Settings({ prefs, onChange }: { prefs: Preferences; onChange: (p
   return <section className="us-page">
     <header className="us-head"><div><h2>Настройки студии</h2><p>Применяются ко всем проектам на этом устройстве.</p></div></header>
     <div className="us-scroll">
-      {error && <Alert color="red" role="alert">{error}</Alert>}
+      {error && <Alert color="red" variant="light" radius="md" role="alert">{error}</Alert>}
       <div className="us-option"><ClockCounterClockwise size={23} weight="duotone" />
         <div><h3>Восстанавливать сессию</h3><p>Открывать последнюю папку и чат из недавних при старте Uya. Команды и агенты остаются остановленными. Черновики не сохраняются.</p></div>
         <Switch aria-label="Восстанавливать сессию" checked={prefs.restore} onChange={(e) => update({ restore: e.currentTarget.checked })} />

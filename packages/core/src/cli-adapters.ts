@@ -1,19 +1,26 @@
 import type { ExecutionMode, MediaAttachment, ToolKind, ToolMeta } from "@ide/protocol";
-import { lstatSync } from "node:fs";
+import { lstatSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { extname, join } from "node:path";
 import { runAcpCli } from "./acp-runner";
 import { commandUpdate, planUpdate } from "./agent-updates";
-import { CliResponseError, type CliPrepare } from "./agents";
-import { claudeIsolationArgs, mcpServersForMode } from "./claude";
+import { CliResponseError, runCli, type CliPrepare } from "./agents";
+import { claudeIsolationArgs, mcpServersForMode, safeExternalAttachmentDirs } from "./claude";
 import { claudeDialog } from "./claude-dialog";
 import { codexDialog } from "./codex-dialog";
 import { classifyCliDiagnostic } from "./cli-diagnostics";
 import { isSafeCliModelName } from "./cli-models";
 import { customCliCommand, customStructuredBlockReason } from "./custom-cli";
-import { buildGeminiInteractionBody, GEMINI_ISOLATED_MEDIA_ERROR, geminiCliInvocation, geminiHasUnmanagedSettings } from "./gemini";
-import { AdapterError, normalizeEffortLevel, type AdapterOutput, type AdapterRequest, type Usage } from "./provider-adapter";
+import {
+  buildGeminiInteractionBody, GEMINI_ISOLATED_MEDIA_ERROR, GEMINI_ISOLATED_TOOL_POLICY,
+  geminiCliInvocation, geminiHasUnmanagedSettings,
+} from "./gemini";
+import { asObject, stringValue, tokenCount, type JsonObject } from "./json-utils";
+import {
+  AdapterError, normalizeEffortLevel, normalizeExecutionMode,
+  type AdapterOutput, type AdapterRequest, type Usage,
+} from "./provider-adapter";
 
 const codexFeatureArgs = [
   "-c", "features.hooks=false",
@@ -26,24 +33,14 @@ const qwenArgs = [
   "--output-format", "stream-json", "--include-partial-messages",
 ];
 
-type JsonObject = Record<string, unknown>;
-
 function record(value: unknown): JsonObject {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : {};
-}
-
-function tokenCount(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  return asObject(value) ?? {};
 }
 
 function collectTokenUsage(usage: Usage, input: unknown, output: unknown, cached: number | undefined): void {
   usage.inputTokens = tokenCount(input);
   usage.outputTokens = tokenCount(output);
   if (cached !== undefined) usage.cachedInputTokens = cached;
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
 function parseLine(line: string): JsonObject {
@@ -162,8 +159,13 @@ function codexToolMeta(item: JsonObject, id: string | undefined, completed: bool
     };
   }
   if (!type.endsWith("_call") && !["command_execution", "file_change", "web_search"].includes(type)) return;
-  const change = Array.isArray(item.changes) ? record(item.changes[0]) : {};
-  const path = toolPath(item) ?? stringValue(change.path) ?? toolPath(input);
+  const changePaths = Array.isArray(item.changes)
+    ? item.changes.map((entry) => stringValue(record(entry).path)).filter((p): p is string => Boolean(p))
+    : [];
+  const path = toolPath(item) ?? changePaths[0] ?? toolPath(input);
+  const multiChangeSummary = changePaths.length > 1
+    ? (changePaths.length <= 3 ? changePaths.join(", ") : `${changePaths.slice(0, 2).join(", ")} (+${changePaths.length - 2} more)`)
+    : undefined;
   const command = stringValue(item.command) ?? stringValue(input.command);
   const result = stringValue(item.aggregated_output) ?? stringValue(item.output) ?? stringValue(item.result)
     ?? extractCodexText(record(item.result)) ?? stringValue(record(item.error).message) ?? stringValue(item.error);
@@ -171,7 +173,7 @@ function codexToolMeta(item: JsonObject, id: string | undefined, completed: bool
     id, name, path, command,
     kind: type === "command_execution" || type === "file_change" ? toolKind(type) : toolKind(name),
     status: completed ? (failed ? "error" : "done") : "running",
-    summary: stringValue(item.summary) ?? stringValue(item.query) ?? command ?? path,
+    summary: stringValue(item.summary) ?? stringValue(item.query) ?? multiChangeSummary ?? command ?? path,
     output: truncateToolOutput(result),
   };
 }
@@ -229,40 +231,78 @@ function codexParser(output: AdapterOutput, usage: Usage, args: readonly string[
   };
 }
 
-function messageToolEmitter(output: AdapterOutput) {
+function extractToolResultText(content: unknown): string | undefined {
+  if (typeof content === "string") return content || undefined;
+  if (!Array.isArray(content)) return undefined;
+  const parts: string[] = [];
+  for (const item of content) {
+    if (typeof item === "string") {
+      parts.push(item);
+      continue;
+    }
+    const block = asObject(item);
+    if (block?.type === "text" && typeof block.text === "string") parts.push(block.text);
+  }
+  return parts.length ? parts.join("\n") : undefined;
+}
+
+function messageToolTracker(output: AdapterOutput) {
   const emitted = new Map<string, ToolMeta>();
-  return (block: JsonObject) => {
-    if (block.type === "tool_result") {
-      const id = stringValue(block.tool_use_id);
-      if (!id) return;
-      const previous = emitted.get(id);
-      if (!previous || previous.status !== "running") return;
-      const text = typeof block.content === "string" ? block.content : Array.isArray(block.content)
-        ? block.content.map((part) => stringValue(record(part).text)).filter(Boolean).join("\n") : undefined;
+  return {
+    emitToolUse(block: JsonObject) {
+      if (block.type !== "tool_use") return;
+      const id = stringValue(block.id);
+      const name = stringValue(block.name) ?? "tool call";
+      const input = record(block.input);
+      if (name === "TodoWrite" || name === "update_plan") {
+        const update = planUpdate(input.todos ?? input.plan);
+        if (update) output.update?.(update);
+      }
+      const path = toolPath(input);
+      const command = stringValue(input.command);
+      const summary = stringValue(input.description) ?? command ?? path;
+      const prev = id ? emitted.get(id) : undefined;
+      if (prev && (
+        prev.status !== "running"
+        || (prev.name === name
+          && (path ?? prev.path) === prev.path
+          && (command ?? prev.command) === prev.command
+          && (summary ?? prev.summary) === prev.summary)
+      )) {
+        return;
+      }
       const meta: ToolMeta = {
-        ...previous, status: block.is_error ? "error" : "done", output: truncateToolOutput(text),
+        id,
+        name,
+        kind: toolKind(name),
+        status: "running",
+        path: path ?? prev?.path,
+        command: command ?? prev?.command,
+        summary: summary ?? prev?.summary,
       };
-      emitted.set(id, meta);
+      if (id) emitted.set(id, meta);
       output.emit("tool", meta.summary ?? meta.name, meta);
-      return;
-    }
-    if (block.type !== "tool_use") return;
-    const id = stringValue(block.id);
-    const name = stringValue(block.name) ?? "tool call";
-    const input = record(block.input);
-    if (name === "TodoWrite" || name === "update_plan") {
-      const update = planUpdate(input.todos ?? input.plan);
-      if (update) output.update?.(update);
-    }
-    const path = toolPath(input);
-    const command = stringValue(input.command);
-    const summary = stringValue(input.description) ?? command ?? path;
-    const previous = id ? emitted.get(id) : undefined;
-    if (previous && (previous.status !== "running" || (!path && !command)
-      || (previous.path === path && previous.command === command))) return;
-    const meta: ToolMeta = { id, name, kind: toolKind(name), status: "running", path, command, summary };
-    if (id) emitted.set(id, meta);
-    output.emit("tool", summary ?? name, meta);
+    },
+    emitToolResult(block: JsonObject) {
+      if (block.type !== "tool_result") return;
+      const id = stringValue(block.tool_use_id) ?? stringValue(block.id);
+      const prev = id ? emitted.get(id) : undefined;
+      if (prev && prev.status !== "running") return;
+      const isError = block.is_error === true;
+      const resultText = extractToolResultText(block.content);
+      const meta: ToolMeta = {
+        id,
+        name: prev?.name ?? "tool",
+        kind: prev?.kind ?? "other",
+        status: isError ? "error" : "done",
+        path: prev?.path,
+        command: prev?.command,
+        summary: prev?.summary,
+        output: truncateToolOutput(resultText),
+      };
+      if (id) emitted.set(id, meta);
+      output.emit("tool", meta.summary ?? meta.name, meta);
+    },
   };
 }
 
@@ -295,7 +335,7 @@ function messageStreamParser(name: string, output: AdapterOutput, usage: Usage, 
   let streamedText = false;
   let emittedAssistantText = false;
   let assistantError: string | undefined;
-  const emitTool = messageToolEmitter(output);
+  const tools = messageToolTracker(output);
   return (line: string): boolean => {
     const event = parseLine(line);
     if (event.type === "system" || event.type === "result") {
@@ -306,17 +346,10 @@ function messageStreamParser(name: string, output: AdapterOutput, usage: Usage, 
       const update = commandUpdate(event.slash_commands, event.agents, event.skills);
       if (update) output.update?.(update);
     }
-    if (event.type === "user") {
-      const content = record(event.message).content;
-      if (Array.isArray(content)) for (const part of content) {
-        const block = record(part);
-        if (block.type === "tool_result") emitTool(block);
-      }
-    }
     if (event.type === "system" && typeof event.model === "string" && isSafeCliModelName(event.model)) {
       usage.model ??= event.model;
     } else if (event.type === "stream_event") {
-      streamedText = emitMessageDelta(record(event.event), output, line, emitTool) || streamedText;
+      streamedText = emitMessageDelta(record(event.event), output, line, tools.emitToolUse) || streamedText;
     } else if (event.type === "assistant") {
       const content = record(event.message).content;
       const texts: string[] = [];
@@ -324,7 +357,7 @@ function messageStreamParser(name: string, output: AdapterOutput, usage: Usage, 
         for (const part of content) {
           const block = record(part);
           if (block.type === "text" && typeof block.text === "string") texts.push(block.text);
-          else if (!event.error) emitTool(block);
+          else if (!event.error) tools.emitToolUse(block);
         }
       }
       if (event.error) {
@@ -333,6 +366,13 @@ function messageStreamParser(name: string, output: AdapterOutput, usage: Usage, 
         for (const text of texts) {
           emittedAssistantText ||= text.length > 0;
           output.emit("text", text);
+        }
+      }
+    } else if (event.type === "user") {
+      const content = record(event.message).content;
+      if (Array.isArray(content)) {
+        for (const part of content) {
+          tools.emitToolResult(record(part));
         }
       }
     } else if (event.type === "result") {
@@ -344,7 +384,12 @@ function messageStreamParser(name: string, output: AdapterOutput, usage: Usage, 
       }
       output.raw(line);
       const counts = record(event.usage);
-      collectTokenUsage(usage, counts.input_tokens, counts.output_tokens, tokenCount(counts.cache_read_input_tokens));
+      const rawInput = tokenCount(counts.input_tokens);
+      const cacheCreation = tokenCount(counts.cache_creation_input_tokens);
+      const totalUncachedInput = rawInput !== undefined || cacheCreation !== undefined
+        ? (rawInput ?? 0) + (cacheCreation ?? 0)
+        : undefined;
+      collectTokenUsage(usage, totalUncachedInput, counts.output_tokens, tokenCount(counts.cache_read_input_tokens));
       return true;
     }
     return false;
@@ -358,10 +403,15 @@ function geminiCachedTokens(stats: JsonObject): number | undefined {
 
 function geminiCliParser(output: AdapterOutput, usage: Usage, args: readonly string[]) {
   let streamed = false;
+  const tools = new Map<string, ToolMeta>();
   return (line: string) => {
     const event = parseLine(line);
-    if (event.type === "init" && typeof event.model === "string" && isSafeCliModelName(event.model)) {
-      usage.model ??= event.model;
+    if (event.type === "init") {
+      const sessionId = stringValue(event.session_id);
+      if (sessionId) usage.providerSessionId = sessionId;
+      if (typeof event.model === "string" && isSafeCliModelName(event.model)) {
+        usage.model ??= event.model;
+      }
     } else if (event.type === "message" && event.role === "assistant" && typeof event.content === "string") {
       if (event.delta !== true && streamed) return false;
       streamed ||= event.delta === true;
@@ -370,6 +420,37 @@ function geminiCliParser(output: AdapterOutput, usage: Usage, args: readonly str
     } else if (event.type === "thought" && typeof event.content === "string") {
       output.raw(JSON.stringify({ type: "thinking", text: event.content }));
       output.emit("thinking", event.content);
+    } else if (event.type === "tool_use") {
+      const id = stringValue(event.tool_id) ?? stringValue(event.id);
+      const name = stringValue(event.tool_name) ?? stringValue(event.name) ?? "tool call";
+      const input = record(event.parameters ?? event.input ?? event.args);
+      const path = toolPath(input);
+      const command = stringValue(input.command) ?? stringValue(input.cmd);
+      const summary = stringValue(input.description) ?? command ?? path;
+      const meta: ToolMeta = { id, name, kind: toolKind(name), status: "running", path, command, summary };
+      if (id) tools.set(id, meta);
+      output.emit("tool", summary ?? name, meta);
+    } else if (event.type === "tool_result") {
+      const id = stringValue(event.tool_id) ?? stringValue(event.id);
+      const prev = id ? tools.get(id) : undefined;
+      const failed = event.status === "error" || event.status === "failed" || event.is_error === true || Boolean(event.error);
+      const outputText = stringValue(event.output)
+        ?? extractToolResultText(event.content)
+        ?? stringValue(record(event.error).message)
+        ?? stringValue(event.error);
+      const name = prev?.name ?? stringValue(event.tool_name) ?? "tool";
+      const meta: ToolMeta = {
+        id,
+        name,
+        kind: prev?.kind ?? toolKind(name),
+        status: failed ? "error" : "done",
+        path: prev?.path,
+        command: prev?.command,
+        summary: prev?.summary,
+        output: truncateToolOutput(outputText),
+      };
+      if (id) tools.set(id, meta);
+      output.emit("tool", meta.summary ?? meta.name, meta);
     } else if (event.type === "error") {
       const error = record(event.error);
       const message = typeof error.message === "string"
@@ -459,19 +540,61 @@ function geminiApiParser(output: AdapterOutput, usage: Usage, args: readonly str
 
 function openCodeParser(output: AdapterOutput, usage: Usage, args: readonly string[]) {
   let stepComplete = false;
+  const tools = new Map<string, ToolMeta>();
   return (line: string) => {
     const event = parseLine(line);
     const part = record(event.part);
+    const sessionId = stringValue(event.sessionID) ?? stringValue(part.sessionID);
+    if (sessionId) usage.providerSessionId = sessionId;
     if (event.type === "step_start") stepComplete = false;
     if ((event.type === "text" || event.type === "reasoning") && typeof part.text === "string") {
       output.raw(JSON.stringify({ type: event.type, text: part.text }));
       output.emit(event.type === "text" ? "text" : "thinking", part.text);
+    } else if (event.type === "tool_use" || event.type === "tool") {
+      const state = record(part.state);
+      const id = stringValue(part.callID) ?? stringValue(part.id) ?? stringValue(event.callID) ?? stringValue(event.id);
+      const prev = id ? tools.get(id) : undefined;
+      const name = stringValue(part.tool) ?? stringValue(event.tool) ?? stringValue(event.name) ?? prev?.name ?? "tool";
+      const input = record(state.input ?? part.input ?? event.input);
+      const path = toolPath(input) ?? prev?.path;
+      const command = stringValue(input.command) ?? stringValue(input.cmd) ?? prev?.command;
+      const summary = stringValue(state.title) ?? stringValue(input.description) ?? command ?? path ?? prev?.summary;
+      const rawStatus = state.status ?? part.status ?? event.status;
+      const status = rawStatus === "completed" || rawStatus === "done"
+        ? "done"
+        : rawStatus === "error" || rawStatus === "failed"
+          ? "error"
+          : "running";
+      const resultText = stringValue(state.output) ?? stringValue(state.error) ?? stringValue(part.output);
+      const meta: ToolMeta = {
+        id, name, kind: toolKind(name), status, path, command, summary,
+        output: truncateToolOutput(resultText) ?? prev?.output,
+      };
+      if (id) tools.set(id, meta);
+      output.emit("tool", summary ?? name, meta);
+    } else if (event.type === "tool_result") {
+      const id = stringValue(part.callID) ?? stringValue(event.callID) ?? stringValue(event.tool_use_id) ?? stringValue(event.id);
+      const prev = id ? tools.get(id) : undefined;
+      const failed = event.is_error === true || event.status === "error" || part.status === "error" || Boolean(event.error);
+      const outputText = stringValue(part.output) ?? stringValue(event.output)
+        ?? extractToolResultText(event.content) ?? stringValue(record(event.error).message);
+      const name = prev?.name ?? stringValue(part.tool) ?? stringValue(event.name) ?? "tool";
+      const meta: ToolMeta = {
+        id, name, kind: prev?.kind ?? toolKind(name), status: failed ? "error" : "done",
+        path: prev?.path, command: prev?.command, summary: prev?.summary,
+        output: truncateToolOutput(outputText),
+      };
+      if (id) tools.set(id, meta);
+      output.emit("tool", meta.summary ?? meta.name, meta);
     } else if (event.type === "step_finish") {
       const tokens = record(part.tokens);
       const input = tokenCount(tokens.input);
       const outputCount = tokenCount(tokens.output);
+      const cache = asObject(tokens.cache);
+      const cached = tokenCount(cache?.read ?? tokens.cache_read ?? tokens.cached);
       if (input !== undefined) usage.inputTokens = (usage.inputTokens ?? 0) + input;
       if (outputCount !== undefined) usage.outputTokens = (usage.outputTokens ?? 0) + outputCount;
+      if (cached !== undefined) usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + cached;
       stepComplete = true;
     } else if (event.type === "error") {
       const error = record(event.error);
@@ -493,6 +616,10 @@ function literalPrompt(prompt: string) {
   // These CLIs also read @paths and interpret certain leading slash commands.
   const json = JSON.stringify(prompt).replaceAll("@", "\\u0040");
   return `Answer the user request below. It is encoded as a JSON string, so interpret JSON escapes as literal user text.\n\n${json}`;
+}
+
+function agentSafePrompt(prompt: string) {
+  return prompt.trimStart().startsWith("/") ? literalPrompt(prompt) : prompt;
 }
 
 function cliAccess({ accessMode = "isolated", workingDirectory, workspacePath }: AdapterRequest): {
@@ -536,7 +663,9 @@ export const prepareCodex: CliPrepare = async (request, scratchDir, usage) => {
   const sessionId = cwd ? safeSessionId(request.providerSessionId) : undefined;
   const effort = normalizeEffortLevel(request.effort);
   const level = effort === "minimal" ? "low" : effort;
-  const imageFeature = request.provider.nativeCapabilities?.includes("image") ? ["--enable", "image_generation"] : [];
+  const imageFeature = mode === "agent" && !request.planMode && request.provider.nativeCapabilities?.includes("image")
+    ? ["--enable", "image_generation"]
+    : [];
   if (cwd && (request.requestInput || request.requestApproval)) {
     if (request.mediaAttachments?.some(({ mimeType }) => !mimeType.startsWith("image/"))) {
       throw new AdapterError("Codex поддерживает только изображения.");
@@ -557,10 +686,18 @@ export const prepareCodex: CliPrepare = async (request, scratchDir, usage) => {
     return `${quote}${value}${quote}`;
   };
   const activeMcpServers = mcpServersForMode(mode, request.mcpServers);
-  const mcpArgs = activeMcpServers.flatMap(({ name, command, args }) => [
-    "-c", `mcp_servers.${name}.command=${tomlString(command)}`,
-    "-c", `mcp_servers.${name}.args=[${args.map(tomlString).join(",")}]`,
-  ]);
+  const mcpArgs = activeMcpServers.flatMap(({ name, command, args, env }) => {
+    const envEntries = Object.entries(env ?? {});
+    const envArg = envEntries.length
+      ? ["-c", `mcp_servers.${name}.env={${envEntries.map(([key, value]) =>
+        `${/^[A-Za-z0-9_-]+$/.test(key) ? key : tomlString(key)}=${tomlString(value)}`).join(",")}}`]
+      : [];
+    return [
+      "-c", `mcp_servers.${name}.command=${tomlString(command)}`,
+      "-c", `mcp_servers.${name}.args=[${args.map(tomlString).join(",")}]`,
+      ...envArg,
+    ];
+  });
   // --approve-for-me owns the workspace-write sandbox and conflicts with -s / -a.
   const auto = mode === "agent" && request.approvalPolicy === "auto";
   const sandbox = [...(auto ? [] : ["--sandbox", mode === "agent" ? "workspace-write" : "read-only"]), ...(cwd ? ["-C", cwd] : [])];
@@ -575,7 +712,7 @@ export const prepareCodex: CliPrepare = async (request, scratchDir, usage) => {
   const images = await stageMediaAttachments(scratchDir, request.mediaAttachments);
   const args = [
     ...modelArgs(request), ...(auto ? ["--approve-for-me"] : ["--ask-for-approval", "never"]),
-    ...(isolated ? ["--disable", "shell_tool"] : []),
+    ...(isolated ? ["--disable", "shell_tool", "--disable", "unified_exec"] : []),
     ...imageFeature,
     ...(isolated ? [...codexFeatureArgs, "-c", `web_search=${tomlString("disabled")}`] : []),
     ...(level ? ["-c", `model_reasoning_effort=${tomlString(level)}`] : []),
@@ -609,6 +746,7 @@ export const prepareClaude: CliPrepare = async (request, scratchDir, usage) => {
   if (effort === "minimal") effort = "low";
   if (effort === "xhigh") effort = "high";
   const media = request.mediaAttachments;
+  const addDirs = isolated ? [] : safeExternalAttachmentDirs(cwd, request.fileAttachments);
   const args = [
     ...modelArgs(request), ...(effort ? ["--effort", effort] : []),
     ...(request.cliAgent && !isolated ? ["--agent", request.cliAgent] : []),
@@ -616,6 +754,7 @@ export const prepareClaude: CliPrepare = async (request, scratchDir, usage) => {
     ...(media?.length || interactive ? ["--input-format", "stream-json"] : []),
     ...(interactive ? ["--permission-prompt-tool", "stdio", "--replay-user-messages"] : []),
     "--include-partial-messages", ...accessArgs,
+    ...addDirs.flatMap((dir) => ["--add-dir", dir]),
     ...(sessionId ? ["--resume", sessionId] : []),
   ];
   const encode = (text: string) => JSON.stringify({
@@ -705,19 +844,101 @@ export const prepareGeminiApi: CliPrepare = (request, _cwd, usage) => {
   };
 };
 
-export async function runAntigravity(request: AdapterRequest): Promise<Usage> {
-  const { providerSessionId, cachedInputTokens, ...usage } = await runAcpCli(request, {
-    args: ["acp", "--sandbox", "--disable-telemetry",
-      ...(request.cliAgent && request.accessMode !== "isolated" ? ["--agent", request.cliAgent] : [])],
-    encode: literalPrompt,
-    fallbackError: "Antigravity could not complete this run. Check your Google sign-in in Terminal (`agy`).",
-  });
+function normalizeAcpUsage(request: AdapterRequest, result: Usage): Usage {
+  const { providerSessionId, cachedInputTokens, ...usage } = result;
   // One-shot ACP sessions are disposed at the end of the run.
   return {
     ...usage,
     ...(request.conversationKey && providerSessionId ? { providerSessionId } : {}),
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
   };
+}
+
+export async function runAntigravity(request: AdapterRequest): Promise<Usage> {
+  const mode = normalizeExecutionMode(request.accessMode) ?? "isolated";
+  const result = await runAcpCli(request, {
+    args: [
+      "acp", "--sandbox", "--disable-telemetry",
+      ...(request.cliAgent && mode !== "isolated" ? ["--agent", request.cliAgent] : []),
+    ],
+    encode: mode === "agent" ? agentSafePrompt : literalPrompt,
+    fallbackError: "Antigravity could not complete this run. Check your Google sign-in in Terminal (`agy`).",
+  });
+  return normalizeAcpUsage(request, result);
+}
+
+export async function runGeminiAcp(request: AdapterRequest): Promise<Usage> {
+  const mode = normalizeExecutionMode(request.accessMode) ?? "isolated";
+  if (mode === "isolated" && request.mediaAttachments?.length) {
+    throw new AdapterError(GEMINI_ISOLATED_MEDIA_ERROR);
+  }
+  if (request.mediaAttachments?.some(({ mimeType }) => !mimeType.startsWith("image/"))) {
+    return runCli(request, prepareGeminiCli);
+  }
+  const result = await runAcpCli(request, {
+    args: mode === "read-only"
+      ? ["--approval-mode", "plan", "--acp"]
+      : ["--approval-mode", "default", "--acp"],
+    ...(mode === "isolated" ? {
+      prepareSession: (scratchDir: string) => {
+        const policyPath = join(scratchDir, "uya-read-only.toml");
+        const disabledName = `uya-disabled-${crypto.randomUUID()}`;
+        writeFileSync(policyPath, GEMINI_ISOLATED_TOOL_POLICY, { mode: 0o600 });
+        return {
+          args: [
+            "--extensions", "none", "--allowed-mcp-server-names", disabledName,
+            "--policy", policyPath, "--approval-mode", "default", "--acp",
+          ],
+        };
+      },
+    } : {}),
+    env: { GEMINI_CLI_TRUST_WORKSPACE: "true" },
+    encode: mode === "agent" ? agentSafePrompt : literalPrompt,
+    fallbackError: "Gemini CLI could not complete this run. Check authentication in Terminal (`gemini`).",
+  });
+  return normalizeAcpUsage(request, result);
+}
+
+export async function runOpenCodeAcp(request: AdapterRequest): Promise<Usage> {
+  if (request.mediaAttachments?.some(({ mimeType }) => !mimeType.startsWith("image/"))) {
+    return runCli(request, prepareOpenCode);
+  }
+  const mode = normalizeExecutionMode(request.accessMode) ?? "isolated";
+  const activeMcpServers = mcpServersForMode(mode, request.mcpServers);
+  const permission = {
+    "*": mode === "agent" ? "ask" : "deny",
+    ...(mode !== "isolated" ? { read: "allow", glob: "allow", grep: "allow", list: "allow" } : {}),
+    ...Object.fromEntries(activeMcpServers.map(({ name }) => [`${name}_*`, "allow"])),
+  };
+  const result = await runAcpCli(request, {
+    args: ["acp", "--pure"],
+    env: {
+      OPENCODE_CONFIG: undefined,
+      OPENCODE_TEST_HOME: undefined,
+      OPENCODE_DISABLE_CLAUDE_CODE: "1",
+      OPENCODE_DISABLE_AUTOUPDATE: "1",
+      OPENCODE_DISABLE_MODELS_FETCH: "1",
+      ...(mode === "isolated" ? {
+        OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+        OPENCODE_DB: ":memory:",
+      } : {}),
+      OPENCODE_PERMISSION: JSON.stringify(permission),
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ share: "disabled", permission }),
+    },
+    encode: mode === "agent" ? agentSafePrompt : undefined,
+    fallbackError: "OpenCode could not complete this run. Check authentication in Terminal (`opencode auth login`).",
+  });
+  return normalizeAcpUsage(request, result);
+}
+
+export async function runKimiAcp(request: AdapterRequest): Promise<Usage> {
+  const mode = normalizeExecutionMode(request.accessMode) ?? "isolated";
+  const result = await runAcpCli(request, {
+    args: ["acp"],
+    encode: mode === "agent" ? agentSafePrompt : literalPrompt,
+    fallbackError: "Kimi Code could not complete this run. Check authentication in Terminal (`kimi login`).",
+  });
+  return normalizeAcpUsage(request, result);
 }
 
 function mayExist(path: string): boolean {
@@ -777,9 +998,7 @@ export const prepareOpenCode: CliPrepare = async (request, scratchDir, usage) =>
     parse: openCodeParser(request.output, usage, args),
     env: {
       XDG_CONFIG_HOME: scratchDir,
-      XDG_DATA_HOME: scratchDir,
       XDG_STATE_HOME: scratchDir,
-      XDG_CACHE_HOME: scratchDir,
       TMPDIR: scratchDir,
       OPENCODE_CONFIG_DIR: scratchDir,
       OPENCODE_CONFIG: undefined,
@@ -789,8 +1008,6 @@ export const prepareOpenCode: CliPrepare = async (request, scratchDir, usage) =>
       OPENCODE_DISABLE_AUTOUPDATE: "1",
       OPENCODE_DISABLE_MODELS_FETCH: "1",
       OPENCODE_DB: ":memory:",
-      // Saved authorizations can include well-known remote configuration loaders.
-      OPENCODE_AUTH_CONTENT: "{}",
       OPENCODE_PERMISSION: JSON.stringify(permission),
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         share: "disabled",

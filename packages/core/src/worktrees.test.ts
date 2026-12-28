@@ -136,6 +136,50 @@ test("creates two isolated slots and persists run, verify and refreshed stats", 
   expect(store.listArenas).toHaveBeenCalledWith(workspace, 20);
 });
 
+test("holds a Studio slot through review and verification and refuses cleanup until every owner leaves", async () => {
+  await baseline({ "note.md": "base\n" });
+  const arena = await manager.create(workspace, { prompt, slots });
+  const [left, right] = arena.slots;
+  await expect(manager.reserveTaskSlot(dataDir, arena.id, left.id)).rejects.toMatchObject({ code: -32009 });
+  const task = await manager.reserveTaskSlot(workspace, arena.id, left.id);
+  const parallel = await manager.reserveTaskSlot(workspace, arena.id, right.id);
+  await expect(manager.reserveTaskSlot(workspace, arena.id, left.id)).rejects.toMatchObject({ code: -32009 });
+  expect(manager.attachRun(arena.id, left.id, "other")).toBeUndefined();
+  expect(manager.attachRun(arena.id, left.id, "other", parallel)).toBeUndefined();
+  expect(() => manager.recordVerify(arena.id, left.id, { command: "other", status: "running" })).toThrow();
+  await expect(manager.apply(arena.id, right.id, { mode: "workspace" })).rejects.toMatchObject({ code: -32009 });
+  task.release();
+  await expect(manager.discard(arena.id)).rejects.toMatchObject({ code: -32009 });
+  expect(await read(left.worktreePath, "note.md")).toBe("base\n");
+  parallel.release();
+  await manager.discard(arena.id);
+  await expectCleaned(arena);
+}, 15_000);
+
+test("startup recovers interrupted slot work and checks without deleting edits or repeating commands", async () => {
+  await baseline({ "note.md": "base\n" });
+  const arena = await manager.create(workspace, { prompt, slots });
+  const [left, right] = arena.slots;
+  await file(left.worktreePath, "note.md", "partial work\n");
+  manager.attachRun(arena.id, left.id, "stopped");
+  await expect(manager.discard(arena.id)).rejects.toMatchObject({ code: -32009 });
+  expect(manager.attachRun(arena.id, left.id, "overlap")).toBeUndefined();
+  manager.recordVerify(arena.id, right.id, { command: "check", status: "running" });
+  expect(manager.attachRun(arena.id, right.id, "overlap")).toBeUndefined();
+  await expect(manager.reserveTaskSlot(workspace, arena.id, right.id)).rejects.toMatchObject({ code: -32009 });
+  const restarted = new WorktreeArenaManager(dataDir, store);
+  await restarted.cleanupOrphans();
+  const after = await restarted.get(arena.id, false);
+  expect(after.slots[0].status).toBe("failed");
+  expect(after.slots[1].verify?.status).toBe("cancelled");
+  restarted.recordVerify(arena.id, right.id, { command: "check", status: "running" });
+  await expect(restarted.apply(arena.id, left.id, { mode: "workspace" })).rejects.toMatchObject({ code: -32009 });
+  await expect(restarted.discard(arena.id)).rejects.toMatchObject({ code: -32009 });
+  restarted.recordVerify(arena.id, right.id, { command: "check", status: "cancelled" });
+  expect(await read(left.worktreePath, "note.md")).toBe("partial work\n");
+  (await restarted.reserveTaskSlot(workspace, arena.id, right.id)).release();
+}, 15_000);
+
 test("seeds both slots with public staged, unstaged, binary and eligible untracked work", async () => {
   const originalBinary = Buffer.alloc(2 * 1024 * 1024 + 4096);
   const editedBinary = randomBytes(originalBinary.length);
@@ -516,4 +560,137 @@ test("ignores inherited Git overrides and disables checkout hooks and file filte
     if (previousGitDir === undefined) delete process.env.GIT_DIR;
     else process.env.GIT_DIR = previousGitDir;
   }
+});
+
+test("bootstraps gitignored dependency caches via symlink without leaking into diff or apply, and skips symlinked roots or .env", async () => {
+  // Trailing slash on node_modules/ exercises Git's directory-only ignore rule against symlinks.
+  await baseline({ ".gitignore": "node_modules/\n.venv\n.env\n", "note.md": "base\n" });
+  await file(workspace, "node_modules/pkg/index.js", "export const ok = true;\n");
+  await file(workspace, ".venv/pyvenv.cfg", "home = /usr/bin\n");
+  await file(workspace, ".env", "SECRET=do-not-link\n");
+  await file(workspace, "venv/non-ignored.txt", "keep\n");
+
+  const arena = await manager.create(workspace, { prompt, slots, includeDirty: false });
+  expect(arena.slots.map((slot) => slot.portOffset)).toEqual([100, 200]);
+
+  for (const slot of arena.slots) {
+    const nmLink = join(slot.worktreePath, "node_modules");
+    const venvLink = join(slot.worktreePath, ".venv");
+    expect((await lstat(nmLink)).isSymbolicLink()).toBe(true);
+    expect((await lstat(venvLink)).isSymbolicLink()).toBe(true);
+    expect(await read(slot.worktreePath, "node_modules/pkg/index.js")).toBe("export const ok = true;\n");
+    expect(await read(slot.worktreePath, ".venv/pyvenv.cfg")).toBe("home = /usr/bin\n");
+    // Protected .env and non-gitignored venv are never copied or linked.
+    await expect(lstat(join(slot.worktreePath, ".env"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(lstat(join(slot.worktreePath, "venv"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(slot.filesChanged).toBe(0);
+    expect(slot.files).toEqual([]);
+  }
+
+  // Edit a tracked file and even run `git add -A` in slot-1 (which stages the node_modules symlink under `node_modules/`).
+  const winner = arena.slots[0];
+  await file(winner.worktreePath, "note.md", "updated\n");
+  await git(winner.worktreePath, "add", "-A");
+
+  const refreshed = await manager.get(arena.id);
+  expect(refreshed.slots[0].files).toEqual([{ path: "note.md", status: "modified", additions: 1, deletions: 1 }]);
+  const fullDiff = await manager.slotDiff(arena.id, winner.id);
+  expect(fullDiff.diff).toContain("+updated\n");
+  expect(fullDiff.diff).not.toContain("node_modules");
+  expect(fullDiff.diff).not.toContain(".venv");
+
+  const applied = await manager.apply(arena.id, winner.id, { mode: "workspace" });
+  expect(applied.appliedFiles).toEqual(["note.md"]);
+  expect(await read(workspace, "note.md")).toBe("updated\n");
+  // Main workspace dependency caches and .env remain intact after cleanup.
+  expect(await read(workspace, "node_modules/pkg/index.js")).toBe("export const ok = true;\n");
+  expect(await read(workspace, ".venv/pyvenv.cfg")).toBe("home = /usr/bin\n");
+  expect(await read(workspace, ".env")).toBe("SECRET=do-not-link\n");
+  await expectCleaned(arena);
+
+  // If workspace root node_modules is itself a symlink, it must NEVER be linked into worktrees.
+  const externalModules = join(fixture, "external-modules");
+  await file(externalModules, "pkg/index.js", "external\n");
+  await rm(join(workspace, "node_modules"), { recursive: true, force: true });
+  await symlink(externalModules, join(workspace, "node_modules"), directoryLink);
+
+  const arenaWithSymlinkRoot = await manager.create(workspace, { prompt, slots, includeDirty: false });
+  for (const slot of arenaWithSymlinkRoot.slots) {
+    await expect(lstat(join(slot.worktreePath, "node_modules"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await lstat(join(slot.worktreePath, ".venv"))).isSymbolicLink()).toBe(true);
+  }
+  await manager.discard(arenaWithSymlinkRoot.id);
+  expect(await read(externalModules, "pkg/index.js")).toBe("external\n");
+});
+
+test("health() counts active vs orphaned worktrees without following symlinks and pruneOrphaned() sweeps only orphans", async () => {
+  expect(await manager.health()).toEqual({
+    totalWorktrees: 0, activeWorktrees: 0, orphanedWorktrees: 0, totalBytes: 0, orphanedBytes: 0,
+  });
+  expect(await manager.pruneOrphaned(workspace)).toEqual({ removedCount: 0, freedBytes: 0 });
+
+  await baseline({ ".gitignore": "node_modules/\n", "note.md": "base\n" });
+  const bigExternalPayload = Buffer.alloc(256 * 1024, 0x61);
+  await file(workspace, "node_modules/big.bin", bigExternalPayload);
+
+  const activeArena = await manager.create(workspace, { prompt, slots, includeDirty: false });
+  const activeOnlyHealth = await manager.health();
+  expect(activeOnlyHealth.totalWorktrees).toBe(1);
+  expect(activeOnlyHealth.activeWorktrees).toBe(1);
+  expect(activeOnlyHealth.orphanedWorktrees).toBe(0);
+  expect(activeOnlyHealth.orphanedBytes).toBe(0);
+  expect(activeOnlyHealth.totalBytes).toBeGreaterThan(0);
+  // Bootstrapped node_modules symlink (256 KiB target) must count as 0 bytes.
+  expect(activeOnlyHealth.totalBytes).toBeLessThan(64 * 1024);
+
+  // Create an orphaned arena folder with exact known regular-file bytes + a symlink to a large external folder.
+  const activeRoot = dirname(activeArena.slots[0].worktreePath);
+  const repoDir = dirname(activeRoot);
+  const orphanDir = join(repoDir, "orphan-stale-001");
+  const orphanPayload = Buffer.alloc(2048, 0x78);
+  await file(orphanDir, "slot-1/stale.bin", orphanPayload);
+  const outside = join(fixture, "outside-heavy");
+  await file(outside, "huge.bin", bigExternalPayload);
+  await symlink(outside, join(orphanDir, "slot-1", "node_modules"), directoryLink);
+  await symlink(outside, join(repoDir, "outside-repo-link"), directoryLink);
+
+  // Also create an applied arena with cleanup: false so its leftover folder counts as orphaned/stale.
+  const appliedArena = await manager.create(workspace, { prompt, slots, includeDirty: false });
+  await file(appliedArena.slots[0].worktreePath, "note.md", "branch-winner\n");
+  await manager.apply(appliedArena.id, appliedArena.slots[0].id, { mode: "branch", cleanup: false });
+
+  const mixedHealth = await manager.health();
+  expect(mixedHealth.totalWorktrees).toBe(3);
+  expect(mixedHealth.activeWorktrees).toBe(1);
+  expect(mixedHealth.orphanedWorktrees).toBe(2);
+  expect(mixedHealth.orphanedBytes).toBeGreaterThanOrEqual(orphanPayload.length);
+  expect(mixedHealth.orphanedBytes).toBeLessThan(64 * 1024);
+  expect(mixedHealth.totalBytes).toBe(activeOnlyHealth.totalBytes + mixedHealth.orphanedBytes);
+
+  const pruned = await manager.pruneOrphaned(workspace);
+  expect(pruned).toEqual({
+    removedCount: 2,
+    freedBytes: mixedHealth.orphanedBytes,
+  });
+
+  // Orphan folders are gone, while active arena, workspace node_modules, and outside symlink target survive untouched.
+  await expect(lstat(orphanDir)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(lstat(appliedArena.slots[0].worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await read(activeArena.slots[0].worktreePath, "note.md")).toBe("base\n");
+  expect((await readFile(join(outside, "huge.bin"))).length).toBe(bigExternalPayload.length);
+  expect((await readFile(join(workspace, "node_modules/big.bin"))).length).toBe(bigExternalPayload.length);
+
+  const afterPrune = await manager.health();
+  expect(afterPrune).toEqual({
+    totalWorktrees: 1,
+    activeWorktrees: 1,
+    orphanedWorktrees: 0,
+    totalBytes: activeOnlyHealth.totalBytes,
+    orphanedBytes: 0,
+  });
+
+  await manager.discard(activeArena.id);
+  expect(await manager.health()).toEqual({
+    totalWorktrees: 0, activeWorktrees: 0, orphanedWorktrees: 0, totalBytes: 0, orphanedBytes: 0,
+  });
 });

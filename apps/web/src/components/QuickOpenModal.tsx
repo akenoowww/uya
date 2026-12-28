@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Group, Loader, Modal, ScrollArea, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import { FileCode, MagnifyingGlass } from "@phosphor-icons/react";
 import type { RpcCall } from "@ide/protocol";
+import { isImeComposing } from "../workbenchStore";
 
 interface PickerProps {
   root: string | null;
@@ -51,14 +52,14 @@ export function ProjectFilePicker({ root, rpc, onOpenFile, activePath, placehold
       <TextInput
         autoFocus data-autofocus autoComplete="off" aria-label={placeholder}
         size="sm" value={query}
-        role="combobox" aria-expanded={paths.length > 0} aria-controls={list}
+        role="combobox" aria-autocomplete="list" aria-expanded={paths.length > 0} aria-controls={list}
         aria-activedescendant={paths[selected] ? list + "-" + selected : undefined}
         onChange={(event) => { setQuery(event.currentTarget.value); setSelected(0); }}
         placeholder={root ? placeholder : "Сначала откройте папку проекта"}
-        leftSection={waiting ? <Loader size={14} /> : <MagnifyingGlass size={15} />}
+        leftSection={waiting ? <Loader size={14} aria-hidden="true" /> : <MagnifyingGlass size={15} aria-hidden="true" />}
         spellCheck={false}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (isImeComposing(event)) return;
           if (event.key === "Enter") {
             event.preventDefault();
             if (paths[selected]) onOpenFile(paths[selected]);
@@ -83,10 +84,10 @@ export function ProjectFilePicker({ root, rpc, onOpenFile, activePath, placehold
                 onClick={() => onOpenFile(path)}
               >
                 <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-                  <FileCode size={14} weight="duotone" color="var(--uya-info)" style={{ flexShrink: 0 }} />
+                  <FileCode size={14} weight="duotone" color="var(--uya-info)" style={{ flexShrink: 0 }} aria-hidden="true" />
                   <Text size="xs" fw={560} truncate="end">{name}</Text>
-                  {dir && <Text size="11px" c="dimmed" truncate="start">{dir}</Text>}
-                  {activePath === path && <Text size="11px" c="dimmed" ml="auto">Открыт</Text>}
+                  {dir && <Text fz="var(--uya-text-2xs)" c="dimmed" truncate="start">{dir}</Text>}
+                  {activePath === path && <Text fz="var(--uya-text-2xs)" c="dimmed" ml="auto">Открыт</Text>}
                 </Group>
               </UnstyledButton>
             );

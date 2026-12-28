@@ -1,4 +1,5 @@
 import type { ConversationMessage, EffortLevel, MediaAttachment } from "@ide/protocol";
+import { asObject, tokenCount, type JsonObject } from "./json-utils";
 import { fetchLoopback, type LoopbackFetch } from "./loopback-http";
 import { AdapterError, normalizeEffortLevel } from "./provider-adapter";
 
@@ -11,7 +12,6 @@ const ports = {
 export type LocalRuntimeId = keyof typeof ports;
 
 type FetchRuntime = LoopbackFetch;
-type JsonObject = Record<string, unknown>;
 type Usage = { inputTokens?: number; outputTokens?: number };
 type Output = {
   emit(type: "text" | "thinking" | "tool", text: string): void;
@@ -40,10 +40,6 @@ export function isLocalRuntimeId(id: string): id is LocalRuntimeId {
   return Object.hasOwn(ports, id);
 }
 
-function object(value: unknown): JsonObject | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : undefined;
-}
-
 function array(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
@@ -56,10 +52,6 @@ function modelName(value: unknown): value is string {
 
 function remote(model: JsonObject): boolean {
   return Boolean(model.remote_host || model.remote_model || model.remote === true || model.cloud === true);
-}
-
-function count(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 async function* decode(body: ReadableStream<Uint8Array>, signal: AbortSignal): AsyncGenerator<string> {
@@ -95,7 +87,7 @@ async function fetchJson(fetchRuntime: FetchRuntime, url: string, signal: AbortS
     if (text.length + chunk.length > MAX_RESPONSE_CHARS) return;
     text += chunk;
   }
-  return object(JSON.parse(text));
+  return asObject(JSON.parse(text));
 }
 
 async function modelsAt(id: LocalRuntimeId, origin: string, signal: AbortSignal, fetchRuntime: FetchRuntime): Promise<string[]> {
@@ -103,12 +95,12 @@ async function modelsAt(id: LocalRuntimeId, origin: string, signal: AbortSignal,
     // The native endpoint distinguishes loaded local LLM instances from embeddings and downloadable models.
     const list = await fetchJson(fetchRuntime, origin + "/api/v1/models", signal);
     return array(list?.models).flatMap((entry) => {
-      const model = object(entry);
+      const model = asObject(entry);
       if (!model || model.type !== "llm" || (model.format !== "gguf" && model.format !== "mlx") || remote(model)) {
         return [];
       }
       return array(model.loaded_instances)
-        .map((instance) => object(instance)?.id)
+        .map((instance) => asObject(instance)?.id)
         .filter(modelName);
     });
   }
@@ -116,7 +108,7 @@ async function modelsAt(id: LocalRuntimeId, origin: string, signal: AbortSignal,
   const list = await fetchJson(fetchRuntime, origin + "/v1/models", signal);
   if (list?.object !== "list") return [];
   const models = array(list.data).flatMap((entry) => {
-    const value = object(entry);
+    const value = asObject(entry);
     return value && value.object === "model" && modelName(value.id) && !remote(value)
       ? [{ id: value.id, ownedBy: value.owned_by, status: value.status, created: value.created }]
       : [];
@@ -125,20 +117,20 @@ async function modelsAt(id: LocalRuntimeId, origin: string, signal: AbortSignal,
   if (id === "llamacpp") {
     return models.filter((model) => {
       if (model.ownedBy !== "llamacpp") return false;
-      const state = object(model.status)?.value;
+      const state = asObject(model.status)?.value;
       return model.status === undefined || state === "loaded" || state === "sleeping";
     }).map(({ id: name }) => name);
   }
 
   // Both servers commonly use port 8080. The MLX endpoint returns a filtered list
   // for an unknown repository, plus its startup model if configured by local path.
-  const cached = models.filter((model) => model.ownedBy === undefined && count(model.created) !== undefined);
+  const cached = models.filter((model) => model.ownedBy === undefined && tokenCount(model.created) !== undefined);
   if (!cached.length || cached.length !== models.length) return [];
   const scoped = await fetchJson(fetchRuntime, origin + MLX_PROBE_PATH, signal);
   if (scoped?.object !== "list" || !Array.isArray(scoped.data)) return [];
   const configuredPaths = new Set(cached.filter((model) => model.id.startsWith("/")).map((model) => model.id));
   return scoped.data.every((entry) => {
-    const model = object(entry);
+    const model = asObject(entry);
     return typeof model?.id === "string" && configuredPaths.has(model.id);
   }) ? cached.map((model) => model.id) : [];
 }
@@ -194,7 +186,7 @@ async function readCompletion(body: ReadableStream<Uint8Array>, signal: AbortSig
     }
     let packet: JsonObject | undefined;
     try {
-      packet = object(JSON.parse(frame));
+      packet = asObject(JSON.parse(frame));
     } catch {
       throw new Error("The runtime returned a malformed stream record.");
     }
@@ -202,14 +194,14 @@ async function readCompletion(body: ReadableStream<Uint8Array>, signal: AbortSig
       throw new Error("The runtime reported a generation error.");
     }
 
-    const choice = object(packet.choices[0]);
-    const delta = object(choice?.delta);
+    const choice = asObject(packet.choices[0]);
+    const delta = asObject(choice?.delta);
     if (array(delta?.tool_calls).length || delta?.function_call || choice?.finish_reason === "tool_calls") {
       throw new Error("The runtime requested a tool in a read-only run.");
     }
-    const tokens = object(packet.usage);
-    usage.inputTokens = count(tokens?.prompt_tokens) ?? usage.inputTokens;
-    usage.outputTokens = count(tokens?.completion_tokens) ?? usage.outputTokens;
+    const tokens = asObject(packet.usage);
+    usage.inputTokens = tokenCount(tokens?.prompt_tokens) ?? usage.inputTokens;
+    usage.outputTokens = tokenCount(tokens?.completion_tokens) ?? usage.outputTokens;
     const text = typeof delta?.content === "string" ? delta.content : undefined;
     const thought = delta?.reasoning_content ?? delta?.reasoning;
     const thinking = typeof thought === "string" ? thought : undefined;

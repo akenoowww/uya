@@ -1,14 +1,7 @@
 import type { EffortLevel } from "@ide/protocol";
 import type { CliModelDiscovery } from "./cli-models";
+import { asObject, type JsonObject } from "./json-utils";
 import { effortLevels, normalizeEffortLevel } from "./provider-adapter";
-
-type JsonObject = Record<string, unknown>;
-
-function asObject(value: unknown): JsonObject | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as JsonObject
-    : undefined;
-}
 
 function isSafeModelId(value: unknown): value is string {
   return typeof value === "string"
@@ -43,18 +36,18 @@ function uniqueEfforts(candidates: Iterable<unknown>): EffortLevel[] {
   return effortLevels.filter((level) => seen.has(level));
 }
 
-function extractOptionValues(value: unknown): unknown[] {
-  const options = Array.isArray(value) ? value : [];
-  return options
-    .flatMap((item) => {
-      const group = asObject(item)?.options;
-      return Array.isArray(group) ? group : [item];
-    })
-    .map((item) => {
-      if (typeof item === "string") return item;
-      const entry = asObject(item);
-      return entry?.value ?? entry?.id;
-    });
+export function extractOptionValues(value: unknown): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const result: unknown[] = [];
+  for (const item of value) {
+    const entry = asObject(item);
+    if (Array.isArray(entry?.options)) {
+      result.push(...extractOptionValues(entry.options));
+      continue;
+    }
+    result.push(typeof item === "string" ? item : entry?.value ?? entry?.id);
+  }
+  return result;
 }
 
 function splitEffortSuffix(modelId: string): { base: string; effort: EffortLevel } | undefined {

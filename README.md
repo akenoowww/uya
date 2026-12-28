@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md"><strong>English</strong></a> · <a href="README.kk.md">Қазақша</a> · <a href="docs/synapse.md">Uya Synapse</a> · <a href="docs/arena.md">Worktree Arena</a> · <a href="docs/providers.md">Providers</a> · <a href="docs/architecture.md">Architecture</a> · <a href="docs/security.md">Security</a>
+  <a href="README.md"><strong>English</strong></a> · <a href="README.kk.md">Қазақша</a> · <a href="docs/studio.md">Studio</a> · <a href="docs/synapse.md">Uya Synapse</a> · <a href="docs/arena.md">Worktree Arena</a> · <a href="docs/providers.md">Providers</a> · <a href="docs/architecture.md">Architecture</a> · <a href="docs/security.md">Security</a>
 </p>
 
 <p align="center">
@@ -105,8 +105,22 @@ Read the full guide in [docs/synapse.md](docs/synapse.md).
 - **Workspace Code Search (`⌘⇧F` / `Ctrl+Shift+F`)**: Powered by **ripgrep (`rg --json`)** with a confined native TypeScript fallback — case/word/regex/glob filters, jump-to-line in Monaco, and one-click attach of matching files to prompt context.
 - **Full Local Git Client (`⌘⇧G` / `Ctrl+Shift+G`)**: Stage/unstage individual files or all changes, discard with confirmation, switch or create branches (also available in the bottom status bar), inspect commit history, and generate Conventional Commit messages with one click.
 - **Verification Runner & Auto-Fix Loop**: Auto-detects scripts from `package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, and `Makefile`. Run checks asynchronously from the titlebar popover or `/verify`; if a test fails, click **Send failure to agent** to attach `@verify` output straight to the active split.
-- **Monaco Multi-File Diff / Apply & Smart Code Actions**: Preview and apply single-file or multi-file unified `diff` patches directly in Monaco; shell code blocks (`sh`, `bash`, `zsh`, `powershell`) offer **Run in Terminal** to execute straight in Uya's native PTY instead of a broken diff view.
+- **Patch preview** lets you review files and select individual hunks in Monaco. To resume a manual edit in the same project session, open the command palette and search for `patch`. Shell code blocks offer **Run in Terminal**.
 - **History 2.0, Prompt Library & Routing**: SQLite FTS5 search across all turns, thread Resume & Fork, versioned `.ai/prompts/` templates with `{{variables}}`, rule-based routing, fallback chains, and Usage & Cost analytics.
+
+---
+
+### 6. Project Studio in 0.6.0
+
+Open **Студия** with `⌘⇧U` on macOS or `Ctrl+Shift+U` on Windows. The agent and classic layouts share the same board for each project. You can organize tasks and dependencies without connecting a provider.
+
+1. Create a task and write down what you will check before accepting the result. Choose read-only analysis, edits or a review of the current Git diff.
+2. For edits, you can add a second provider for review and a verification command. Check the command and working directory before approving the run. A workflow can attempt up to three rounds of fixes. The time limit is 1–120 minutes. Estimated cost is checked after each reply, so the last reply can exceed your budget.
+3. Review the result in **На проверке**. Open a step’s history or choose **Весь запуск** under **Активность**. In the agent layout, press Escape to return to the same card with your chat draft intact. Mark the task complete only after you accept the result.
+
+Uya checks selected patch targets and revisions before writing. A batch can include up to 128 UTF-8 files, each up to 1 MiB, with a 24 MiB limit on original and resulting text combined. If a write fails, Uya attempts to undo its writes. Review any paths it could not safely restore before retrying.
+
+Project notes stay local unless you enable sharing. The [Studio guide in Russian](docs/studio.md) covers the project map, static HTML preview, GitHub, extensions, dictation and optional session restore.
 
 ---
 
@@ -155,7 +169,7 @@ Download the latest native installer from [GitHub Releases](https://github.com/a
   # Windows PowerShell
   Get-ChildItem Uya-*-windows-x64-setup.exe | Get-FileHash -Algorithm SHA256
   ```
-- **In-app updates**: Signed GitHub Release builds check for updates in the background and prompt **Restart to Update** when ready (or trigger **Check for Updates** from `⌘K` / `Ctrl+K`).
+- **In-app updates** are available in builds configured for signed updates. Choose **Restart to Update** after saving drafts and finishing active jobs. If a terminal is open, Uya asks before ending the session.
 
 </details>
 
@@ -169,6 +183,7 @@ Uya opens with Team mode selected and the prompt field in the center of the wind
 
 Uya starts its own conversation history. Your project files and supported instruction files can be used in place. CLI sign-in, profiles and MCP settings depend on the adapter. Structured OpenCode runs use temporary settings. [Provider setup and compatibility](docs/providers.md)
 
+When you close the window or choose **Quit Uya** on macOS, Uya checks for unsaved work and active sessions. Choose **Остаться** to keep working. Session restore can reopen a recent project and chat. Save your edits before leaving, as unsent drafts do not survive a restart.
 
 ---
 
@@ -243,12 +258,14 @@ Build standalone native installers (bundling the compiled `uya-core` sidecar):
 bun run desktop:build
 ```
 
-Run the complete verification suite (typecheck, 280+ unit tests, loopback & RPC smoke tests, production web build, and Rust crate tests):
+Run TypeScript checks, Bun tests, RPC and loopback smoke tests, the production web build and Rust tests.
 
 ```sh
 bun run check
 bun run desktop:test
 ```
+
+Run `bun run test:ui` after the web build to exercise the interface in WebKit and Chromium using a synthetic CLI. See [browser setup](CONTRIBUTING.md#verification-before-opening-a-pull-request).
 
 ---
 

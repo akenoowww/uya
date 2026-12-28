@@ -1,9 +1,9 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { VerifyPreset, VerifyRun } from "@ide/protocol";
 import { cliEnv } from "./agents";
+import { killProcessGroup, terminateProcessTree } from "./process-utils";
 import { RpcError } from "./validation";
 import { canonicalDirectory, readText, workspaceFileExists, WorkspaceError } from "./workspace-files";
 
@@ -103,6 +103,7 @@ interface VerifyOptions {
   workspacePath: string;
   cwd?: string;
   command: string;
+  signal?: AbortSignal;
   onFinish?: (run: VerifyRun) => void;
 }
 
@@ -118,7 +119,7 @@ function spawnVerify(cwd: string, command: string) {
   try {
     return spawn(windows ? "cmd.exe" : "/bin/sh", windows ? ["/d", "/s", "/c", `"${command}"`] : ["-c", command], {
       cwd,
-      env: cliEnv({}),
+      env: cliEnv({}, cwd),
       detached: !windows,
       windowsHide: true,
       windowsVerbatimArguments: windows,
@@ -129,34 +130,15 @@ function spawnVerify(cwd: string, command: string) {
   }
 }
 
-function killProcessGroup(pid: number | undefined): boolean {
-  if (process.platform === "win32" || !pid) return false;
-  try {
-    return process.kill(-pid, "SIGKILL");
-  } catch {
-    return false;
-  }
-}
-
 async function terminate(child: ChildProcess): Promise<void> {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-  if (killProcessGroup(child.pid)) return;
-  if (process.platform !== "win32") {
-    child.kill("SIGKILL");
-    return;
-  }
-
-  // Keep cmd.exe alive until taskkill has located its descendants.
-  const pid = String(child.pid);
-  const taskkill = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
-  const stopped = await new Promise<boolean>((resolve) => {
-    execFile(taskkill, ["/T", "/F", "/PID", pid], {
-      windowsHide: true, timeout: 3000, env: cliEnv({}),
-    }, (error) => resolve(!error));
-  }).catch(() => false);
+  const stopped = await terminateProcessTree(child.pid, "SIGKILL", { env: cliEnv({}) });
   if (!stopped && child.exitCode === null && child.signalCode === null) {
-    child.kill();
-    throw new Error("Windows could not stop the entire command tree.");
+    if (process.platform === "win32") {
+      child.kill();
+      throw new Error("Windows could not stop the entire command tree.");
+    }
+    child.kill("SIGKILL");
   }
 }
 
@@ -225,7 +207,7 @@ function runCommand(run: VerifyRun, onClose: () => void): ActiveVerify {
     child.on("error", () => stop("failed", "Could not start the verify command."));
     child.once("exit", () => {
       // Descendants can retain the output pipes after the shell has exited.
-      if (run.status === "running") killProcessGroup(child.pid);
+      if (run.status === "running" && child.pid) killProcessGroup(child.pid);
     });
     child.once("close", async (code) => {
       clearTimeout(timer);
@@ -245,15 +227,19 @@ function runCommand(run: VerifyRun, onClose: () => void): ActiveVerify {
 export class VerifyManager {
   private readonly runs = new Map<string, VerifyRun>();
   private readonly active = new Map<string, ActiveVerify>();
+  get busy() { return this.active.size > 0; }
   private closing = false;
 
   async start(options: VerifyOptions): Promise<VerifyRun> {
-    const { command, onFinish } = options;
+    const { command, onFinish, signal } = options;
+    signal?.throwIfAborted();
     if (typeof command !== "string" || !command.trim() || command.length > 1024 || command.includes("\0")) {
       throw new RpcError(-32602, "Verify command must be nonempty text of at most 1024 characters without NUL.");
     }
     const workspacePath = await canonicalDirectory(options.workspacePath);
     const cwd = options.cwd == null ? workspacePath : await canonicalDirectory(options.cwd);
+    // A workflow can be stopped (or its project closed) while resolving either path.
+    signal?.throwIfAborted();
     if (this.closing) throw new RpcError(-32005, "Verify manager is shutting down.");
     if (this.active.size >= MAX_ACTIVE_RUNS) throw new RpcError(-32005, "Too many verify commands are running.");
 
@@ -262,11 +248,14 @@ export class VerifyManager {
       output: "", truncated: false,
     };
     const execution = runCommand(run, () => {
+      signal?.removeEventListener("abort", execution.cancel);
       this.active.delete(run.id);
       if (onFinish) void Promise.resolve().then(() => onFinish(snapshot(run))).catch(() => undefined);
     });
     this.runs.set(run.id, run);
     this.active.set(run.id, execution);
+    signal?.addEventListener("abort", execution.cancel, { once: true });
+    if (signal?.aborted) execution.cancel();
     this.trimHistory();
     return snapshot(run);
   }

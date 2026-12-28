@@ -1,8 +1,8 @@
 const protectedNames = new Set([
   ".aws", ".azure", ".claude", ".codex", ".config", ".continue", ".docker", ".gemini",
-  ".git", ".gnupg", ".kube", ".netrc", ".npmrc", ".ollama", ".opencode", ".pypirc",
-  ".qwen", ".ssh", "secrets", "credentials", "keychains", "private-keys", ".secrets",
-  ".credentials",
+  ".git", ".gnupg", ".kimi", ".kimi-code", ".kube", ".netrc", ".npmrc", ".ollama",
+  ".opencode", ".pypirc", ".qwen", ".ssh", "secrets", "credentials", "keychains",
+  "private-keys", ".secrets", ".credentials",
 ]);
 const sourceExtensions = new Set([
   ".c", ".cc", ".cpp", ".cs", ".cts", ".dart", ".ex", ".exs", ".go", ".h", ".hpp",

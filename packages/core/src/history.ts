@@ -8,6 +8,7 @@ import type {
   RunEvent, RunEventPayload, RunInput, RunSummary, UsageStats,
 } from "@ide/protocol";
 import { migrateHistory } from "./history-migrations";
+import { tokenCount } from "./json-utils";
 import { RpcError } from "./validation";
 
 import { readRunEvent } from "./tool-result";
@@ -65,10 +66,11 @@ const openAiRates: ReferenceRates = {
   fallback: [1.25, 0.125, 10],
   models: [
     [/^gpt-6\.2-astra(?:-|$)/u, [8, 0.4, 40]],
-    [/^gpt-6-astra(?:-|$)/u, [10, 1, 50]],
+    [/^gpt-6(?:\.\d+)?-astra(?:-|$)/u, [10, 1, 50]],
     [/^gpt-6\.[12]-sol(?:-|$)/u, [2, 0.1, 10]],
-    [/^gpt-6-sol(?:-|$)/u, [2, 0.2, 10]],
-    [/^gpt-5\.(?:5|6(?:-sol)?)(?:-\d{4}-\d{2}-\d{2})?$/u, [5, 0.5, 30]],
+    [/^gpt-6(?:\.\d+)?-sol(?:-|$)/u, [2, 0.2, 10]],
+    [/^gpt-6(?:\.\d+)?(?:-|$)/u, [2, 0.2, 10]],
+    [/^gpt-5\.(?:5|6)(?:-|$)/u, [5, 0.5, 30]],
     [/^gpt-5(?:\.1-codex)?-mini(?:-|$)/u, [0.25, 0.025, 2]],
     [/^gpt-5-nano(?:-|$)/u, [0.05, 0.005, 0.4]],
     [/^gpt-5\.2(?:-|$)/u, [1.75, 0.175, 14]],
@@ -81,6 +83,10 @@ const openAiRates: ReferenceRates = {
 const claudeRates: ReferenceRates = {
   fallback: [3, 0.3, 15],
   models: [
+    [/\bopus-5(?:-[56]|\.\d+)(?:-|$)/u, [4, 0.2, 20]],
+    [/\bopus-5(?:-|$)/u, [5, 0.5, 25]],
+    [/\bsonnet-5(?:[.-]\d+)?(?:-|$)/u, [2, 0.1, 10]],
+    [/\bsonnet-4[.-]6(?:-|$)/u, [3, 0.3, 15]],
     [/\bopus-4(?:-1)?(?:-\d{8})?$/u, [15, 1.5, 75]],
     [/\bopus\b/u, [5, 0.5, 25]],
     [/\bhaiku\b/u, [1, 0.1, 5]],
@@ -89,6 +95,9 @@ const claudeRates: ReferenceRates = {
 const geminiRates: ReferenceRates = {
   fallback: [0.3, 0.03, 2.5],
   models: [
+    [/^gemini-(?:4-(?:carbon|argon)|pro-orchestrator-carbon)(?:-|$)/u, [4, 0.2, 20]],
+    [/^gemini-(?:4-neon|pro-orchestrator(?:-neon)?)(?:-|$)/u, [3, 0.15, 15]],
+    [/^gemini-(?:4-hydrogen|helium)(?:-|$)/u, [1.5, 0.075, 7.5]],
     [/^gemini-2\.5-pro(?:-|$)/u, [1.25, 0.125, 10]],
     [/^gemini-3(?:\.\d+)?-pro(?:-|$)/u, [2, 0.2, 12]],
     [/\bflash-lite\b/u, [0.1, 0.01, 0.4]],
@@ -104,16 +113,20 @@ const qwenRates: ReferenceRates = {
     [/^qwen3-coder-plus(?:-|$)/u, [1, 0.2, 5]],
   ],
 };
+const kimiRates: ReferenceRates = {
+  fallback: [3, 0.3, 15],
+  models: [
+    [/^(?:kimi-)?k2\.5(?:-|$)/u, [0.6, 0.1, 3]],
+    [/^(?:kimi-)?k3(?:\.\d+)?(?:-|$)/u, [3, 0.3, 15]],
+  ],
+};
 const providerRates = new Map<string, ReferenceRates>([
   ["codex", openAiRates], ["openai", openAiRates],
   ["claude", claudeRates], ["anthropic", claudeRates],
   ["gemini", geminiRates], ["gemini-api", geminiRates], ["google", geminiRates], ["antigravity", geminiRates],
   ["qwen", qwenRates],
+  ["kimi", kimiRates], ["kimi-code", kimiRates], ["moonshot", kimiRates],
 ]);
-
-function validTokenCount(count: number | undefined): number | undefined {
-  return count !== undefined && Number.isFinite(count) && count >= 0 ? count : undefined;
-}
 
 export function estimateRunCostUsd(
   providerId: string, model: string | undefined, inputTokens?: number, cachedInputTokens?: number, outputTokens?: number,
@@ -122,9 +135,9 @@ export function estimateRunCostUsd(
   const modelId = model?.trim().toLowerCase().split("/").at(-1)?.replace(/[ _]+/gu, "-") ?? "";
   const reference = id === "antigravity" && modelId.includes("claude") ? claudeRates : providerRates.get(id);
   if (!reference) return undefined;
-  const input = validTokenCount(inputTokens);
-  const cached = validTokenCount(cachedInputTokens);
-  const output = validTokenCount(outputTokens);
+  const input = tokenCount(inputTokens);
+  const cached = tokenCount(cachedInputTokens);
+  const output = tokenCount(outputTokens);
   if (input === undefined && cached === undefined && output === undefined) return undefined;
 
   const [inputRate, cachedRate, outputRate] = reference.models.find(([pattern]) => pattern.test(modelId))?.[1]
@@ -264,8 +277,12 @@ export class History {
   }
 
   get(id: string): RunDetail | undefined {
-    const run = this.summary(id);
-    return run && { run, events: this.events(id) };
+    const row = this.db.query<{ value: string; workspace: string | null }, [string]>(`
+      SELECT r.value, c.workspace FROM runs AS r LEFT JOIN conversation_runs AS c ON c.run_id = r.id
+      WHERE r.id = ?
+    `).get(id);
+    if (!row) return undefined;
+    return { run: JSON.parse(row.value), events: this.events(id), workspacePath: row.workspace || null };
   }
 
   recentActivity(workspace: string): RunSummary[] {
@@ -401,7 +418,7 @@ export class History {
     `).all(workspace ?? "", id, completedOnly ? 1 : 0, beforeRunId ?? null, limit);
     return rows.reverse().map(({ value }) => {
       const run = JSON.parse(value) as RunSummary;
-      return { run, events: this.events(run.id) };
+      return { run, events: this.events(run.id), workspacePath: workspace ?? null };
     });
   }
 
@@ -454,10 +471,10 @@ export class History {
           // A fork has the source events captured so far and no provider executing that turn.
           const snapshot: RunSummary = { ...run, status: "cancelled", finishedAt: Date.now() };
           events.push(this.append(run.id, { type: "status", run: snapshot }));
-          return { run: snapshot, events };
+          return { run: snapshot, events, workspacePath: workspace ?? null };
         }
         this.refreshRunSearch(run.id, run.prompt);
-        return { run, events };
+        return { run, events, workspacePath: workspace ?? null };
       });
       return { conversationId, runs };
     }).immediate();

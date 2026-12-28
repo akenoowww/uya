@@ -89,7 +89,7 @@ test("upgrades v0.1 history, preserves rows and settings, and reopens the same h
     };
     const history = new History(dir);
     try {
-      expect(history.get(legacyRun.id)).toEqual({ run: legacyRun, events: [legacyEvent] });
+      expect(history.get(legacyRun.id)).toEqual({ run: legacyRun, events: [legacyEvent], workspacePath: null });
       expect(history.get(interruptedRun.id)?.run.status).toBe("failed");
       expect(history.get(interruptedRun.id)?.events.length).toBe(1);
       expect(history.rules()).toEqual(rules);
@@ -128,7 +128,7 @@ test("adopts an unversioned preview that already contains scoped conversation ro
     const history = new History(dir);
     try {
       expect(history.conversation("legacy-thread", "/synthetic/project", 10)).toEqual([
-        { run: legacyRun, events: [legacyEvent] },
+        { run: legacyRun, events: [legacyEvent], workspacePath: "/synthetic/project" },
       ]);
       using db = new Database(filepath, { readonly: true });
       expect(readVersion(db)).toBe(6);

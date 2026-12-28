@@ -13,6 +13,7 @@ export function createCoreSession(store: WorkbenchStore) {
   }
 
   let verifyPollTimer: ReturnType<typeof setTimeout> | undefined;
+  let verifyGeneration = 0;
   let missionPollTimer: ReturnType<typeof setTimeout> | undefined;
   let uiCommandHandler: ((command: UiCommand) => void) | undefined;
   const handledUiCommands = new Set<string>();
@@ -22,6 +23,7 @@ export function createCoreSession(store: WorkbenchStore) {
   }
 
   function stopVerifyPoll() {
+    verifyGeneration++;
     clearTimeout(verifyPollTimer);
     verifyPollTimer = undefined;
   }
@@ -118,7 +120,12 @@ export function createCoreSession(store: WorkbenchStore) {
       const saved = state.details[run.id];
       const savedSequence = saved?.events.at(-1)?.seq ?? 0;
       const sequence = detail.events.at(-1)?.seq ?? 0;
-      if (savedSequence > sequence || (saved && savedSequence === sequence && saved.run.status === run.status)) return state;
+      if (saved && (savedSequence > sequence || (savedSequence === sequence && saved.run.status === run.status))) {
+        if (saved.workspacePath !== undefined || detail.workspacePath === undefined) return state;
+        // An RPC snapshot can arrive after newer stream events. Keep the stream and add only its missing scope.
+        return { details: { ...state.details, [run.id]: { ...saved, workspacePath: detail.workspacePath } } };
+      }
+      const workspacePath = detail.workspacePath === undefined ? saved?.workspacePath : detail.workspacePath;
       if (saved?.run.status === "running" && run.status !== "running") {
         shouldRefreshHistory = true;
         if (run.arenaId) shouldRefreshArena = true;
@@ -136,7 +143,7 @@ export function createCoreSession(store: WorkbenchStore) {
           }
         }
         if (saved && event.seq > savedSequence) {
-          if (event.type === "ui_command") {
+          if (event.type === "ui_command" && workspacePath === (state.workspace?.path ?? null) && !run.arenaId) {
             const key = `${run.id}:${event.seq}`;
             if (!handledUiCommands.has(key)) {
               handledUiCommands.add(key);
@@ -156,7 +163,7 @@ export function createCoreSession(store: WorkbenchStore) {
       const conversations = syncConversationStatus(state.conversations, state.paneRuns, run);
       const allConversations = syncConversationStatus(state.allConversations, state.paneRuns, run);
       return {
-        details: { ...state.details, [run.id]: detail },
+        details: { ...state.details, [run.id]: { ...detail, workspacePath } },
         history,
         ...(conversations !== state.conversations ? { conversations } : {}),
         ...(allConversations !== state.allConversations ? { allConversations } : {}),
@@ -223,24 +230,31 @@ export function createCoreSession(store: WorkbenchStore) {
         gitChangeCount: 0,
         gitChanges: [],
         projectRules: [],
+        projectMemoryShared: false,
         checkpoints: [],
         verifyPresets: [],
         activeArena: null,
       });
       return;
     }
-    const [gitRes, rulesRes, presetsRes, checkpointsRes, arenasRes, missionsRes] = await Promise.allSettled([
+    const [gitRes, rulesRes, presetsRes, checkpointsRes, arenasRes, missionsRes, memoryRes] = await Promise.allSettled([
       bridge.rpc("git.status", { workspacePath: root }),
       bridge.rpc("workspace.projectRules", { workspacePath: root }),
       bridge.rpc("verify.presets", { workspacePath: root }),
       bridge.rpc("checkpoints.list", { workspacePath: root, limit: 20 }),
       bridge.rpc("arena.list", { workspacePath: root, limit: 5 }),
       bridge.rpc("missions.list", { workspacePath: root, limit: 15 }),
+      bridge.rpc("memory.get", { workspacePath: root }),
     ]);
     if (store.getState().workspace?.path !== root) return;
     const activeArena = arenasRes.status === "fulfilled"
       ? arenasRes.value.find((arena) => arena.status === "active") ?? null
       : store.getState().activeArena;
+    const projectMemoryShared = memoryRes.status === "fulfilled" && Boolean(
+      memoryRes.value?.share
+      && memoryRes.value.notes
+      && Object.values(memoryRes.value.notes).some((text) => typeof text === "string" && text.trim().length > 0),
+    );
     let hasRunningMission = false;
     store.setState((state) => {
       const nextMissions = { ...state.missionsById };
@@ -255,6 +269,7 @@ export function createCoreSession(store: WorkbenchStore) {
         gitChangeCount: gitRes.status === "fulfilled" && gitRes.value.isRepo ? gitRes.value.changes.length : 0,
         gitChanges: gitRes.status === "fulfilled" && gitRes.value.isRepo ? gitRes.value.changes : [],
         projectRules: rulesRes.status === "fulfilled" ? rulesRes.value : [],
+        projectMemoryShared,
         verifyPresets: presetsRes.status === "fulfilled" ? presetsRes.value : [],
         checkpoints: checkpointsRes.status === "fulfilled" ? checkpointsRes.value : [],
         activeArena,
@@ -356,7 +371,7 @@ export function createCoreSession(store: WorkbenchStore) {
     replaceRunId?: string,
   ) {
     if (store.getState().bridge !== bridge) return;
-    recordDetail({ run, events: [] });
+    recordDetail({ run, events: [], workspacePath: root });
     const key = conversationKey(root, conversationId);
     store.setState((state) => {
       const existing = state.paneRuns[key] ?? [];
@@ -442,6 +457,9 @@ export function createCoreSession(store: WorkbenchStore) {
     if (!trimmed) return;
     reportError("");
     stopVerifyPoll();
+    const generation = verifyGeneration;
+    const current = () => generation === verifyGeneration && bridge === store.getState().bridge
+      && workspace.path === store.getState().workspace?.path;
     try {
       const started = await bridge.rpc("verify.start", {
         command: trimmed,
@@ -449,14 +467,15 @@ export function createCoreSession(store: WorkbenchStore) {
         arenaId: arenaTarget?.arenaId,
         arenaSlotId: arenaTarget?.arenaSlotId,
       });
+      if (!current()) return;
       if (!arenaTarget) store.setState({ activeVerify: started });
       else void refreshActiveArena(arenaTarget.arenaId);
 
       const poll = async () => {
-        const activeBridge = store.getState().bridge;
-        if (activeBridge !== bridge) return;
+        if (!current()) return;
         try {
           const latest = await bridge.rpc("verify.get", { id: started.id });
+          if (!current()) return;
           if (!arenaTarget) store.setState({ activeVerify: latest });
           if (latest.status === "running") {
             verifyPollTimer = setTimeout(() => void poll(), 350);
@@ -464,26 +483,28 @@ export function createCoreSession(store: WorkbenchStore) {
             void refreshActiveArena(arenaTarget.arenaId);
           }
         } catch {
-          stopVerifyPoll();
+          if (current()) stopVerifyPoll();
         }
       };
       if (started.status === "running") {
         verifyPollTimer = setTimeout(() => void poll(), 300);
       }
     } catch (reason) {
-      reportError(errorMessage(reason));
+      if (current()) reportError(errorMessage(reason));
     }
   }
 
   async function cancelVerify() {
     const { bridge, activeVerify } = store.getState();
     if (!bridge || !activeVerify || activeVerify.status !== "running") return;
+    const current = () => store.getState().bridge === bridge && store.getState().activeVerify?.id === activeVerify.id
+      && store.getState().workspace?.path === activeVerify.workspacePath;
     try {
       await bridge.rpc("verify.cancel", { id: activeVerify.id });
       const latest = await bridge.rpc("verify.get", { id: activeVerify.id });
-      store.setState({ activeVerify: latest });
+      if (current()) store.setState({ activeVerify: latest });
     } catch (reason) {
-      reportError(errorMessage(reason));
+      if (current()) reportError(errorMessage(reason));
     }
   }
 
@@ -600,7 +621,7 @@ export function createCoreSession(store: WorkbenchStore) {
   return {
     start, refreshProviders, refreshHistory, invalidateHistoryRequests, setHistoryFilter, refreshWorkspaceMetadata,
     hydrate, addRun, readRun, cancelRun, respondApproval, closeConversationSession,
-    restoreCheckpoint, startVerify, cancelVerify, refreshActiveArena, applyArenaSlot, discardArena,
+    restoreCheckpoint, startVerify, cancelVerify, stopVerifyPoll, refreshActiveArena, applyArenaSlot, discardArena,
     approveMission, cancelMission, setUiCommandHandler,
     deleteRun, deleteConversation, reportError, recordDetail,
   };

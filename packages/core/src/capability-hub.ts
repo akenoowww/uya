@@ -13,6 +13,7 @@ import type {
 } from "@ide/protocol";
 import { version as uyaVersion } from "../package.json";
 import type { History } from "./history";
+import { isPlainObject } from "./json-utils";
 import type { AdapterApprovalPrompt } from "./provider-adapter";
 import { parseRpcParams, RpcError } from "./validation";
 import {
@@ -26,10 +27,6 @@ const STDIO_TIMEOUT_MS = 20_000;
 const MAX_RESULT_TEXT_BYTES = 32 * 1024;
 const PROJECT_CAPABILITIES = ".uya/capabilities";
 const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function vaultPath(dataDir: string): string {
   return resolve(dataDir, "capability-secrets.json");
@@ -45,7 +42,7 @@ function readSecrets(path: string): Map<string, string> {
         throw new Error();
       }
       const value: unknown = JSON.parse(readFileSync(fd, "utf8"));
-      if (!isRecord(value)) throw new Error();
+      if (!isPlainObject(value)) throw new Error();
       const secrets = new Map<string, string>();
       for (const [key, secret] of Object.entries(value)) {
         if (SECRET_KEY.test(key) && typeof secret === "string" && secret.length > 0) secrets.set(key, secret);
@@ -325,7 +322,7 @@ function secretRedactor(secrets: Iterable<string>): Redact {
 
 function selectPath(value: unknown, path: string): unknown {
   for (const key of path.split(".")) {
-    if ((!isRecord(value) && !Array.isArray(value)) || !Object.hasOwn(value, key)) return undefined;
+    if ((!isPlainObject(value) && !Array.isArray(value)) || !Object.hasOwn(value, key)) return undefined;
     value = (value as Record<string, unknown>)[key];
   }
   return value;
@@ -687,7 +684,7 @@ function mcpToolParams(args: Record<string, unknown>): McpToolParams {
     }
   }
   if (input === undefined) input = {};
-  if (!isRecord(input)) throw new RpcError(-32602, "MCP tool arguments must be a JSON object.");
+  if (!isPlainObject(input)) throw new RpcError(-32602, "MCP tool arguments must be a JSON object.");
   return { name: args.tool.trim(), arguments: input };
 }
 
@@ -704,7 +701,7 @@ const mcpInitialized = { jsonrpc: "2.0", method: "notifications/initialized" };
 
 function mcpReply(value: unknown, id: number): Record<string, unknown> | undefined {
   const messages: unknown[] = Array.isArray(value) ? value : [value];
-  return messages.find((message): message is Record<string, unknown> => isRecord(message) &&
+  return messages.find((message): message is Record<string, unknown> => isPlainObject(message) &&
     message.jsonrpc === "2.0" && message.id === id && (Object.hasOwn(message, "result") || Object.hasOwn(message, "error")));
 }
 
@@ -714,7 +711,7 @@ function mcpResult(reply: Record<string, unknown> | undefined): unknown {
 }
 
 function mcpVersion(result: unknown): string {
-  const version = isRecord(result) ? result.protocolVersion : undefined;
+  const version = isPlainObject(result) ? result.protocolVersion : undefined;
   if (typeof version !== "string" || !MCP_VERSIONS.includes(version)) {
     throw new RpcError(-32000, "MCP server returned an unsupported protocol version.");
   }
@@ -722,10 +719,10 @@ function mcpVersion(result: unknown): string {
 }
 
 function mcpOutput(result: unknown, redact: Redact): CapabilityInvokeResult {
-  if (isRecord(result)) {
+  if (isPlainObject(result)) {
     if (result.isError === true) throw new RpcError(-32000, "MCP tool reported a failure.");
     if (Array.isArray(result.content)) {
-      const text = result.content.flatMap((item: unknown) => isRecord(item) && item.type === "text" && typeof item.text === "string"
+      const text = result.content.flatMap((item: unknown) => isPlainObject(item) && item.type === "text" && typeof item.text === "string"
         ? [item.text]
         : []);
       if (text.length) return { text: boundedText(text.join("\n"), redact) };
@@ -791,7 +788,7 @@ async function callMcpStdio(invocation: Invocation, command: string, args: strin
       const message = parseJson(line);
       const reply = mcpReply(message, awaiting);
       if (!reply) {
-        if (isRecord(message) && message.jsonrpc === "2.0" && message.method === "ping" &&
+        if (isPlainObject(message) && message.jsonrpc === "2.0" && message.method === "ping" &&
           (typeof message.id === "number" || typeof message.id === "string")) {
           stdin.write(`${stringify({ jsonrpc: "2.0", id: message.id, result: {} })}\n`);
         }
@@ -1082,7 +1079,7 @@ export class CapabilityHub {
       // Retry only when the server explicitly rejected the request before dispatch for lack of a session.
       if (response.status === 400 && response.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
         const rejection = await readJsonResponse(response, signal);
-        if (isRecord(rejection) && rejection.jsonrpc === "2.0" && rejection.id === null && isRecord(rejection.error) &&
+        if (isPlainObject(rejection) && rejection.jsonrpc === "2.0" && rejection.id === null && isPlainObject(rejection.error) &&
           rejection.error.code === -32000 && (rejection.error.message === "Bad Request: Server not initialized" ||
           rejection.error.message === "Bad Request: Mcp-Session-Id header is required")) return { sessionRequired: true } as const;
       }

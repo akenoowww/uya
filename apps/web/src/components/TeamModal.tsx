@@ -33,6 +33,14 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
     () => new Set(resolveTeamProviders(providers, teamProviderIds).map((p) => p.id)),
     [providers, teamProviderIds],
   );
+  const firstFocusableIndex = useMemo(
+    () => availableStructured.findIndex((provider) => {
+      const inTeam = activeTeamIds.has(provider.id);
+      const isLastEnabled = inTeam && activeTeamIds.size <= 1;
+      return !isLastEnabled;
+    }),
+    [availableStructured, activeTeamIds],
+  );
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -77,7 +85,7 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
       onPointerUp={handlePointerUp}
     >
       <header className="team-dialog-header">
-        <h1 id={titleId} className="team-dialog-title">Команда моделей</h1>
+        <h2 id={titleId} className="team-dialog-title">Команда моделей</h2>
         <button
           type="button"
           className="team-dialog-close"
@@ -95,6 +103,7 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
             <button
               type="button"
               className="team-dialog-secondary"
+              autoFocus
               onClick={() => {
                 dialogRef.current?.close();
                 openProviders();
@@ -130,7 +139,7 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
                       className="team-switch"
                       checked={inTeam}
                       disabled={isLastEnabled}
-                      autoFocus={index === 0}
+                      autoFocus={index === firstFocusableIndex}
                       role={NATIVE_SWITCH_SUPPORTED ? undefined : "switch"}
                       data-switch-fallback={NATIVE_SWITCH_SUPPORTED ? undefined : "true"}
                       {...({ switch: "" } as Record<string, string>)}
@@ -144,7 +153,12 @@ export function TeamModal({ opened, onClose }: { opened: boolean; onClose: () =>
         )}
 
         <footer className="team-dialog-footer">
-          <button type="submit" value="done" className="team-dialog-done">
+          <button
+            type="submit"
+            value="done"
+            className="team-dialog-done"
+            autoFocus={availableStructured.length > 0 && firstFocusableIndex === -1}
+          >
             Готово
           </button>
         </footer>

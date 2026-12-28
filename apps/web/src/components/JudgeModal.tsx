@@ -118,6 +118,7 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
       opened={opened}
       onClose={onClose}
       title={useArenaPatches ? "Сравнение патчей Арены" : "Судья и синтез ответов"}
+      closeButtonProps={{ "aria-label": "Закрыть" }}
       size={480}
     >
       <Stack gap="sm">
@@ -131,7 +132,7 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
           {useArenaPatches
             ? arenaPatchSlots.map((slot) => (
               <Badge key={slot.id} size="xs" variant="light" color="teal" leftSection={<GitBranch size={10} />}>
-                {slot.providerName} · {slot.filesChanged}ф (+{slot.additions}/-{slot.deletions})
+                {slot.providerName} · {slot.filesChanged} ф. (+{slot.additions}/-{slot.deletions})
                 {slot.verify?.status === "passed" ? " · ✓" : slot.verify?.status === "failed" ? " · ✗" : ""}
               </Badge>
             ))
@@ -209,7 +210,7 @@ export function JudgeModal({ opened, onClose, providers, candidates, arena, onRu
         <Group justify="flex-end" gap="xs" pt="xs">
           <Button variant="default" onClick={onClose}>Отмена</Button>
           <Button
-            color="brand"
+            color="ink"
             disabled={!activeProvider || candidateCount < 2}
             leftSection={<Scales size={14} weight="duotone" />}
             onClick={() => {

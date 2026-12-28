@@ -6,7 +6,9 @@ import type {
 } from "@ide/protocol";
 import { version as uyaVersion } from "../package.json";
 import * as z from "zod";
+import { isPlainObject } from "./json-utils";
 import type { AdapterApprovalPrompt } from "./provider-adapter";
+import { capabilityDomain, effortLevel, entityId, executionMode, nonEmptyNoNull, safeModelName } from "./schema-primitives";
 import { RpcError } from "./validation";
 import { isProtectedRelativePath } from "./workspace-files";
 
@@ -122,10 +124,7 @@ async function requireApproval(
   else if (decision !== "allow_once") throw new ToolExecutionError("The user declined this tool call.");
 }
 
-const nonemptyText = (max: number) => z.string().min(1).max(max).refine(
-  (value) => value.trim() !== "" && !value.includes("\0"),
-  { error: "Use nonempty text without NUL characters." },
-);
+const nonemptyText = (max: number) => nonEmptyNoNull(max);
 const filePath = nonemptyText(4096).refine((path) => {
   try {
     return !isProtectedRelativePath(path);
@@ -133,24 +132,24 @@ const filePath = nonemptyText(4096).refine((path) => {
     return false;
   }
 }, { error: "Use an unprotected path relative to the workspace." });
-const domain = z.enum(["code", "webdev", "text", "vision", "search", "audio", "image", "video"]);
+const domain = capabilityDomain;
 const command = nonemptyText(1024);
-const capabilityId = z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/);
+const capabilityId = entityId("Capability ID");
 const capabilityArgs = z.record(z.string().min(1).max(64), z.unknown()).refine(
   (value) => Object.keys(value).length <= 64,
   { error: "Provide up to 64 capability arguments." },
 );
 const specialistOptions = {
   providerId: nonemptyText(100).optional(),
-  model: nonemptyText(256).refine((value) => !value.startsWith("-") && !/[\x00-\x1f\x7f]/.test(value)).optional(),
-  effort: z.enum(["minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
+  model: safeModelName().optional(),
+  effort: effortLevel.optional(),
 };
 const missionStep = z.strictObject({
   title: nonemptyText(200),
   domain,
   kind: z.enum(["agent", "capability", "verify"]).optional(),
   ...specialistOptions,
-  accessMode: z.enum(["isolated", "read-only", "agent"]).optional(),
+  accessMode: executionMode.optional(),
   capabilityId: capabilityId.optional(),
   capabilityArgs: capabilityArgs.optional(),
   contract: nonemptyText(16_384),
@@ -207,7 +206,7 @@ function defineTool<Args>(options: {
     },
     rootOnly,
     prepare(args: unknown) {
-      const cleaned = isObject(args) && typeof args.toolSummary === "string"
+      const cleaned = isPlainObject(args) && typeof args.toolSummary === "string"
         ? Object.fromEntries(Object.entries(args).filter(([key]) => key !== "toolSummary"))
         : args;
       const result = input.safeParse(cleaned);
@@ -330,7 +329,7 @@ const tools = [
       task: nonemptyText(256_000),
       title: nonemptyText(80).optional(),
       subagentId: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/).optional(),
-      accessMode: z.enum(["isolated", "read-only", "agent"]).optional(),
+      accessMode: executionMode.optional(),
       ...specialistOptions,
       attachPaths: z.array(filePath).max(20).optional(),
       attachDiff: z.boolean().optional(),
@@ -444,10 +443,6 @@ const rpcRequest = z.object({
   jsonrpc: z.literal("2.0"), id: rpcId.optional(), method: z.string().min(1), params: z.unknown().optional(),
 });
 type RpcId = z.infer<typeof rpcId>;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function toolResult(text: string, isError = false) {
   return { content: [{ type: "text", text }], ...(isError && { isError: true }) };
@@ -566,7 +561,7 @@ export class SynapseBroker {
 
     const { id, method, params } = parsed.data;
     if (id === undefined) return new Response(null, { status: 202 });
-    if (params !== undefined && !isObject(params)) return rpcError(id, -32602, "MCP params must be an object.");
+    if (params !== undefined && !isPlainObject(params)) return rpcError(id, -32602, "MCP params must be an object.");
     const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
     try {
       switch (method) {
@@ -712,8 +707,8 @@ export function extractSynapseFallbackActions(replyText: string): Array<{ tool: 
       if (fence.action) {
         try {
           const payload: unknown = JSON.parse(replyText.slice(fence.start, match.index));
-          if (isObject(payload) && typeof payload.tool === "string" && payload.tool.trim() !== "" &&
-            (payload.arguments === undefined || isObject(payload.arguments))) {
+          if (isPlainObject(payload) && typeof payload.tool === "string" && payload.tool.trim() !== "" &&
+            (payload.arguments === undefined || isPlainObject(payload.arguments))) {
             actions.push({ tool: payload.tool, arguments: payload.arguments ?? {} });
           }
         } catch {

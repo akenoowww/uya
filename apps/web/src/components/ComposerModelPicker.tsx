@@ -85,11 +85,14 @@ function ProviderModels({ provider, selected, selectedModel, onChoose, onRefresh
       {filtered.length > 0 && (
         <Stack gap={2}>
           {filtered.map((model) => {
-            const isSelected = model === selectedModel;
+            const isSelected = selected && model === selectedModel;
+            const isDefault = provider.kind === "cli" && provider.defaultModel === model;
             return (
               <NavLink
-                key={model} component="button" type="button" label={model} title={model}
-                color="brand" active={isSelected} aria-pressed={isSelected} className="composer-model-option"
+                key={model} component="button" type="button" label={model}
+                description={isDefault ? "По умолчанию" : undefined}
+                title={isDefault ? `${model} · по умолчанию` : model}
+                variant="subtle" color="gray" active={isSelected} aria-pressed={isSelected} className="composer-model-option"
                 rightSection={isSelected ? <Check size={14} aria-hidden="true" /> : undefined}
                 onClick={() => onChoose(model)}
               />
@@ -110,6 +113,7 @@ function ProviderModels({ provider, selected, selectedModel, onChoose, onRefresh
 export function ComposerModelPicker({ providers, lead, unavailableLeadId, selectedModel, displayModel, onSelect, onRefresh }: Props) {
   const [opened, setOpened] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [refreshingAntigravity, setRefreshingAntigravity] = useState(false);
   const compact = useMediaQuery("(max-width: 560px)");
   const panel = useRef<HTMLDivElement>(null);
   const currentTab = useRef<HTMLButtonElement>(null);
@@ -128,11 +132,21 @@ export function ComposerModelPicker({ providers, lead, unavailableLeadId, select
     setOpened(false);
   }
 
+  async function refreshAntigravityModels() {
+    if (refreshingAntigravity) return;
+    setRefreshingAntigravity(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshingAntigravity(false);
+    }
+  }
+
   return (
     <>
       <Popover
         opened={opened} onChange={setOpened}
-        position="top-start" width={antigravity ? "min(54rem, calc(100vw - 20px))" : "min(34rem, calc(100vw - 20px))"}
+        position="top-start" width={antigravity ? "min(58rem, calc(100vw - 20px))" : "min(34rem, calc(100vw - 20px))"}
         middlewares={{
           flip: { padding: 10 },
           shift: { padding: 10 },
@@ -150,10 +164,10 @@ export function ComposerModelPicker({ providers, lead, unavailableLeadId, select
         <Popover.Target>
           <Button
             data-agent-model-trigger="true"
-            className="composer-model-settings"
-            size="xs" variant="subtle" color="gray"
+            className="composer-select-trigger composer-model-settings"
+            size="compact-xs" variant="subtle" color="gray"
             leftSection={<ProviderIcon providerId={lead?.id ?? unavailableLeadId ?? undefined} size={14} framed={false} />}
-            rightSection={<CaretDown size={11} aria-hidden="true" />}
+            rightSection={<CaretDown size={11} aria-hidden="true" className="composer-trigger-caret" />}
             onClick={() => opened ? setOpened(false) : selectProvider()}
             aria-label={lead ? `Параметры модели — ${lead.name}${displayModel ? `, ${displayModel}` : ""}` : "Выбрать провайдера"}
             title="Выбрать провайдера и модель"
@@ -209,8 +223,13 @@ export function ComposerModelPicker({ providers, lead, unavailableLeadId, select
                 {provider.id === preview.id && (provider.id === "antigravity" ? (
                   <AntigravityModelTable
                     models={provider.models ?? []}
+                    selected={provider.id === lead?.id}
                     selectedModel={provider.id === lead?.id ? selectedModel : undefined}
+                    defaultModel={provider.defaultModel}
+                    unlistedConfiguredModel={provider.unlistedConfiguredModel}
                     onSelect={chooseModel}
+                    onRefresh={refreshAntigravityModels}
+                    refreshing={refreshingAntigravity}
                   />
                 ) : (
                   <ProviderModels

@@ -26,11 +26,18 @@ interface FixturePermission {
 interface Fixture {
   tools?: FixturePermission[];
   updates?: Record<string, unknown>[];
+  loadUpdates?: Record<string, unknown>[];
   usage?: Record<string, number>;
   exitDuringPrompt?: boolean;
   readBridgeConfig?: "startup" | "prompt";
   imageSupport?: boolean;
   omitPromptCapabilities?: boolean;
+  loadSession?: boolean;
+  resumeCapability?: boolean;
+  additionalDirectories?: boolean;
+  failLoad?: boolean | "not-found" | "method-not-found";
+  modes?: { currentModeId?: string; availableModes: { id: string; name?: string }[] };
+  modeOption?: { currentValue: string; options: string[] };
 }
 
 interface BridgeConfig {
@@ -40,6 +47,8 @@ interface BridgeConfig {
 
 interface FixtureLog {
   cwd: string;
+  pwd?: string;
+  oldpwd?: string;
   pid: number;
   requests: { id: number; method: string; params: Record<string, unknown> }[];
   decisions: { outcome: string; optionId?: string }[];
@@ -50,13 +59,14 @@ const fixtureProgram = String.raw`
 import { accessSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-const sessionId = "fixture-" + process.pid;
+let sessionId = "fixture-" + process.pid;
 const requests = [];
 let decisions = [];
 let promptId;
 let permissionIndex = 0;
 let model = "fixture-default";
 let effort = "low";
+let mode = fixture.modeOption?.currentValue ?? fixture.modes?.currentModeId;
 let bridgePath;
 let startupBridgeConfig;
 
@@ -76,6 +86,7 @@ function configOptions() {
   return [
     { id: "model", category: "model", currentValue: model, options: ["fixture-default", "fixture-next"] },
     { id: "effort", category: "thought_level", currentValue: effort, options: ["low", "medium", "high"] },
+    ...(fixture.modeOption ? [{ id: "mode", category: "mode", currentValue: mode, options: fixture.modeOption.options }] : []),
   ];
 }
 
@@ -89,16 +100,45 @@ function nextPermission() {
     return;
   }
   const bridge = bridgePath && { path: bridgePath, config: startupBridgeConfig ?? JSON.parse(readFileSync(bridgePath, "utf8")) };
-  const log = { pid: process.pid, cwd: process.cwd(), requests, decisions, bridge };
+  const log = { pid: process.pid, cwd: process.cwd(), pwd: process.env.PWD, oldpwd: process.env.OLDPWD, requests, decisions, bridge };
   update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(log) } });
   reply(promptId, { stopReason: "end_turn", usage: fixture.usage ?? { inputTokens: 21, cachedInputTokens: 4, outputTokens: 9 } });
 }
 
 const methods = {
   initialize(message) {
+    const sessionCapabilities = {
+      ...(fixture.resumeCapability ? { resume: {} } : {}),
+      ...(fixture.additionalDirectories ? { additionalDirectories: {} } : {}),
+    };
     reply(message.id, {
       protocolVersion: 1,
-      agentCapabilities: fixture.omitPromptCapabilities ? {} : { promptCapabilities: { image: fixture.imageSupport } },
+      agentCapabilities: {
+        ...(fixture.omitPromptCapabilities ? {} : { promptCapabilities: { image: fixture.imageSupport } }),
+        ...(fixture.loadSession ? { loadSession: true } : {}),
+        ...(Object.keys(sessionCapabilities).length ? { sessionCapabilities } : {}),
+      },
+    });
+  },
+  "session/load"(message) {
+    if (fixture.failLoad) {
+      const code = fixture.failLoad === "method-not-found" ? -32601 : -32002;
+      send({ id: message.id, error: { code, message: "Load failed" } });
+      return;
+    }
+    sessionId = message.params.sessionId;
+    for (const event of fixture.loadUpdates ?? []) update(event);
+    reply(message.id, {
+      configOptions: configOptions(),
+      ...(fixture.modes ? { modes: fixture.modes } : {}),
+    });
+  },
+  "session/resume"(message) {
+    sessionId = message.params.sessionId;
+    reply(message.id, {
+      sessionId,
+      configOptions: configOptions(),
+      ...(fixture.modes ? { modes: fixture.modes } : {}),
     });
   },
   "session/new"(message) {
@@ -107,12 +147,22 @@ const methods = {
       accessSync(bridgePath);
       if (fixture.readBridgeConfig === "startup") startupBridgeConfig = JSON.parse(readFileSync(bridgePath, "utf8"));
     }
-    reply(message.id, { sessionId, configOptions: configOptions(), models: { availableModels: [{ modelId: "fixture-legacy" }] } });
+    reply(message.id, {
+      sessionId,
+      configOptions: configOptions(),
+      models: { availableModels: [{ modelId: "fixture-legacy" }] },
+      ...(fixture.modes ? { modes: fixture.modes } : {}),
+    });
+  },
+  "session/set_mode"(message) {
+    mode = message.params.modeId;
+    reply(message.id, {});
   },
   "session/set_config_option"(message) {
     const { configId, value } = message.params;
     if (configId === "model") model = value;
     if (configId === "effort") effort = value;
+    if (configId === "mode") mode = value;
     reply(message.id, { configOptions: configOptions() });
   },
   "session/set_model"(message) {
@@ -632,4 +682,133 @@ test("read-only mode allows search_web and web_search even without an explicit s
     ],
   }, { accessMode: "read-only", workspacePath: workspace });
   expect(log.decisions).toEqual(selected("permit-once", "permit-once"));
+});
+
+test("ACP isolates PWD to sessionCwd and strips OLDPWD", async () => {
+  const { log } = await runFixture({}, { workingDirectory: workspace });
+  expect(log.oldpwd).toBeUndefined();
+  expect(basename(log.pwd ?? "")).toBe(basename(log.cwd));
+  expect(log.pwd).not.toBe(workspace);
+});
+
+test("ACP resumes persisted sessions via session/load without re-emitting history or replaying old turns", async () => {
+  const { usage, log } = await runFixture({
+    loadSession: true,
+    loadUpdates: [
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "REPLAYED HISTORY SHOULD NOT EMIT" } },
+    ],
+  }, {
+    accessMode: "read-only",
+    workspacePath: workspace,
+    providerSessionId: "persisted-session-42",
+    prompt: "Single new turn",
+    messages: [
+      { role: "user", content: "Old user turn" },
+      { role: "assistant", content: "Old assistant reply" },
+      { role: "user", content: "Single new turn" },
+    ],
+  });
+  expect(usage.providerSessionId).toBe("persisted-session-42");
+  expect(log.requests.map(({ method }) => method)).toEqual(["initialize", "session/load", "session/prompt"]);
+  expect(log.requests[1].params).toMatchObject({ sessionId: "persisted-session-42", cwd: workspace, mcpServers: [] });
+  expect(log.requests[2].params.prompt).toEqual([{ type: "text", text: "Single new turn" }]);
+});
+
+test("ACP uses session/resume when only resume capability is advertised and falls back to session/new on load failure", async () => {
+  const resumed = await runFixture({
+    resumeCapability: true,
+  }, {
+    accessMode: "agent",
+    workspacePath: workspace,
+    providerSessionId: "resumed-session-99",
+    prompt: "Next turn",
+    messages: [{ role: "assistant", content: "Earlier" }, { role: "user", content: "Next turn" }],
+  });
+  expect(resumed.usage.providerSessionId).toBe("resumed-session-99");
+  expect(resumed.log.requests.map(({ method }) => method)).toEqual(["initialize", "session/resume", "session/prompt"]);
+  expect(resumed.log.requests[2].params.prompt).toEqual([{ type: "text", text: "Next turn" }]);
+
+  const fallback = await runFixture({
+    loadSession: true,
+    failLoad: "not-found",
+  }, {
+    accessMode: "read-only",
+    workspacePath: workspace,
+    providerSessionId: "missing-session",
+    prompt: "Current turn",
+    messages: [{ role: "assistant", content: "Earlier answer" }, { role: "user", content: "Current turn" }],
+  });
+  expect(fallback.log.requests.map(({ method }) => method)).toEqual(["initialize", "session/load", "session/new", "session/prompt"]);
+  expect(fallback.log.requests[3].params.prompt).toEqual([
+    { type: "text", text: expect.stringContaining("Earlier answer") },
+  ]);
+});
+
+test("ACP selects plan mode in read-only and build mode in agent via session/set_mode or configOptions", async () => {
+  const planViaSetMode = await runFixture({
+    modes: { currentModeId: "default", availableModes: [{ id: "default" }, { id: "plan" }] },
+  }, { accessMode: "read-only", workspacePath: workspace });
+  expect(planViaSetMode.log.requests.map(({ method }) => method)).toEqual(["initialize", "session/new", "session/set_mode", "session/prompt"]);
+  expect(planViaSetMode.log.requests[2].params).toMatchObject({ modeId: "plan" });
+
+  const planViaConfig = await runFixture({
+    modeOption: { currentValue: "build", options: ["build", "plan"] },
+  }, { accessMode: "read-only", workspacePath: workspace });
+  expect(planViaConfig.log.requests.map(({ method }) => method)).toEqual([
+    "initialize", "session/new", "session/set_config_option", "session/prompt",
+  ]);
+  expect(planViaConfig.log.requests[2].params).toMatchObject({ configId: "mode", value: "plan" });
+
+  const buildViaConfig = await runFixture({
+    modeOption: { currentValue: "plan", options: ["build", "plan"] },
+  }, { accessMode: "agent", workspacePath: workspace });
+  expect(buildViaConfig.log.requests.map(({ method }) => method)).toEqual([
+    "initialize", "session/new", "session/set_config_option", "session/prompt",
+  ]);
+  expect(buildViaConfig.log.requests[2].params).toMatchObject({ configId: "mode", value: "build" });
+});
+
+test("ACP passes safe external additionalDirectories when advertised and omits protected or isolated dirs", async () => {
+  const safeDir = join(tmpdir(), "uya-acp-external-safe");
+  const secretDir = join(tmpdir(), ".ssh");
+  const fileAttachments = [
+    { name: "spec.txt", path: join(safeDir, "spec.txt") },
+    { name: "inside.txt", path: join(workspace, "inside.txt") },
+    { name: "id_rsa", path: join(secretDir, "id_rsa") },
+  ];
+  const withCap = await runFixture({ additionalDirectories: true }, {
+    accessMode: "read-only", workspacePath: workspace, fileAttachments,
+  });
+  expect(withCap.log.requests.find(({ method }) => method === "session/new")?.params.additionalDirectories)
+    .toEqual([safeDir]);
+
+  const isolated = await runFixture({ additionalDirectories: true }, {
+    accessMode: "isolated", workspacePath: workspace, fileAttachments,
+  });
+  expect(isolated.log.requests.find(({ method }) => method === "session/new")?.params.additionalDirectories)
+    .toBeUndefined();
+
+  const withoutCap = await runFixture({ additionalDirectories: false }, {
+    accessMode: "read-only", workspacePath: workspace, fileAttachments,
+  });
+  expect(withoutCap.log.requests.find(({ method }) => method === "session/new")?.params.additionalDirectories)
+    .toBeUndefined();
+});
+
+test("ACP accounts for thoughtTokens and cachedWriteTokens without double-counting combined totals", async () => {
+  const separate = await runFixture({
+    usage: { inputTokens: 100, cachedReadTokens: 40, cachedWriteTokens: 25, outputTokens: 20, thoughtTokens: 15 },
+  });
+  expect(separate.usage).toMatchObject({ inputTokens: 165, cachedInputTokens: 40, outputTokens: 35 });
+
+  // Antigravity reports outputTokens already including thoughtTokens when inputTokens + outputTokens === totalTokens.
+  const combined = await runFixture({
+    usage: { inputTokens: 14982, outputTokens: 20, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 18, totalTokens: 15002 },
+  });
+  expect(combined.usage).toMatchObject({ inputTokens: 14982, cachedInputTokens: 0, outputTokens: 20 });
+
+  const separateWithTotal = await runFixture({
+    usage: { inputTokens: 100, cacheCreationTokens: 50, outputTokens: 20, reasoningTokens: 30, totalTokens: 200 },
+  });
+  expect(separateWithTotal.usage).toMatchObject({ inputTokens: 150, outputTokens: 50 });
 });

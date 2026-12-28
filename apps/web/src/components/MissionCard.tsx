@@ -17,19 +17,58 @@ interface Props {
 
 const MISSION_COLORS: Record<MissionPlan["status"], string> = {
   proposed: "brand",
-  running: "blue",
+  running: "brand",
   completed: "teal",
   failed: "red",
   cancelled: "gray",
 };
 
+const MISSION_STATUS_LABELS: Record<MissionPlan["status"], string> = {
+  proposed: "Предложена",
+  running: "Выполняется",
+  completed: "Завершена",
+  failed: "Ошибка",
+  cancelled: "Отменена",
+};
+
 const STEP_COLORS: Record<MissionStep["status"], string> = {
   proposed: "gray",
-  running: "blue",
+  running: "brand",
   succeeded: "teal",
   failed: "red",
   skipped: "gray",
 };
+
+const STEP_STATUS_LABELS: Record<MissionStep["status"], string> = {
+  proposed: "Ожидает",
+  running: "Выполняется",
+  succeeded: "Готово",
+  failed: "Ошибка",
+  skipped: "Пропущен",
+};
+
+const DOMAIN_LABELS: Record<string, string> = {
+  code: "Код",
+  webdev: "Веб",
+  text: "Текст",
+  vision: "Зрение",
+  search: "Поиск",
+  audio: "Аудио",
+  image: "Изображения",
+  video: "Видео",
+};
+
+function formatStepsRu(finished: number, total: number): string {
+  const abs = Math.abs(Math.trunc(total));
+  const mod10 = abs % 10;
+  const mod100 = abs % 100;
+  const unit = mod10 === 1 && mod100 !== 11
+    ? "шаг"
+    : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)
+      ? "шага"
+      : "шагов";
+  return `${finished}/${total} ${unit}`;
+}
 
 function StepSelectors({ step, override, providers, candidates, disabled, onChange }: {
   step: MissionStep;
@@ -74,22 +113,22 @@ function StepSelectors({ step, override, providers, candidates, disabled, onChan
       <Select
         size="xs"
         w={170}
-        aria-label={`Provider for ${step.title}`}
-        placeholder="Select provider"
+        aria-label={`Провайдер для шага «${step.title}»`}
+        placeholder="Выберите провайдера"
         data={providerOptions}
         value={providerId ?? null}
         onChange={changeProvider}
         allowDeselect={false}
         clearable={!step.providerId}
-        clearButtonProps={{ "aria-label": `Clear provider override for ${step.title}` }}
+        clearButtonProps={{ "aria-label": `Сбросить провайдера для «${step.title}»` }}
         disabled={disabled || candidates.length === 0}
         leftSection={providerId && <ProviderIcon providerId={providerId} size={12} framed={false} />}
       />
       <Select<EffortLevel>
         size="xs"
         w={135}
-        aria-label={`Reasoning effort for ${step.title}`}
-        placeholder={provider?.defaultEffort ? EFFORT_META[provider.defaultEffort].label : "Auto effort"}
+        aria-label={`Усилие рассуждений для шага «${step.title}»`}
+        placeholder={provider?.defaultEffort ? EFFORT_META[provider.defaultEffort].label : "Усилие: авто"}
         data={effortOptions.map((level) => ({ value: level, label: EFFORT_META[level].label }))}
         value={effort ?? null}
         onChange={(level) => onChange({
@@ -100,7 +139,7 @@ function StepSelectors({ step, override, providers, candidates, disabled, onChan
         })}
         allowDeselect={false}
         clearable={!plannedEffort}
-        clearButtonProps={{ "aria-label": `Clear effort override for ${step.title}` }}
+        clearButtonProps={{ "aria-label": `Сбросить усилие для «${step.title}»` }}
         disabled={disabled || supportedEfforts.length === 0}
       />
     </Group>
@@ -154,23 +193,26 @@ function MissionCardContent({ mission, providers, onApprove, onCancel }: Props) 
   }
 
   return (
-    <Paper component="article" withBorder bg="var(--uya-bg-sidebar)" p="sm" radius="sm" my={6} aria-label={`Mission ${mission.title}`}>
+    <Paper component="article" withBorder bg="var(--uya-bg-sidebar)" p="sm" radius="sm" my={6} aria-label={`Миссия: ${mission.title}`}>
       <Stack gap="xs">
         <Group gap={7}>
           <ClipboardText size={17} weight="duotone" color="var(--uya-accent-text)" aria-hidden="true" />
           <Text size="sm" fw={600} style={{ overflowWrap: "anywhere" }}>{mission.title}</Text>
-          <Badge size="xs" variant="light" color={MISSION_COLORS[mission.status]}>{mission.status}</Badge>
-          <Text size="xs" c="dimmed">{finishedSteps}/{mission.steps.length} steps</Text>
-          {proposed && mission.autonomous && <Badge size="xs" variant="outline" color="brand">Autonomous</Badge>}
+          <Badge size="xs" variant="light" color={MISSION_COLORS[mission.status]}>{MISSION_STATUS_LABELS[mission.status]}</Badge>
+          <Text size="xs" c="dimmed">{formatStepsRu(finishedSteps, mission.steps.length)}</Text>
+          {proposed && mission.autonomous && <Badge size="xs" variant="outline" color="brand">Автономно</Badge>}
         </Group>
         <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{mission.objective}</Text>
 
-        <Box component="ol" m={0} pl={22} style={{ display: "grid", gap: 6 }}>
-          {mission.steps.map((step) => (
+        <Box component="ol" m={0} p={0} style={{ display: "grid", gap: 6, listStyle: "none" }}>
+          {mission.steps.map((step, index) => (
             <Box component="li" key={step.id} bg="var(--uya-bg-code)" p="xs" style={{ borderRadius: "var(--mantine-radius-sm)" }}>
               <Stack gap={5}>
                 <Group gap={6}>
-                  <Badge size="xs" variant="light" color="brand">{step.domain}</Badge>
+                  <Text span size="xs" c="dimmed" ff="monospace" fw={600} style={{ fontVariantNumeric: "tabular-nums" }}>
+                    {index + 1}.
+                  </Text>
+                  <Badge size="xs" variant="light" color="brand">{DOMAIN_LABELS[step.domain] ?? step.domain}</Badge>
                   <Text size="xs" fw={600} style={{ overflowWrap: "anywhere" }}>{step.title}</Text>
                   <Badge
                     size="xs"
@@ -178,7 +220,7 @@ function MissionCardContent({ mission, providers, onApprove, onCancel }: Props) 
                     color={STEP_COLORS[step.status]}
                     leftSection={step.status === "running" && <Loader size={8} aria-hidden="true" />}
                   >
-                    {step.status}
+                    {STEP_STATUS_LABELS[step.status]}
                   </Badge>
                 </Group>
                 <Text size="xs" c="dimmed" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{step.contract}</Text>
@@ -219,7 +261,7 @@ function MissionCardContent({ mission, providers, onApprove, onCancel }: Props) 
                 loading={busy === "approve"}
                 onClick={() => void act("approve")}
               >
-                Approve &amp; Execute Mission
+                Одобрить и запустить миссию
               </Button>
             )}
             <Button
@@ -231,7 +273,7 @@ function MissionCardContent({ mission, providers, onApprove, onCancel }: Props) 
               loading={busy === "cancel"}
               onClick={() => void act("cancel")}
             >
-              {running ? "Stop Mission" : "Dismiss"}
+              {running ? "Остановить миссию" : "Скрыть"}
             </Button>
           </Group>
         )}

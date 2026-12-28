@@ -1,23 +1,26 @@
 import type { EffortLevel, Provider } from "@ide/protocol";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { version as clientVersion } from "../package.json";
 import { cliEnv, spawnTarget } from "./agents";
-import { extractAntigravityAcpModels, parseAntigravityModelsOutput } from "./antigravity";
+import { extractAntigravityAcpModels, extractOptionValues, parseAntigravityModelsOutput } from "./antigravity";
 import { claudeIsolationArgs } from "./claude";
 import {
   GEMINI_CLI_THINKING_LEVELS,
   GEMINI_THINKING_LEVELS,
   geminiCliInvocation,
   geminiHasUnmanagedSettings,
+  isNonChatGeminiModel,
   parseGeminiCatalogJson,
   parseGeminiCliModelsListJson,
   parseGeminiModelsListJson,
   parseGeminiSchemaThinkingLevels,
 } from "./gemini";
+import { asObject, stringValue, type JsonObject } from "./json-utils";
+import { terminateProcessTree } from "./process-utils";
 import { effortLevels, normalizeEffortLevel } from "./provider-adapter";
 
 export { normalizeEffortLevel } from "./provider-adapter";
@@ -67,8 +70,6 @@ const CODEX_DISCOVERY_ARGS = [
   "app-server", "--listen", "stdio://",
 ];
 
-type JsonObject = Record<string, unknown>;
-
 export function isSafeCliModelName(value: unknown): value is string {
   return typeof value === "string"
     && value.length > 0
@@ -76,12 +77,6 @@ export function isSafeCliModelName(value: unknown): value is string {
     && value.trim() === value
     && !value.startsWith("-")
     && !/[\s\x00-\x1f\x7f]/.test(value);
-}
-
-function asObject(value: unknown): JsonObject | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as JsonObject
-    : undefined;
 }
 
 function parseJsonLine(line: string): JsonObject | undefined {
@@ -94,7 +89,8 @@ function parseJsonLine(line: string): JsonObject | undefined {
 }
 
 function isPlaceholderModel(value: string): boolean {
-  return value.toLowerCase() === "default";
+  const lower = value.toLowerCase();
+  return lower === "default" || lower === "auto";
 }
 
 function normalizeDefaultModel(value: unknown): string | undefined {
@@ -221,23 +217,11 @@ async function runCliProbe(options: CliProbeOptions): Promise<void> {
 
   const terminate = () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
-    const pid = child.pid;
-    if (pid) {
-      try {
-        if (group) {
-          process.kill(-pid, "SIGKILL");
-          return;
-        }
-        if (target.shell) {
-          const taskkill = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
-          execFile(taskkill, ["/F", "/T", "/PID", String(pid)], { windowsHide: true, timeout: 2_000 }, (error) => {
-            if (error) killChild();
-          });
-          return;
-        }
-      } catch {
-        // Fall back to direct child termination.
-      }
+    if (child.pid) {
+      void terminateProcessTree(child.pid, "SIGKILL", { timeoutMs: 2_000 }).then((stopped) => {
+        if (!stopped) killChild();
+      });
+      return;
     }
     killChild();
   };
@@ -502,6 +486,12 @@ async function discoverCodexModels(
   };
 }
 
+function inferClaudeDefaultAlias(record: JsonObject): string | undefined {
+  const text = stringValue(record.description) ?? stringValue(record.displayName);
+  const match = text && /^\s*(sonnet|opus|haiku)\b/i.exec(text);
+  return match?.[1]?.toLowerCase();
+}
+
 async function discoverClaudeModels(
   command: string,
   home: string,
@@ -512,6 +502,9 @@ async function discoverClaudeModels(
   const configuredDefault = normalizeDefaultModel(settings?.model);
   const defaultEffort = normalizeEffortLevel(settings?.effortLevel) ?? normalizeEffortLevel(settings?.effort);
   const discovered: string[] = [];
+  let inferredDefault: string | undefined;
+  let hasEffortMetadata = false;
+  const rawModelEfforts = new Map<string, EffortLevel[]>();
 
   await withTempDir(async (cwd) => runCliProbe({
     command,
@@ -536,35 +529,62 @@ async function discoverClaudeModels(
       if (outer?.request_id && outer.request_id !== "uya-models") return;
       const inner = asObject(outer?.response) ?? outer;
       const rawModels = Array.isArray(inner?.models) ? inner.models : [];
+      const fallbackEfforts = fallbackCliEfforts("claude") ?? [];
       for (const entry of rawModels) {
         if (typeof entry === "string") {
           discovered.push(entry);
           continue;
         }
         const record = asObject(entry);
-        const value = record?.value ?? record?.id ?? record?.model;
-        if (typeof value === "string") discovered.push(value);
+        if (!record) continue;
+        const rawValue = record.value ?? record.id ?? record.model;
+        if (typeof rawValue !== "string") continue;
+        let modelId: string | undefined = rawValue;
+        if (rawValue.toLowerCase() === "default") {
+          const alias = inferClaudeDefaultAlias(record);
+          if (!alias) continue;
+          modelId = alias;
+          inferredDefault ??= alias;
+        }
+        if (!isSafeCliModelName(modelId) || isPlaceholderModel(modelId)) continue;
+        discovered.push(modelId);
+        const supportsEffort = record.supportsEffort;
+        const levels = Array.isArray(record.supportedEffortLevels) ? record.supportedEffortLevels : undefined;
+        if (typeof supportsEffort === "boolean" || levels !== undefined) {
+          hasEffortMetadata = true;
+          rawModelEfforts.set(
+            modelId,
+            supportsEffort === false
+              ? []
+              : levels
+                ? uniqueEfforts(levels)
+                : [...fallbackEfforts],
+          );
+        } else if (!rawModelEfforts.has(modelId)) {
+          rawModelEfforts.set(modelId, []);
+        }
       }
       finish();
     },
   }));
 
-  const models = uniqueModels([configuredDefault, ...discovered]);
-  return { models, defaultModel: configuredDefault, supportedEfforts: fallbackCliEfforts("claude"), defaultEffort };
-}
-
-function acpOptionValues(value: unknown): unknown[] {
-  const options = Array.isArray(value) ? value : [];
-  return options
-    .flatMap((item) => {
-      const group = asObject(item)?.options;
-      return Array.isArray(group) ? group : [item];
-    })
-    .map((item) => {
-      if (typeof item === "string") return item;
-      const entry = asObject(item);
-      return entry?.value ?? entry?.id;
-    });
+  const defaultModel = configuredDefault ?? inferredDefault;
+  const models = uniqueModels([defaultModel, ...discovered]);
+  if (!hasEffortMetadata) {
+    return { models, defaultModel, supportedEfforts: fallbackCliEfforts("claude"), defaultEffort };
+  }
+  const modelEfforts: Record<string, EffortLevel[]> = {};
+  for (const model of models) {
+    if (rawModelEfforts.has(model)) modelEfforts[model] = rawModelEfforts.get(model)!;
+  }
+  const supportedEfforts = uniqueEfforts(Object.values(modelEfforts).flat());
+  return {
+    models,
+    defaultModel,
+    supportedEfforts: supportedEfforts.length ? supportedEfforts : fallbackCliEfforts("claude"),
+    defaultEffort,
+    ...(Object.keys(modelEfforts).length ? { modelEfforts } : {}),
+  };
 }
 
 function extractAcpModels(result: JsonObject | undefined): CliModelDiscovery {
@@ -599,11 +619,11 @@ function extractAcpModels(result: JsonObject | undefined): CliModelDiscovery {
       || record.configId === "model";
     if (isModelOption) {
       defaultModel ??= normalizeDefaultModel(record.currentValue);
-      for (const value of acpOptionValues(record.options)) candidates.push(value);
+      for (const value of extractOptionValues(record.options)) candidates.push(value);
     } else if ([record.category, record.id, record.configId]
       .some((key) => key === "effort" || key === "reasoning_effort" || key === "thought_level")) {
       defaultEffort ??= normalizeEffortLevel(record.currentValue);
-      for (const value of acpOptionValues(record.options)) effortCandidates.push(value);
+      for (const value of extractOptionValues(record.options)) effortCandidates.push(value);
     }
   }
 
@@ -808,8 +828,11 @@ async function discoverGeminiApiModels(
 
     const schemaEfforts = parseGeminiSchemaThinkingLevels(schemaRaw);
     const availableEfforts = schemaEfforts.length ? schemaEfforts : fallbackCliEfforts("gemini-api");
-    const live = parseGeminiModelsListJson(liveRaw);
     const catalog = parseGeminiCatalogJson(catalogRaw);
+    const excludedFromCatalog = new Set(catalog.excludedModels);
+    const live = parseGeminiModelsListJson(liveRaw).filter(
+      (entry) => !isNonChatGeminiModel(entry.id, excludedFromCatalog),
+    );
 
     if (live.length > 0) {
       const liveIds = uniqueModels(live.map((entry) => entry.id));
@@ -894,9 +917,7 @@ async function discoverOpenCodeModels(
     baseEnv,
     extraEnv: {
       XDG_CONFIG_HOME: cwd,
-      XDG_DATA_HOME: cwd,
       XDG_STATE_HOME: cwd,
-      XDG_CACHE_HOME: cwd,
       TMPDIR: cwd,
       OPENCODE_CONFIG_DIR: cwd,
       OPENCODE_CONFIG: undefined,
@@ -905,7 +926,6 @@ async function discoverOpenCodeModels(
       OPENCODE_DISABLE_CLAUDE_CODE: "1",
       OPENCODE_DISABLE_AUTOUPDATE: "1",
       OPENCODE_DB: ":memory:",
-      OPENCODE_AUTH_CONTENT: "{}",
       OPENCODE_PERMISSION: JSON.stringify({ "*": "deny" }),
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         share: "disabled",
@@ -926,6 +946,99 @@ async function discoverOpenCodeModels(
     ? configuredDefault
     : undefined;
   return { models, defaultModel, supportedEfforts: fallbackCliEfforts("opencode") };
+}
+
+function readKimiConfigDefault(home: string, env: NodeJS.ProcessEnv): string | undefined {
+  const kimiDir = env.KIMI_SHARE_DIR?.trim() ? env.KIMI_SHARE_DIR : join(home, ".kimi");
+  const configText = readBoundedText(join(kimiDir, "config.toml"));
+  if (!configText) return undefined;
+  return normalizeDefaultModel(parseTopLevelTomlString(configText, "default_model"));
+}
+
+function parseKimiProviderListJson(raw: string): {
+  models: string[];
+  modelEfforts: Record<string, EffortLevel[]>;
+  defaultEfforts: Map<string, EffortLevel>;
+} {
+  const models: string[] = [];
+  const modelEfforts: Record<string, EffortLevel[]> = {};
+  const defaultEfforts = new Map<string, EffortLevel>();
+  try {
+    const parsed = asObject(JSON.parse(raw));
+    const modelsObj = asObject(parsed?.models);
+    if (!modelsObj) return { models, modelEfforts, defaultEfforts };
+    for (const [key, value] of Object.entries(modelsObj)) {
+      if (!isSafeCliModelName(key) || isPlaceholderModel(key)) continue;
+      models.push(key);
+      const entry = asObject(value);
+      const rawEfforts = entry?.supportEfforts ?? entry?.supportedEfforts ?? entry?.supported_efforts;
+      modelEfforts[key] = Array.isArray(rawEfforts) ? uniqueEfforts(rawEfforts) : [];
+      const defEffort = normalizeEffortLevel(entry?.defaultEffort ?? entry?.default_effort);
+      if (defEffort) defaultEfforts.set(key, defEffort);
+    }
+  } catch {
+    // Ignore non-JSON output from older Kimi builds.
+  }
+  return { models, modelEfforts, defaultEfforts };
+}
+
+function parseKimiProviderListDefault(raw: string): string | undefined {
+  const match = /^[ \t]*Default model:[ \t]*(\S+)[ \t]*$/mi.exec(raw);
+  return normalizeDefaultModel(match?.[1]);
+}
+
+async function discoverKimiModels(
+  command: string,
+  home: string,
+  baseEnv: NodeJS.ProcessEnv | undefined,
+  timeoutMs: number,
+): Promise<CliModelDiscovery> {
+  const env = baseEnv ?? process.env;
+  const configuredDefault = readKimiConfigDefault(home, env);
+
+  return withTempDir(async (cwd) => {
+    const startedAt = Date.now();
+    const [rawJson, rawList] = await Promise.all([
+      captureProbeStdout(command, ["provider", "list", "--json"], cwd, baseEnv, timeoutMs),
+      configuredDefault
+        ? Promise.resolve("")
+        : captureProbeStdout(command, ["provider", "list"], cwd, baseEnv, timeoutMs),
+    ]);
+    const parsed = parseKimiProviderListJson(rawJson);
+    const preferredDefault = configuredDefault ?? parseKimiProviderListDefault(rawList);
+    if (parsed.models.length > 0) {
+      const defaultModel = preferredDefault && parsed.models.includes(preferredDefault)
+        ? preferredDefault
+        : undefined;
+      const models = defaultModel ? uniqueModels([defaultModel, ...parsed.models]) : uniqueModels(parsed.models);
+      const supportedEfforts = uniqueEfforts(Object.values(parsed.modelEfforts).flat());
+      const defaultEffort = defaultModel ? parsed.defaultEfforts.get(defaultModel) : undefined;
+      return {
+        models,
+        defaultModel,
+        ...(supportedEfforts.length ? { supportedEfforts, modelEfforts: parsed.modelEfforts } : {}),
+        ...(defaultEffort ? { defaultEffort } : {}),
+      };
+    }
+
+    const remaining = timeoutMs - (Date.now() - startedAt);
+    if (remaining > 100) {
+      const acp = await discoverAcpModels(command, ["acp"], baseEnv, undefined, cwd, remaining);
+      if (acp.models.length > 0) {
+        const defaultModel = acp.defaultModel ?? (preferredDefault && acp.models.includes(preferredDefault) ? preferredDefault : undefined);
+        return {
+          ...acp,
+          models: defaultModel ? uniqueModels([defaultModel, ...acp.models]) : acp.models,
+          defaultModel,
+        };
+      }
+    }
+
+    return {
+      models: preferredDefault ? [preferredDefault] : [],
+      defaultModel: preferredDefault,
+    };
+  });
 }
 
 export async function discoverCliModels(
@@ -954,6 +1067,8 @@ export async function discoverCliModels(
       return discoverQwenModels(command, options.env, timeoutMs);
     case "opencode":
       return discoverOpenCodeModels(command, home, options.env, timeoutMs, refresh);
+    case "kimi":
+      return discoverKimiModels(command, home, options.env, timeoutMs);
     default:
       return { models: [] };
   }

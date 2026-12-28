@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "types": ["bun"] },
-  "include": ["src/**/*.ts", "smoke.ts", "loopback-smoke.ts"]
+  "include": ["src/**/*.ts", "smoke.ts", "loopback-smoke.ts", "ui-fixture.ts"]
 }

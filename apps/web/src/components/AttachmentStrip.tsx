@@ -6,6 +6,7 @@ import {
 import type { EditorSelection, RenderedPrompt, TextContext } from "@ide/protocol";
 import { formatBytesCompact } from "../fileAttachments";
 import type { ComposerFileAttachment, ComposerMediaAttachment } from "../fileAttachments";
+import { useTopModal } from "../workbenchContext";
 import { workspaceLabel } from "../workbenchStore";
 
 interface AttachmentStripProps {
@@ -52,6 +53,7 @@ export function AttachmentStrip({
   onOpenFile,
 }: AttachmentStripProps) {
   const [lightbox, setLightbox] = useState<ComposerMediaAttachment | null>(null);
+  useTopModal(Boolean(lightbox));
 
   const imageItems = mediaAttachments.filter((item) => item.kind !== "document" && Boolean(item.previewUrl));
   const docItems = mediaAttachments.filter((item) => item.kind === "document" || !item.previewUrl);
@@ -70,6 +72,11 @@ export function AttachmentStrip({
   const budgetColor = budget
     ? (budget.ratio > 0.95 ? "red" : budget.ratio > 0.7 ? "yellow" : "brand")
     : "brand";
+  const budgetTextColor = budgetColor === "red"
+    ? "var(--uya-danger)"
+    : budgetColor === "yellow"
+      ? "var(--uya-warning)"
+      : "dimmed";
   const budgetPercent = budget ? Math.min(100, Math.round(budget.ratio * 100)) : 0;
 
   return (
@@ -232,7 +239,7 @@ export function AttachmentStrip({
                 title={`Контекст: ${formatBytesCompact(budget.bytes)} / 256 КБ (~${budget.approxTokens.toLocaleString()} токенов)`}
               >
                 <Progress value={budgetPercent} size={3} w={36} color={budgetColor} radius="xl" />
-                <Text size="10px" ff="monospace" c={budgetColor === "brand" ? "dimmed" : budgetColor}>
+                <Text size="xs" ff="monospace" c={budgetTextColor}>
                   {formatBytesCompact(budget.bytes)}
                 </Text>
               </Group>

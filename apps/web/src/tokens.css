@@ -29,11 +29,11 @@
     --uya-blue-700: #1d4ed8;
 
     /* Raw light & dark pairs for semantic tokens */
-    --uya-bg-canvas-light: #ffffff;
+    --uya-bg-canvas-light: #f8f9fb;
     --uya-bg-canvas-dark: var(--uya-gray-900);
-    --uya-bg-sidebar-light: #f4f5f7;
+    --uya-bg-sidebar-light: #f1f3f6;
     --uya-bg-sidebar-dark: var(--uya-gray-850);
-    --uya-bg-shelf-light: #f3f4f6;
+    --uya-bg-shelf-light: #eef0f5;
     --uya-bg-shelf-dark: #191a1f;
     --uya-bg-elevated-light: #ffffff;
     --uya-bg-elevated-dark: var(--uya-gray-800);
@@ -43,26 +43,28 @@
     --uya-bg-hover-dark: var(--uya-gray-700);
     --uya-bg-active-light: #dde1ea;
     --uya-bg-active-dark: #252730;
-    --uya-bg-code-light: #f7f8fa;
+    --uya-bg-code-light: #f4f6fa;
     --uya-bg-code-dark: #101114;
-    --uya-bg-code-header-light: #eef0f4;
+    --uya-bg-code-header-light: #ebedf3;
     --uya-bg-code-header-dark: #18191e;
+    --uya-bg-terminal-light: #f7f8fa;
+    --uya-bg-terminal-dark: #0e0f12;
 
-    --uya-border-subtle-light: #e4e7ee;
+    --uya-border-subtle-light: #dfe3ec;
     --uya-border-subtle-dark: #212228;
-    --uya-border-default-light: #cfd4df;
+    --uya-border-default-light: #c8cedb;
     --uya-border-default-dark: #2c2e36;
-    --uya-border-strong-light: #a6adbd;
-    --uya-border-strong-dark: #3e414d;
+    --uya-border-strong-light: #8c95a6;
+    --uya-border-strong-dark: #565a6a;
 
     --uya-text-primary-light: #14161b;
     --uya-text-primary-dark: var(--uya-gray-100);
     --uya-text-secondary-light: #2d313b;
     --uya-text-secondary-dark: var(--uya-gray-200);
-    --uya-text-muted-light: #525866;
+    --uya-text-muted-light: #4b5160;
     --uya-text-muted-dark: var(--uya-gray-300);
-    --uya-text-subtle-light: #636978;
-    --uya-text-subtle-dark: var(--uya-gray-400);
+    --uya-text-subtle-light: #525866;
+    --uya-text-subtle-dark: #9297a6;
 
     --uya-action-bg-light: #181a1f;
     --uya-action-bg-dark: var(--uya-gray-50);
@@ -71,16 +73,34 @@
     --uya-action-fg-light: #ffffff;
     --uya-action-fg-dark: var(--uya-ink);
 
+    --uya-switch-track-off-light: #cbd5e1;
+    --uya-switch-track-off-dark: #282a34;
+    --uya-switch-thumb-off-light: #ffffff;
+    --uya-switch-thumb-off-dark: #cbd5e1;
+    --uya-switch-thumb-off-border-light: rgba(15, 23, 42, 0.14);
+    --uya-switch-thumb-off-border-dark: transparent;
+    --uya-switch-thumb-off-shadow-light: 0 1px 2px rgba(15, 23, 42, 0.22);
+    --uya-switch-thumb-off-shadow-dark: none;
+
+    --uya-seg-track-light: #eef0f4;
+    --uya-seg-track-dark: #101115;
+    --uya-seg-indicator-light: #ffffff;
+    --uya-seg-indicator-dark: #282a34;
+    --uya-seg-indicator-border-light: var(--uya-border-subtle-light);
+    --uya-seg-indicator-border-dark: #383b47;
+    --uya-seg-indicator-shadow-light: var(--uya-shadow-card-light);
+    --uya-seg-indicator-shadow-dark: 0 1px 2px rgba(0, 0, 0, 0.35);
+
     --uya-accent-light: var(--uya-blue-600);
     --uya-accent-dark: var(--uya-blue-500);
     --uya-accent-text-light: var(--uya-blue-700);
     --uya-accent-text-dark: var(--uya-blue-400);
-    --uya-focus-ring-light: var(--uya-gray-500);
-    --uya-focus-ring-dark: var(--uya-gray-400);
+    --uya-focus-ring-light: var(--uya-accent-light);
+    --uya-focus-ring-dark: var(--uya-accent-dark);
 
-    --uya-positive-light: #15803d;
+    --uya-positive-light: #166534;
     --uya-positive-dark: #52c987;
-    --uya-warning-light: #a16207;
+    --uya-warning-light: #854d0e;
     --uya-warning-dark: #e0b566;
     --uya-danger-light: #c81e32;
     --uya-danger-dark: #e06c75;
@@ -96,9 +116,11 @@
     --uya-selection-bg-dark: #264066;
     --uya-selection-fg-light: #10203a;
     --uya-selection-fg-dark: #f1f5fb;
-    --uya-scrollbar-thumb-light: #9ba1b0;
-    --uya-scrollbar-thumb-dark: var(--uya-gray-500);
+    --uya-scrollbar-thumb-light: #848b9c;
+    --uya-scrollbar-thumb-dark: #6f7484;
 
+    --uya-shadow-card-light: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.03);
+    --uya-shadow-card-dark: none;
     --uya-shadow-popover-light: 0 10px 28px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
     --uya-shadow-popover-dark: 0 12px 32px rgba(0, 0, 0, 0.46);
     --uya-shadow-modal-light: 0 24px 64px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.08);
@@ -118,6 +140,7 @@
     --uya-bg-active: var(--uya-bg-active-light);
     --uya-bg-code: var(--uya-bg-code-light);
     --uya-bg-code-header: var(--uya-bg-code-header-light);
+    --uya-bg-terminal: var(--uya-bg-terminal-light);
 
     --uya-border-subtle: var(--uya-border-subtle-light);
     --uya-border-default: var(--uya-border-default-light);
@@ -131,6 +154,16 @@
     --uya-action-bg: var(--uya-action-bg-light);
     --uya-action-bg-hover: var(--uya-action-bg-hover-light);
     --uya-action-fg: var(--uya-action-fg-light);
+
+    --uya-switch-track-off: var(--uya-switch-track-off-light);
+    --uya-switch-thumb-off: var(--uya-switch-thumb-off-light);
+    --uya-switch-thumb-off-border: var(--uya-switch-thumb-off-border-light);
+    --uya-switch-thumb-off-shadow: var(--uya-switch-thumb-off-shadow-light);
+
+    --uya-seg-track: var(--uya-seg-track-light);
+    --uya-seg-indicator: var(--uya-seg-indicator-light);
+    --uya-seg-indicator-border: var(--uya-seg-indicator-border-light);
+    --uya-seg-indicator-shadow: var(--uya-seg-indicator-shadow-light);
 
     --uya-accent: var(--uya-accent-light);
     --uya-accent-text: var(--uya-accent-text-light);
@@ -150,6 +183,7 @@
     --uya-scrollbar-thumb: var(--uya-scrollbar-thumb-light);
     --uya-scrollbar-track: transparent;
 
+    --uya-shadow-card: var(--uya-shadow-card-light);
     --uya-shadow-popover: var(--uya-shadow-popover-light);
     --uya-shadow-modal: var(--uya-shadow-modal-light);
     --uya-shadow-tooltip: var(--uya-shadow-tooltip-light);
@@ -178,33 +212,18 @@
     --uya-radius-xl: 1rem;
 
     /* ========================================================================
-       Tier 3: Legacy & Monaco/xterm Compatibility Aliases (valid hex values)
+       Tier 3: Active Compatibility Aliases (referenced across panels/Monaco/xterm)
        ======================================================================== */
-    --background: #ffffff;
-    --sidebar: #f4f5f7;
-    --panel: #ffffff;
-    --card: #ffffff;
-    --surface: #eef0f4;
-    --chrome: #ffffff;
-    --border: #cfd4df;
-    --line: #e4e7ee;
-    --text: #14161b;
-    --muted: #525866;
-    --quiet: #636978;
-    --accent: #2563eb;
-    --positive: #15803d;
-    --warning: #a16207;
-    --danger: #c81e32;
-    --font-label: var(--uya-text-sm);
-    --font-caption: var(--uya-text-xs);
+    --line: var(--uya-border-subtle);
+    --muted: var(--uya-text-muted);
+    --accent: var(--uya-accent);
+    --positive: var(--uya-positive);
+    --warning: var(--uya-warning);
+    --danger: var(--uya-danger);
     --mono: var(--uya-font-mono);
-    --code-line-number: #8b92a1;
-    --code-selection: #cce0ff;
-    --code-selection-inactive: #e4ecf8;
-    --terminal-background: #f7f8fa;
-    --terminal-selection: #cce0ff;
+    --terminal-background: var(--uya-bg-terminal);
 
-    /* Fallback for engines without light-dark() + dark Tier 3 hex aliases */
+    /* Fallback for engines without light-dark() */
     @media (prefers-color-scheme: dark) {
       --uya-bg-canvas: var(--uya-bg-canvas-dark);
       --uya-bg-sidebar: var(--uya-bg-sidebar-dark);
@@ -215,6 +234,7 @@
       --uya-bg-active: var(--uya-bg-active-dark);
       --uya-bg-code: var(--uya-bg-code-dark);
       --uya-bg-code-header: var(--uya-bg-code-header-dark);
+      --uya-bg-terminal: var(--uya-bg-terminal-dark);
       --uya-border-subtle: var(--uya-border-subtle-dark);
       --uya-border-default: var(--uya-border-default-dark);
       --uya-border-strong: var(--uya-border-strong-dark);
@@ -225,6 +245,14 @@
       --uya-action-bg: var(--uya-action-bg-dark);
       --uya-action-bg-hover: var(--uya-action-bg-hover-dark);
       --uya-action-fg: var(--uya-action-fg-dark);
+      --uya-switch-track-off: var(--uya-switch-track-off-dark);
+      --uya-switch-thumb-off: var(--uya-switch-thumb-off-dark);
+      --uya-switch-thumb-off-border: var(--uya-switch-thumb-off-border-dark);
+      --uya-switch-thumb-off-shadow: var(--uya-switch-thumb-off-shadow-dark);
+      --uya-seg-track: var(--uya-seg-track-dark);
+      --uya-seg-indicator: var(--uya-seg-indicator-dark);
+      --uya-seg-indicator-border: var(--uya-seg-indicator-border-dark);
+      --uya-seg-indicator-shadow: var(--uya-seg-indicator-shadow-dark);
       --uya-accent: var(--uya-accent-dark);
       --uya-accent-text: var(--uya-accent-text-dark);
       --uya-focus-ring: var(--uya-focus-ring-dark);
@@ -237,30 +265,10 @@
       --uya-selection-bg: var(--uya-selection-bg-dark);
       --uya-selection-fg: var(--uya-selection-fg-dark);
       --uya-scrollbar-thumb: var(--uya-scrollbar-thumb-dark);
+      --uya-shadow-card: var(--uya-shadow-card-dark);
       --uya-shadow-popover: var(--uya-shadow-popover-dark);
       --uya-shadow-modal: var(--uya-shadow-modal-dark);
       --uya-shadow-tooltip: var(--uya-shadow-tooltip-dark);
-
-      --background: #131417;
-      --sidebar: #17181c;
-      --panel: #1c1d22;
-      --card: #1c1d22;
-      --surface: #24252b;
-      --chrome: #131417;
-      --border: #2c2e36;
-      --line: #212228;
-      --text: #f0f1f4;
-      --muted: #999ca8;
-      --quiet: #7f8390;
-      --accent: #4c8bf5;
-      --positive: #52c987;
-      --warning: #e0b566;
-      --danger: #e06c75;
-      --code-line-number: #6a6d79;
-      --code-selection: #264066;
-      --code-selection-inactive: #202b3d;
-      --terminal-background: #0e0f12;
-      --terminal-selection: #264066;
     }
 
     /* Native light-dark() follows computed color-scheme (including manual <meta> overrides) */
@@ -274,6 +282,7 @@
       --uya-bg-active: light-dark(var(--uya-bg-active-light), var(--uya-bg-active-dark));
       --uya-bg-code: light-dark(var(--uya-bg-code-light), var(--uya-bg-code-dark));
       --uya-bg-code-header: light-dark(var(--uya-bg-code-header-light), var(--uya-bg-code-header-dark));
+      --uya-bg-terminal: light-dark(var(--uya-bg-terminal-light), var(--uya-bg-terminal-dark));
       --uya-border-subtle: light-dark(var(--uya-border-subtle-light), var(--uya-border-subtle-dark));
       --uya-border-default: light-dark(var(--uya-border-default-light), var(--uya-border-default-dark));
       --uya-border-strong: light-dark(var(--uya-border-strong-light), var(--uya-border-strong-dark));
@@ -284,6 +293,12 @@
       --uya-action-bg: light-dark(var(--uya-action-bg-light), var(--uya-action-bg-dark));
       --uya-action-bg-hover: light-dark(var(--uya-action-bg-hover-light), var(--uya-action-bg-hover-dark));
       --uya-action-fg: light-dark(var(--uya-action-fg-light), var(--uya-action-fg-dark));
+      --uya-switch-track-off: light-dark(var(--uya-switch-track-off-light), var(--uya-switch-track-off-dark));
+      --uya-switch-thumb-off: light-dark(var(--uya-switch-thumb-off-light), var(--uya-switch-thumb-off-dark));
+      --uya-switch-thumb-off-border: light-dark(var(--uya-switch-thumb-off-border-light), var(--uya-switch-thumb-off-border-dark));
+      --uya-seg-track: light-dark(var(--uya-seg-track-light), var(--uya-seg-track-dark));
+      --uya-seg-indicator: light-dark(var(--uya-seg-indicator-light), var(--uya-seg-indicator-dark));
+      --uya-seg-indicator-border: light-dark(var(--uya-seg-indicator-border-light), var(--uya-seg-indicator-border-dark));
       --uya-accent: light-dark(var(--uya-accent-light), var(--uya-accent-dark));
       --uya-accent-text: light-dark(var(--uya-accent-text-light), var(--uya-accent-text-dark));
       --uya-focus-ring: light-dark(var(--uya-focus-ring-light), var(--uya-focus-ring-dark));
@@ -299,71 +314,43 @@
     }
   }
 
-  /* Explicit <meta name="color-scheme"> overrides for non-color tokens (shadows) & hex aliases */
+  /* Explicit <meta name="color-scheme"> overrides for non-color tokens (shadows) */
   :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+    --uya-shadow-card: var(--uya-shadow-card-dark);
     --uya-shadow-popover: var(--uya-shadow-popover-dark);
     --uya-shadow-modal: var(--uya-shadow-modal-dark);
     --uya-shadow-tooltip: var(--uya-shadow-tooltip-dark);
+    --uya-switch-thumb-off-shadow: var(--uya-switch-thumb-off-shadow-dark);
+    --uya-seg-indicator-shadow: var(--uya-seg-indicator-shadow-dark);
     --uya-accent-soft: color-mix(in oklab, var(--uya-accent) 15%, transparent);
     --uya-accent-border: color-mix(in oklab, var(--uya-accent) 42%, transparent);
-
-    --background: #131417;
-    --sidebar: #17181c;
-    --panel: #1c1d22;
-    --card: #1c1d22;
-    --surface: #24252b;
-    --chrome: #131417;
-    --border: #2c2e36;
-    --line: #212228;
-    --text: #f0f1f4;
-    --muted: #999ca8;
-    --quiet: #7f8390;
-    --accent: #4c8bf5;
-    --positive: #52c987;
-    --warning: #e0b566;
-    --danger: #e06c75;
-    --code-line-number: #6a6d79;
-    --code-selection: #264066;
-    --code-selection-inactive: #202b3d;
-    --terminal-background: #0e0f12;
-    --terminal-selection: #264066;
   }
 
   :root:has(> head > meta[name="color-scheme"][content="light"]) {
+    --uya-shadow-card: var(--uya-shadow-card-light);
     --uya-shadow-popover: var(--uya-shadow-popover-light);
     --uya-shadow-modal: var(--uya-shadow-modal-light);
     --uya-shadow-tooltip: var(--uya-shadow-tooltip-light);
+    --uya-switch-thumb-off-shadow: var(--uya-switch-thumb-off-shadow-light);
+    --uya-seg-indicator-shadow: var(--uya-seg-indicator-shadow-light);
     --uya-accent-soft: color-mix(in oklab, var(--uya-accent) 10%, transparent);
     --uya-accent-border: color-mix(in oklab, var(--uya-accent) 32%, transparent);
-
-    --background: #ffffff;
-    --sidebar: #f4f5f7;
-    --panel: #ffffff;
-    --card: #ffffff;
-    --surface: #eef0f4;
-    --chrome: #ffffff;
-    --border: #cfd4df;
-    --line: #e4e7ee;
-    --text: #14161b;
-    --muted: #525866;
-    --quiet: #636978;
-    --accent: #2563eb;
-    --positive: #15803d;
-    --warning: #a16207;
-    --danger: #c81e32;
-    --code-line-number: #8b92a1;
-    --code-selection: #cce0ff;
-    --code-selection-inactive: #e4ecf8;
-    --terminal-background: #f7f8fa;
-    --terminal-selection: #cce0ff;
   }
 
   @media (prefers-contrast: more) {
     :root {
-      --uya-border-subtle-dark: #383b46;
-      --uya-border-default-dark: #4d5160;
-      --uya-border-strong-dark: #6b7082;
-      --uya-text-subtle-dark: #a6aab8;
+      --uya-border-subtle-dark: #454957;
+      --uya-border-default-dark: #5c6072;
+      --uya-border-strong-dark: #7d8398;
+      --uya-text-subtle-dark: #b3b7c4;
+      --uya-scrollbar-thumb-dark: #8e93a4;
+
+      --uya-border-subtle-light: #aeb6c7;
+      --uya-border-default-light: #7c8599;
+      --uya-border-strong-light: #4d5566;
+      --uya-text-muted-light: #363c48;
+      --uya-text-subtle-light: #3d4352;
+      --uya-scrollbar-thumb-light: #5c6375;
     }
   }
 
@@ -385,9 +372,27 @@
       --uya-text-subtle: GrayText;
       --uya-action-bg: ButtonFace;
       --uya-action-fg: ButtonText;
+      --uya-switch-track-off: ButtonFace;
+      --uya-switch-thumb-off: ButtonText;
+      --uya-switch-thumb-off-border: ButtonBorder;
+      --uya-switch-thumb-off-shadow: none;
+      --uya-seg-track: Canvas;
+      --uya-seg-indicator: ButtonFace;
+      --uya-seg-indicator-border: ButtonBorder;
+      --uya-seg-indicator-shadow: none;
       --uya-accent: Highlight;
       --uya-accent-text: LinkText;
       --uya-focus-ring: Highlight;
+      --uya-positive: CanvasText;
+      --uya-warning: CanvasText;
+      --uya-danger: CanvasText;
+      --uya-info: LinkText;
+      --uya-diff-add-fg: CanvasText;
+      --uya-diff-del-fg: CanvasText;
+      --uya-shadow-card: none;
+      --uya-shadow-popover: none;
+      --uya-shadow-modal: none;
+      --uya-shadow-tooltip: none;
     }
   }
 }
@@ -399,6 +404,7 @@
     color: var(--uya-text-primary);
     accent-color: var(--uya-accent);
     scrollbar-color: var(--uya-scrollbar-thumb) var(--uya-scrollbar-track);
+    scrollbar-width: thin;
     font-synthesis: none;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -413,6 +419,9 @@
   }
 
   @supports not (scrollbar-color: auto) {
+    :root {
+      scrollbar-width: auto;
+    }
     ::-webkit-scrollbar {
       width: 10px;
       height: 10px;
@@ -459,9 +468,10 @@
     text-wrap: balance;
   }
 
-  :where(button, [role="button"], a:any-link, input, textarea, select, summary, dialog, [tabindex]):focus,
-  :where(button, [role="button"], a:any-link, input, textarea, select, summary, dialog, [tabindex]):focus-visible {
-    outline: none;
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      scroll-behavior: auto;
+    }
   }
 }
 

@@ -9,12 +9,14 @@ import {
   ChartBar, GearSix, Keyboard, PlugsConnected,
   Plus, ShieldCheck, SlidersHorizontal, Trash,
 } from "@phosphor-icons/react";
-import type { CustomProviderInput, Provider, RoutingRule, RpcCall, UsageStats } from "@ide/protocol";
+import type { CustomProviderInput, EffortLevel, Provider, RoutingRule, RpcCall, UsageStats } from "@ide/protocol";
 import { errorMessage } from "./bridge";
+import { EFFORT_META } from "./components/EffortPicker";
 import { ProviderIcon } from "./components/ProviderIcon";
+import { formatCacheHitPct, formatCostUsd, formatDurationCompact } from "./formatters";
 import { ProviderConnections } from "./ProviderConnections";
 import { ProjectAccessSettings } from "./ProjectAccessSettings";
-import { useWorkbench, useWorkbenchState } from "./workbenchContext";
+import { useTopModal, useWorkbench, useWorkbenchState } from "./workbenchContext";
 import "./settings.css";
 import { isMac, SHORTCUTS } from "./shortcuts";
 import { SLASH_COMMANDS } from "./slashCommands";
@@ -129,7 +131,7 @@ function CustomProviderForm({ provider, busy, onSave, onCancel }: {
         )}
         <Group justify="flex-end" gap="xs" pt="xs">
           <Button variant="default" onClick={onCancel} disabled={busy}>Отмена</Button>
-          <Button type="submit" color="brand" loading={busy}>
+          <Button type="submit" color="ink" loading={busy}>
             {provider ? "Сохранить" : "Добавить"}
           </Button>
         </Group>
@@ -170,9 +172,7 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
   ) : null;
   const overallSuccess = stats && stats.totalRuns > 0 && totals ? Math.round((totals.succeeded / stats.totalRuns) * 100) : 0;
   const overallTtft = totals && totals.ttftRuns > 0 ? Math.round(totals.ttftWeighted / totals.ttftRuns) : undefined;
-  const overallCachePct = totals && totals.inputTokens > 0 && totals.cachedInputTokens > 0
-    ? Math.min(100, Math.round((totals.cachedInputTokens / totals.inputTokens) * 100))
-    : 0;
+  const overallCacheHit = totals ? formatCacheHitPct(totals.cachedInputTokens, totals.inputTokens) : null;
 
   return (
     <Stack gap="sm">
@@ -205,14 +205,12 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
             </Stack>
             <Stack gap={2}>
               <Text size="xs" c="dimmed">Успешно</Text>
-              <Text size="lg" fw={600} c={overallSuccess >= 90 ? "teal" : "yellow"}>{overallSuccess}%</Text>
+              <Text size="lg" fw={600} c={overallSuccess >= 90 ? "var(--uya-positive)" : "var(--uya-warning)"}>{overallSuccess}%</Text>
             </Stack>
             <Stack gap={2}>
-              <Text size="xs" c="dimmed">Сред. TTFT</Text>
+              <Text size="xs" c="dimmed">Первый ответ</Text>
               <Text size="lg" fw={600}>
-                {overallTtft !== undefined
-                  ? overallTtft < 1000 ? `${overallTtft} мс` : `${(overallTtft / 1000).toFixed(1)} с`
-                  : "—"}
+                {overallTtft !== undefined ? formatDurationCompact(overallTtft) : "—"}
               </Text>
             </Stack>
             <Stack gap={2}>
@@ -221,11 +219,11 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
               </Text>
               <Text size="lg" fw={600}>
                 {totals && totals.costUsd > 0
-                  ? `~$${totals.costUsd < 0.01 ? totals.costUsd.toFixed(4) : totals.costUsd.toFixed(2)}`
+                  ? `~${formatCostUsd(totals.costUsd)}`
                   : totals ? totals.tokens.toLocaleString() : 0}
               </Text>
-              {overallCachePct > 0 && (
-                <Text size="10px" c="teal" ff="monospace">{overallCachePct}% из кэша</Text>
+              {overallCacheHit && (
+                <Text size="xs" c="var(--uya-positive)" ff="monospace">{overallCacheHit} из кэша</Text>
               )}
             </Stack>
           </SimpleGrid>
@@ -234,9 +232,7 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
           {stats.byProvider.map((row) => {
             const rate = row.runs > 0 ? Math.round((row.succeeded / row.runs) * 100) : 0;
             const share = stats.totalRuns > 0 ? Math.round((row.runs / stats.totalRuns) * 100) : 0;
-            const rowCachePct = row.inputTokens > 0 && row.cachedInputTokens
-              ? Math.min(100, Math.round((row.cachedInputTokens / row.inputTokens) * 100))
-              : 0;
+            const rowCacheHit = formatCacheHitPct(row.cachedInputTokens, row.inputTokens);
             const effortEntries = Object.entries(row.efforts);
             return (
               <Paper key={row.providerId} p="sm" withBorder>
@@ -248,7 +244,7 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
                   <Group gap={6}>
                     {row.estimatedCostUsd !== undefined && row.estimatedCostUsd > 0 && (
                       <Badge size="xs" variant="outline" color="gray" ff="monospace">
-                        ~${row.estimatedCostUsd < 0.01 ? row.estimatedCostUsd.toFixed(4) : row.estimatedCostUsd.toFixed(2)}
+                        ~{formatCostUsd(row.estimatedCostUsd)}
                       </Badge>
                     )}
                     <Badge size="xs" variant="light" color="brand">{row.runs} зап.</Badge>
@@ -260,12 +256,10 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
                 <Progress value={share} aria-label={`Доля запусков: ${share}%`} size={4} color="brand" mb={6} radius="xl" />
                 <Group gap="md" wrap="wrap">
                   <Text size="xs" c="dimmed" ff="monospace">
-                    TTFT: {row.avgTtftMs !== undefined
-                      ? row.avgTtftMs < 1000 ? `${row.avgTtftMs} мс` : `${(row.avgTtftMs / 1000).toFixed(1)} с`
-                      : "—"}
+                    Первый ответ: {row.avgTtftMs !== undefined ? formatDurationCompact(row.avgTtftMs) : "—"}
                   </Text>
                   <Text size="xs" c="dimmed" ff="monospace">
-                    Вход: {row.inputTokens.toLocaleString()}{rowCachePct > 0 ? ` (${rowCachePct}% кэш)` : ""}
+                    Вход: {row.inputTokens.toLocaleString()}{rowCacheHit ? ` (${rowCacheHit} кэш)` : ""}
                   </Text>
                   <Text size="xs" c="dimmed" ff="monospace">
                     Выход: {row.outputTokens.toLocaleString()}
@@ -275,7 +269,7 @@ function UsagePanel({ rpc, active }: { rpc: RpcCall | undefined; active: boolean
                   <Group gap={4} mt={6} wrap="wrap">
                     {effortEntries.map(([level, count]) => (
                       <Badge key={level} size="xs" variant="outline" color="gray" radius="sm">
-                        {level}: {count}
+                        {EFFORT_META[level as EffortLevel]?.label ?? level}: {count}
                       </Badge>
                     ))}
                   </Group>
@@ -294,6 +288,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
 }) {
   const [opened, setOpened] = useState(false);
   const [tab, setTab] = useState<SettingsTab>("general");
+  useTopModal(opened);
   const { setUiMode } = useWorkbench();
   const uiMode = useWorkbenchState((state) => state.uiMode);
   const { preference: themePreference, setPreference: setThemePreference } = useColorScheme();
@@ -377,7 +372,8 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
       classNames={{ content: "preferences-window", body: "preferences-body" }}
     >
       <Tabs
-        className="preferences-layout"
+        className="preferences-layout settings-tabs"
+        color="ink"
         value={tab}
         onChange={(value) => {
           const section = sections.find((item) => item.value === value);
@@ -493,24 +489,24 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                       <Fieldset key={index} legend={`Правило ${index + 1}`} radius="md">
                         <Grid align="flex-end" gap="sm">
                           <Grid.Col span={{ base: 12, sm: 4 }}>
-                            <TextInput label="Тег" value={rule.tag ?? ""}
+                            <TextInput size="xs" label="Тег" value={rule.tag ?? ""}
                               onChange={(event) => updateRule(index, { tag: event.currentTarget.value || undefined })} />
                           </Grid.Col>
                           <Grid.Col span={{ base: 12, sm: 4 }}>
-                            <TextInput label="Расширение" placeholder=".ts" value={rule.extension ?? ""}
+                            <TextInput size="xs" label="Расширение" placeholder=".ts" value={rule.extension ?? ""}
                               onChange={(event) => updateRule(index, { extension: event.currentTarget.value || undefined })} />
                           </Grid.Col>
                           <Grid.Col span={{ base: 12, sm: 4 }}>
-                            <NumberInput label="Мин. символов" min={0} value={rule.minContextChars ?? ""}
+                            <NumberInput size="xs" label="Мин. символов" min={0} value={rule.minContextChars ?? ""}
                               onChange={(value) => updateRule(index, { minContextChars: value === "" ? undefined : Number(value) })} />
                           </Grid.Col>
                           <Grid.Col span="auto">
-                            <Select label="Провайдер" data={providerOptions} value={rule.providerId}
+                            <Select size="xs" label="Провайдер" data={providerOptions} value={rule.providerId}
                               searchable={providerOptions.length > 5} nothingFoundMessage="Нет совпадений"
                               allowDeselect={false} onChange={(value) => { if (value) updateRule(index, { providerId: value }); }} />
                           </Grid.Col>
                           <Grid.Col span="content">
-                            <ActionIcon color="red" variant="subtle" size="lg" aria-label={`Удалить правило ${index + 1}`}
+                            <ActionIcon color="red" variant="subtle" size={30} aria-label={`Удалить правило ${index + 1}`}
                               onClick={() => setDraft((current) => current.filter((_, i) => i !== index))}>
                               <Trash size={16} />
                             </ActionIcon>
@@ -530,7 +526,7 @@ export function SettingsDialog({ controls, providers, rules, rpc, onRefresh, onR
                   >
                     Добавить правило
                   </Button>
-                  <Button type="submit" color="brand" loading={busy} disabled={!rpc}>
+                  <Button type="submit" color="ink" loading={busy} disabled={!rpc}>
                     Сохранить
                   </Button>
                 </Group>

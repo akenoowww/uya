@@ -16,12 +16,14 @@ import { AttachmentStrip } from "./components/AttachmentStrip";
 import { MentionMenu } from "./components/MentionMenu";
 import { ProviderIcon } from "./components/ProviderIcon";
 import { SlashMenu } from "./components/SlashMenu";
+import { formatDurationCompact } from "./formatters";
 import { useMentionInput } from "./hooks/useMentionInput";
 import { useSlashInput } from "./hooks/useSlashInput";
 import { formatShortcut } from "./shortcuts";
+import { parseSlashInvocation } from "./slashCommands";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
 import {
-  estimateContextBudget, formatDurationCompact, hasBusyDestination, resolveModel, routingTargets,
+  estimateContextBudget, hasBusyDestination, resolveModel, routingTargets,
   shortModelName,
 } from "./workbenchStore";
 
@@ -46,9 +48,9 @@ export function Composer() {
   const {
     bridge, workspace, gitBranch, providers, dock, broadcast, broadcastCollapsed, broadcastTargets,
     lastBroadcastRunIds, details, routing, tags, fallbackIds, contextPaths, contextSizes,
-    attachments, mediaAttachments, fileAttachments, selection, projectRules, includeProjectRules,
-    includeWorkspaceMap, arenaEnabled, activeArena, verifyPresets, template, composer, choosing,
-    submitting, connectionError, error,
+    attachments, mediaAttachments, fileAttachments, selection, projectRules, projectMemoryShared,
+    includeProjectRules, includeWorkspaceMap, arenaEnabled, activeArena, verifyPresets, template,
+    composer, choosing, submitting, connectionError, error,
   } = useWorkbenchState(useShallow((state) => ({
     bridge: state.bridge,
     workspace: state.workspace,
@@ -70,6 +72,7 @@ export function Composer() {
     fileAttachments: state.fileAttachments,
     selection: state.selection,
     projectRules: state.projectRules,
+    projectMemoryShared: state.projectMemoryShared,
     includeProjectRules: state.includeProjectRules,
     includeWorkspaceMap: state.includeWorkspaceMap,
     arenaEnabled: state.arenaEnabled,
@@ -157,10 +160,23 @@ export function Composer() {
     || mediaAttachments.length > 0
     || fileAttachments.length > 0
     || Boolean(selection);
+  const trimmedComposer = composer.trim();
+  const isSlashDraft = Boolean(parseSlashInvocation(trimmedComposer));
   const canSend = Boolean(
-    composer.trim().startsWith("/")
-    || ((composer.trim() || hasSendableAttachments) && bridge && destinations.length > 0 && !choosing && !submitting && !destinationBusy),
+    isSlashDraft
+    || ((trimmedComposer || hasSendableAttachments) && bridge && destinations.length > 0 && !choosing && !submitting && !destinationBusy),
   );
+  const showProjectRulesToggle = projectRules.length > 0 || (Boolean(workspace) && projectMemoryShared);
+  const activeListboxId = slashInput.slashMatches.length > 0
+    ? CLASSIC_SLASH_LISTBOX_ID
+    : mentionInput.mentionItems.length > 0
+      ? CLASSIC_MENTION_LISTBOX_ID
+      : undefined;
+  const activeDescendantId = slashInput.slashMatches.length > 0
+    ? `${CLASSIC_SLASH_LISTBOX_ID}-option-${slashInput.activeSlashIndex}`
+    : mentionInput.mentionItems.length > 0
+      ? `${CLASSIC_MENTION_LISTBOX_ID}-option-${mentionInput.activeMentionIndex}`
+      : undefined;
 
   function triggerWorkspaceMention() {
     if (broadcastCollapsed) toggleBroadcastCollapsed();
@@ -236,14 +252,14 @@ export function Composer() {
         <Menu.Label>Файлы и вложения</Menu.Label>
         <Menu.Item
           leftSection={<Paperclip size={13} />}
-          rightSection={<Code fz="10px">/attach</Code>}
+          rightSection={<Code fz="var(--uya-text-2xs)">/attach</Code>}
           onClick={() => void attachNativeFiles()}
         >
           Прикрепить файлы и фото…
         </Menu.Item>
         <Menu.Item
           leftSection={<At size={13} />}
-          rightSection={<Code fz="10px">@</Code>}
+          rightSection={<Code fz="var(--uya-text-2xs)">@</Code>}
           disabled={!workspace}
           onClick={triggerWorkspaceMention}
         >
@@ -253,7 +269,7 @@ export function Composer() {
         <Menu.Label>Контекст IDE</Menu.Label>
         <Menu.Item
           leftSection={<GitDiff size={13} color="var(--uya-accent-text)" />}
-          rightSection={<Code fz="10px">@git-diff</Code>}
+          rightSection={<Code fz="var(--uya-text-2xs)">@git-diff</Code>}
           disabled={!workspace}
           onClick={() => void attachGitDiff(false)}
         >
@@ -261,15 +277,15 @@ export function Composer() {
         </Menu.Item>
         <Menu.Item
           leftSection={<GitDiff size={13} color="var(--uya-positive)" />}
-          rightSection={<Code fz="10px">@git-staged</Code>}
+          rightSection={<Code fz="var(--uya-text-2xs)">@git-staged</Code>}
           disabled={!workspace}
           onClick={() => void attachGitDiff(true)}
         >
-          Staged-правки Git
+          Индексированные правки Git
         </Menu.Item>
         <Menu.Item
           leftSection={<TerminalWindow size={13} color="var(--uya-positive)" />}
-          rightSection={<Code fz="10px">@terminal</Code>}
+          rightSection={<Code fz="var(--uya-text-2xs)">@terminal</Code>}
           onClick={attachTerminal}
         >
           Вывод терминала
@@ -285,14 +301,14 @@ export function Composer() {
             </Menu.Item>
           </>
         )}
-        {projectRules.length > 0 && (
+        {showProjectRulesToggle && (
           <>
             {!workspace && <Menu.Divider />}
             <Menu.Item
               leftSection={<Scroll size={13} />}
               onClick={toggleProjectRules}
             >
-              {includeProjectRules ? "Отключить" : "Включить"} {projectRules[0].path}
+              {includeProjectRules ? "Отключить" : "Включить"} {projectRules.length > 0 ? projectRules[0].path : "правила и память проекта"}
             </Menu.Item>
           </>
         )}
@@ -302,17 +318,21 @@ export function Composer() {
 
   const contextPills = (
     <>
-      {projectRules.length > 0 && (
+      {showProjectRulesToggle && (
         <Button
           size="compact-xs"
           radius="xl"
           variant={includeProjectRules ? "light" : "default"}
           color={includeProjectRules ? "teal" : "gray"}
           leftSection={<Scroll size={11} weight="duotone" />}
-          title={`Правила проекта: ${projectRules.map((rule) => rule.path).join(", ")}`}
+          title={projectRules.length > 0
+            ? `Правила проекта: ${projectRules.map((rule) => rule.path).join(", ")}`
+            : "Включить или отключить передачу правил и памяти проекта"}
           onClick={toggleProjectRules}
         >
-          {projectRules[0].path}{projectRules.length > 1 ? ` +${projectRules.length - 1}` : ""}
+          {projectRules.length > 0
+            ? `${projectRules[0].path}${projectRules.length > 1 ? ` +${projectRules.length - 1}` : ""}`
+            : "Правила и память"}
         </Button>
       )}
       <AttachmentStrip
@@ -527,12 +547,12 @@ export function Composer() {
                     leftSection={<GitBranch size={12} weight="duotone" />}
                     title={
                       workspace && gitBranch
-                        ? "Worktree Арена: запустить модели в изолированных git worktree, сравнить diff и применить победителя"
-                        : "Откройте Git-репозиторий для включения Worktree Арены"
+                        ? "Арена веток: запустить модели в изолированных ветках Git, сравнить diff и применить победителя"
+                        : "Откройте Git-репозиторий для включения Арены веток"
                     }
                     onClick={toggleArena}
                   >
-                    Арена worktree
+                    Арена веток
                   </Button>
                 )}
                 <span className="toolbar-spacer" />
@@ -558,6 +578,11 @@ export function Composer() {
                   id="prompt-input"
                   rows={2}
                   aria-label="Мультимодельный запрос"
+                  role={activeListboxId ? "combobox" : undefined}
+                  aria-expanded={activeListboxId ? true : undefined}
+                  aria-autocomplete={activeListboxId ? "list" : undefined}
+                  aria-controls={activeListboxId}
+                  aria-activedescendant={activeDescendantId}
                   value={composer}
                   onPaste={handlePaste}
                   onChange={(event) => {
@@ -595,7 +620,7 @@ export function Composer() {
 
               {!useBroadcast && routing === "fallback" && (
                 <Paper p="6px 8px" mb={6} withBorder bg="var(--uya-bg-sidebar)">
-                  <Text size="10px" c="dimmed" mb={4}>Резервные провайдеры по порядку</Text>
+                  <Text fz="var(--uya-text-2xs)" c="dimmed" mb={4}>Резервные провайдеры по порядку</Text>
                   <Group gap="sm" wrap="wrap">
                     {structured.filter((provider) => provider.id !== selected?.provider.id).map((provider) => (
                       <Checkbox
@@ -632,11 +657,11 @@ export function Composer() {
                   />
                 )}
                 <span className="toolbar-spacer" />
-                <Text size="11px" c="dimmed" truncate="end" className="composer-target">
+                <Text size="xs" c="dimmed" truncate="end" className="composer-target">
                   {destinationBusy
                     ? "Ожидание текущего хода"
                     : useBroadcast && arenaEnabled && workspace && gitBranch && destinations.length >= 2
-                      ? `${destinations.length} изолированных git worktree`
+                      ? `${destinations.length} изолированных веток`
                       : useBroadcast
                         ? `${destinations.length} активных сплитов`
                         : selected?.provider.name ?? "Нет структурированного провайдера"}
@@ -645,7 +670,7 @@ export function Composer() {
                 <Button
                   type="submit"
                   size="compact-xs"
-                  color={useBroadcast && arenaEnabled && workspace && gitBranch && destinations.length >= 2 ? "teal" : "brand"}
+                  color={useBroadcast && arenaEnabled && workspace && gitBranch && destinations.length >= 2 ? "teal" : "ink"}
                   variant="filled"
                   className="send-primary-btn"
                   leftSection={<ArrowUp size={13} weight="bold" />}

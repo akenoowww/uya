@@ -194,6 +194,8 @@ fn protected_name(name: &str, is_file: bool) -> bool {
             | ".gemini"
             | ".git"
             | ".gnupg"
+            | ".kimi"
+            | ".kimi-code"
             | ".kube"
             | ".netrc"
             | ".npmrc"
@@ -962,6 +964,8 @@ mod tests {
             ".ssh/config",
             ".aws/file",
             ".gnupg/file",
+            ".kimi/file",
+            ".kimi-code/file",
             ".kube/file",
             ".docker/file",
             "identity.PEM",

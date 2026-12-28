@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { ActionIcon, Group, MantineProvider, Select, Text, Tooltip } from "@mantine/core";
 import { ArrowsOutSimple, CaretRight, TerminalWindow, X } from "@phosphor-icons/react";
 import { useShallow } from "zustand/react/shallow";
@@ -9,9 +9,11 @@ import { AgentSidebar } from "./components/AgentSidebar";
 import { AgentTitlebar } from "./components/AgentTitlebar";
 import { AgentWorkspace } from "./components/AgentWorkspace";
 import { CommandPalette, openCommandPalette, toggleCommandPalette } from "./components/CommandPalette";
+import { HandoffModal } from "./components/HandoffModal";
 import { QuickOpenModal } from "./components/QuickOpenModal";
 import { RightInspector } from "./components/RightInspector";
 import { UnifiedComposer } from "./components/UnifiedComposer";
+import { WorkbenchToasts } from "./components/WorkbenchToasts";
 import { Composer } from "./Composer";
 import { useProtectEditorDrafts } from "./editorDrafts";
 import { uyaCssVariablesResolver, uyaTheme } from "./mantineTheme";
@@ -22,13 +24,15 @@ import { ActivityRail, WorkbenchDialogs, WorkbenchSidebar, WorkbenchStatus, Work
 import { StudioHost } from "./studio/StudioHost";
 import { WorkbenchConnection } from "./WorkbenchConnection";
 import { WorkbenchDock } from "./WorkbenchDock";
+import { WindowCloseGuard } from "./WindowCloseGuard";
 import { createWorkbench } from "./workbench";
-import { WorkbenchContext, useWorkbench, useWorkbenchState } from "./workbenchContext";
+import { WorkbenchContext, useTopModal, useWorkbench, useWorkbenchState } from "./workbenchContext";
 
 function QuickOpenHost({ opened, onClose }: { opened: boolean; onClose: () => void }) {
   const { openFileInApp } = useWorkbench();
   const root = useWorkbenchState((state) => state.workspace?.path ?? null);
   const rpc = useWorkbenchState((state) => state.bridge?.rpc);
+  useTopModal(opened);
   return (
     <QuickOpenModal
       opened={opened}
@@ -38,6 +42,18 @@ function QuickOpenHost({ opened, onClose }: { opened: boolean; onClose: () => vo
       onOpenFile={(path) => openFileInApp(path)}
     />
   );
+}
+
+function HandoffHost() {
+  const { handoffDialog } = useWorkbench();
+  const [opened, setOpened] = useState(false);
+
+  useEffect(() => {
+    handoffDialog.current = () => setOpened(true);
+    return () => { handoffDialog.current = null; };
+  }, [handoffDialog]);
+
+  return <HandoffModal opened={opened} onClose={() => setOpened(false)} />;
 }
 
 function WorkspaceTerminalPanel() {
@@ -63,6 +79,7 @@ function WorkspaceTerminalPanel() {
         <Group flex={1} miw={0} gap="xs" wrap="nowrap">
           {sessions.length > 1 ? (
             <Select
+              size="xs"
               aria-label="Терминальная сессия"
               value={activeId}
               leftSection={<TerminalWindow size={14} aria-hidden="true" />}
@@ -85,7 +102,7 @@ function WorkspaceTerminalPanel() {
         </Group>
         <Group gap={4} wrap="nowrap">
           <Tooltip label={wide ? "Обычная ширина терминала" : "Расширить терминал"}>
-            <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Расширить терминал"
+            <ActionIcon size="sm" variant="subtle" color="gray" aria-label={wide ? "Обычная ширина терминала" : "Расширить терминал"}
               aria-pressed={wide} onClick={toggleRightPanelWide}>
               <ArrowsOutSimple size={15} />
             </ActionIcon>
@@ -124,10 +141,11 @@ function WorkbenchShell({
 }: {
   update: ReturnType<typeof useAppUpdate>;
 }) {
-  const { uiMode, leftSidebarOpen, terminalOpen } = useWorkbenchState(useShallow((state) => ({
+  const { uiMode, leftSidebarOpen, terminalOpen, agentSidebarWidth } = useWorkbenchState(useShallow((state) => ({
     uiMode: state.uiMode,
     leftSidebarOpen: state.leftSidebarOpen,
     terminalOpen: state.terminalOpen,
+    agentSidebarWidth: state.agentSidebarWidth,
   })));
   const compact = useMediaQuery(COMPACT_TERMINAL_QUERY);
   const compactTerminal = terminalOpen && Boolean(compact);
@@ -153,7 +171,11 @@ function WorkbenchShell({
   }
 
   return (
-    <div className="agent-shell" data-terminal-open={terminalOpen}>
+    <div
+      className="agent-shell"
+      data-terminal-open={terminalOpen}
+      style={{ "--agent-rail-width": `${agentSidebarWidth}px` } as CSSProperties}
+    >
       <div className="agent-main-column">
         <AgentTitlebar sidebarVisible={leftSidebarOpen && !compactTerminal} onOpenPalette={openCommandPalette} onRestartToUpdate={restart} />
         <div className="agent-body">
@@ -187,12 +209,15 @@ export function App() {
         <StudioHost />
         <WorkbenchShell update={update} />
         <WorkbenchDialogs />
+        <HandoffHost />
         <QuickOpenHost opened={quickOpen} onClose={() => setQuickOpen(false)} />
         <CommandPalette
           onOpenQuickOpen={() => setQuickOpen(true)}
           onCheckForUpdates={update.enabled ? update.checkForUpdates : undefined}
         />
         <AppUpdateDialog update={update} />
+        <WorkbenchToasts />
+        <WindowCloseGuard installing={update.installing} />
       </WorkbenchContext.Provider>
     </MantineProvider>
   );

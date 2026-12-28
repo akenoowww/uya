@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Checkbox } from "@mantine/core";
 import {
   ArrowClockwise, ArrowLeft, ArrowSquareOut, Check, CheckCircle, Circle, CircleHalf,
   ClipboardText, Eye, FloppyDisk, GitBranch, Lightning, Link, LockSimple, MagnifyingGlass,
@@ -8,7 +9,9 @@ import type {
   BoardTask, Provider, TaskBoardSnapshot, TaskColumn, TaskDraft, TaskPhase, TaskWorkflow,
 } from "@ide/protocol";
 import { errorMessage, type Bridge } from "../bridge";
+import { formatCostUsd, formatDurationCompact } from "../formatters";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
+import { isImeComposing } from "../workbenchStore";
 import { TaskLive } from "./TaskLive";
 import "./tasks.css";
 
@@ -28,7 +31,7 @@ const starters = [
 ] as const;
 type Mode = TaskWorkflow["mode"];
 type Edit = { previous?: BoardTask; draft: TaskDraft };
-type Panel = { onClose?: () => void; onDirty?: (dirty: boolean) => void };
+type Panel = { onDirty?: (dirty: boolean) => void };
 type Actions = {
   busy: boolean;
   run: (action: () => Promise<void>) => void;
@@ -128,7 +131,9 @@ function TaskEditor({ edit, board, actions, onSave, back, onDirty }: Panel & {
       setTemplate(result.id);
     });
   }
-  return <form className="ut-form" onSubmit={(e) => {
+  return <form className="ut-form" onKeyDown={(e) => {
+    if (e.key === "Enter" && isImeComposing(e)) e.preventDefault();
+  }} onSubmit={(e) => {
     e.preventDefault();
     run(async () => onSave(await bridge.rpc("tasks.save", {
       workspacePath, task: { ...draft, workflow }, previous: edit.previous && ref(edit.previous),
@@ -160,10 +165,16 @@ function TaskEditor({ edit, board, actions, onSave, back, onDirty }: Panel & {
         </select></label>}
         {!!other.length && <details className="ut-deps" open={draft.dependsOn.length > 0 || undefined}>
           <summary>Зависимости · {draft.dependsOn.length}</summary>
-          {other.map((t) => <label key={t.id} className="ut-check">
-            <input type="checkbox" checked={draft.dependsOn.includes(t.id)}
-              onChange={(e) => change({ dependsOn: e.target.checked ? [...draft.dependsOn, t.id] : draft.dependsOn.filter((id) => id !== t.id) })} />
-            {t.title}{t.column === "done" && <CheckCircle />}</label>)}
+          {other.map((t) => (
+            <Checkbox
+              key={t.id}
+              size="xs"
+              className="ut-check"
+              checked={draft.dependsOn.includes(t.id)}
+              onChange={(e) => change({ dependsOn: e.currentTarget.checked ? [...draft.dependsOn, t.id] : draft.dependsOn.filter((id) => id !== t.id) })}
+              label={<span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>{t.title}{t.column === "done" && <CheckCircle />}</span>}
+            />
+          ))}
         </details>}
       </section>
       <section>
@@ -186,7 +197,7 @@ function TaskEditor({ edit, board, actions, onSave, back, onDirty }: Panel & {
         {saved && saved.id === deleting && <div className="ut-row" role="alert">
           Удалить сценарий «{saved.name}»?
           <button type="button" onClick={() => setDeleting("")}>Отмена</button>
-          <button type="button" disabled={busy} onClick={() => run(async () => {
+          <button type="button" className="ut-danger" disabled={busy} onClick={() => run(async () => {
             await bridge.rpc("tasks.deleteTemplate", { workspacePath, id: saved.id });
             update((current) => ({ ...current, templates: current.templates.filter((item) => item.id !== saved.id) }));
             setTemplate("");
@@ -196,7 +207,7 @@ function TaskEditor({ edit, board, actions, onSave, back, onDirty }: Panel & {
         {saving && <div className="ut-row">
           <input placeholder="Название сценария" aria-label="Название сценария" maxLength={64} value={name} onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              if (e.key !== "Enter" || isImeComposing(e)) return;
               e.preventDefault();
               saveTemplate();
             }} />
@@ -227,7 +238,13 @@ function TaskEditor({ edit, board, actions, onSave, back, onDirty }: Panel & {
           provider={candidates.find((p) => p.id === w.providerId)} value={w.model}
           onChange={(model) => configure({ model })} />}
         {w.mode !== "review" && <div className="ut-options">
-          <label className="ut-check"><input type="checkbox" checked={w.plan} onChange={(e) => configure({ plan: e.target.checked })} />Начать с плана</label>
+          <Checkbox
+            size="xs"
+            className="ut-check"
+            label="Начать с плана"
+            checked={w.plan}
+            onChange={(e) => configure({ plan: e.currentTarget.checked })}
+          />
           <label>Второе мнение<select value={w.reviewerId ?? ""} onChange={(e) => configure({ reviewerId: e.target.value || undefined })}>
             <option value="">Без ревью</option>
             {w.reviewerId && !providers.some((p) => p.id === w.reviewerId) && <option value={w.reviewerId} disabled>{w.reviewerId} · недоступен</option>}
@@ -256,9 +273,9 @@ function TaskEditor({ edit, board, actions, onSave, back, onDirty }: Panel & {
   </form>;
 }
 
-function TaskDetail({ task, board, actions, edit, back, move, onClose }: {
+function TaskDetail({ task, board, actions, edit, back, move }: {
   task: BoardTask; board: TaskBoardSnapshot; actions: Actions; edit: () => void; back: () => void;
-  move: (task: BoardTask, column: TaskColumn) => void; onClose?: () => void;
+  move: (task: BoardTask, column: TaskColumn) => void;
 }) {
   const { openHistory } = useWorkbench();
   const providers = useWorkbenchState((s) => s.providers);
@@ -296,7 +313,7 @@ function TaskDetail({ task, board, actions, edit, back, move, onClose }: {
     </div>
     <div className="ut-split">
       <section>
-        <h2>{task.title}</h2>
+        <h3>{task.title}</h3>
         {task.description && <p>{task.description}</p>}
         {!!task.dependsOn.length && <div className="ut-links">{task.dependsOn.map((id) => {
           const dependency = board.tasks.find((t) => t.id === id);
@@ -320,7 +337,7 @@ function TaskDetail({ task, board, actions, edit, back, move, onClose }: {
           </>}
           <div className="ut-row">
             <button disabled={busy} onClick={() => setIntent(null)}>Отмена</button>
-            <button className="ut-primary" disabled={busy} onClick={confirm === "start" ? launch : () => run(async () => {
+            <button className={confirm === "delete" ? "ut-danger" : "ut-primary"} disabled={busy} onClick={confirm === "start" ? launch : () => run(async () => {
               await bridge.rpc("tasks.delete", { workspacePath, ...ref(task) });
               update((current) => ({ ...current, tasks: current.tasks.filter((t) => t.id !== task.id) }));
               back();
@@ -341,17 +358,15 @@ function TaskDetail({ task, board, actions, edit, back, move, onClose }: {
         {!!blocked.length && <small>Сначала завершите связанные задачи.</small>}
       </section>
       <section>
-        <div className="ut-row"><strong>Последний запуск</strong>{!!costs.length && <small>≈ {costs.reduce((a,b) => a + b, 0).toFixed(3)} USD</small>}</div>
+        <div className="ut-row"><strong>Последний запуск</strong>{!!costs.length && <small>≈ {formatCostUsd(costs.reduce((a, b) => a + b, 0))}</small>}</div>
         {task.message && <span className={task.outcome === "failed" || task.outcome === "changes" ? "ut-warn" : ""}>{task.message}</span>}
         {!task.steps.length && <small>{active ? "Подключаем исполнителя…" : "Здесь появятся ответы агентов и результаты проверок."}</small>}
         {task.steps.map((s, i) => <div key={i} className="ut-step" data-status={s.status}>
           <div className="ut-row">
             <strong>{phases[s.phase]}</strong>
-            <small>{s.providerId && names(providers, s.providerId)} {s.finishedAt && " · " + Math.ceil((s.finishedAt - s.startedAt) / 1000) + " с"}</small>
-            {s.runId && <button title="Открыть историю" aria-label="Открыть историю" onClick={() => {
-              void openHistory(s.runId!);
-              onClose?.();
-            }}><ArrowSquareOut /></button>}
+            <small>{s.providerId && names(providers, s.providerId)} {s.finishedAt && " · " + formatDurationCompact(s.finishedAt - s.startedAt)}</small>
+            {s.runId && <button title="Открыть историю" aria-label="Открыть историю"
+              onClick={() => void openHistory(s.runId!)}><ArrowSquareOut /></button>}
           </div>
           {s.status === "running" && s.runId && <TaskLive id={s.runId} />}
           {s.summary && <details open={i === task.steps.length - 1 || undefined}><summary>Отчёт</summary><pre>{s.summary}</pre></details>}
@@ -361,13 +376,13 @@ function TaskDetail({ task, board, actions, edit, back, move, onClose }: {
   </>;
 }
 
-export function TaskBoard({ onClose, onDirty }: Panel) {
+export function TaskBoard({ onDirty }: Panel) {
   const root = useWorkbenchState((s) => s.workspace?.path);
   const bridge = useWorkbenchState((s) => s.bridge);
-  return root && bridge ? <Board key={root} root={root} bridge={bridge} onClose={onClose} onDirty={onDirty} /> : <div className="ut-board">Откройте папку проекта.</div>;
+  return root && bridge ? <Board key={root} root={root} bridge={bridge} onDirty={onDirty} /> : <div className="ut-board">Откройте папку проекта.</div>;
 }
 
-function Board({ root, bridge, onClose, onDirty }: Panel & { root: string; bridge: Bridge }) {
+function Board({ root, bridge, onDirty }: Panel & { root: string; bridge: Bridge }) {
   const providers = useWorkbenchState((s) => s.providers);
   const command = useWorkbenchState((s) => s.verifyPresets[0]?.command);
   const [board, setBoard] = useState<TaskBoardSnapshot>({ tasks: [], templates: [], revision: -1 });
@@ -450,7 +465,7 @@ function Board({ root, bridge, onClose, onDirty }: Panel & { root: string; bridg
       edit={() => {
         const { title, description, workflow, arena, dependsOn } = task;
         setEditing({ previous: task, draft: { title, description, workflow, arena, dependsOn } });
-      }} back={() => setSelected("")} onClose={onClose} />
+      }} back={() => setSelected("")} />
     : <>
       <div className="ut-head">
         <h2>Задачи</h2>

@@ -27,6 +27,15 @@ bun run desktop:test
 
 This runs TypeScript project checks, Bun unit tests, core & loopback smoke tests, the Vite frontend build, and Rust unit tests.
 
+After building the frontend, run the UI tests against the production assets. Install the two browser engines once on each development machine.
+
+```sh
+bunx playwright install webkit chromium --only-shell
+bun run test:ui
+```
+
+Each test starts an isolated Uya core and SQLite database, uses a temporary project, and substitutes a synthetic CLI and a minimal Tauri bridge. The tests never need a provider account. Run `bun run web:build` again after changing the frontend. The suite checks the browser UI and the core. Verify the native menu, window, and bundled sidecar separately before release.
+
 ## Pull Request Guidelines
 - Keep pull requests focused on a single feature, bug fix, or improvement.
 - Preserve Uya's local-first security boundaries (loopback-only sidecar, workspace path confinement, read-only / isolated structured CLI execution).

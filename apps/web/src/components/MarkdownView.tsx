@@ -3,9 +3,12 @@ import type { ReactNode } from "react";
 import { Button, Group } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
 import Markdown from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
+import "katex/dist/katex.min.css";
 import { ArrowSquareOut, Check, Copy, GitDiff, TerminalWindow } from "@phosphor-icons/react";
 import { highlightCode } from "../codeHighlight";
+import { remarkChatMath } from "../remarkChatMath";
 import { extractTargetPath, isShellLanguage, isUnifiedDiff, parseMultiFileUnifiedDiff } from "../patchApply";
 import type { MultiFilePatchEntry } from "../patchApply";
 
@@ -82,8 +85,8 @@ function CodeBlock({
             <Button
               size="compact-xs"
               variant="subtle"
-              color="teal"
-              leftSection={<TerminalWindow size={12} weight="duotone" />}
+              color="gray"
+              leftSection={<TerminalWindow size={12} weight="duotone" color="var(--uya-positive)" />}
               onClick={() => onRunCommand(rawCode.trim())}
               aria-label="Запустить команду в терминале"
             >
@@ -94,7 +97,7 @@ function CodeBlock({
             <Button
               size="compact-xs"
               variant="subtle"
-              color="brand"
+              color="gray"
               leftSection={<GitDiff size={12} weight="duotone" />}
               onClick={() => onPreviewDiff({
                 code: rawCode,
@@ -144,7 +147,8 @@ export function MarkdownView({
   return (
     <div className="markdown">
       <Markdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkChatMath]}
+        rehypePlugins={[[rehypeKatex, { trust: false, maxSize: 10, strict: "ignore" }]]}
         skipHtml
         disallowedElements={["img"]}
         components={{

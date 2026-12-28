@@ -17,6 +17,16 @@ test("accepts existing RPC defaults and strips unexpected fields", () => {
   });
 });
 
+test("batch edits require a project and explicit create or update intent", () => {
+  const create = { path: "b", text: "", revision: null };
+  const payload = { workspacePath: "/fixture", edits: [{ path: "a", text: " new ", revision: "rev" }, create] };
+  expect(parseRpcParams("workspace.applyEdits", payload)).toEqual(payload);
+  for (const params of [
+    { edits: [create] }, { ...payload, edits: [] }, { ...payload, edits: Array(129).fill(create) },
+    { ...payload, edits: [{ path: "b", text: "b" }] }, { ...payload, edits: [{ ...create, revision: "" }] },
+  ]) expect(() => parseRpcParams("workspace.applyEdits", params)).toThrow();
+});
+
 test("accepts effort, broadcast IDs, attachments, and project rules in runs.start", () => {
   const params = {
     prompt: "fixture",
@@ -60,6 +70,9 @@ test("validates new history, workspace, and git RPC methods", () => {
     "workspace.projectRules": { workspacePath },
     "git.status": { workspacePath },
     "git.diff": { path: "fixture.txt", staged: false, workspacePath },
+    "git.commit": { message: "Commit fixture", sign: true, workspacePath },
+    "git.showCommit": { hash: "0123456789abcdef", workspacePath },
+    "git.stash": { action: "pop", ref: "stash@{0}", workspacePath },
   };
   for (const [method, params] of Object.entries(cases)) {
     if (!isRpcMethod(method)) throw new Error(`Expected ${method} to be a supported method.`);
@@ -86,6 +99,13 @@ test("validates new history, workspace, and git RPC methods", () => {
     () => parseRpcParams("workspace.projectRules", { workspacePath: null }),
     () => parseRpcParams("git.status", { workspacePath: true }),
     () => parseRpcParams("git.diff", { staged: "true" }),
+    () => parseRpcParams("git.commit", { message: "fixture", sign: "yes" }),
+    () => parseRpcParams("git.showCommit", { hash: "HEAD" }),
+    () => parseRpcParams("git.showCommit", { hash: "abc123" }),
+    () => parseRpcParams("git.showCommit", { hash: "ABCDEF1" }),
+    () => parseRpcParams("git.stash", { action: "apply" }),
+    () => parseRpcParams("git.stash", { action: "drop", ref: "stash@{-1}" }),
+    () => parseRpcParams("git.stash", { action: "pop", ref: "HEAD" }),
   ];
   for (const operation of invalid) expect(operation).toThrow(expect.objectContaining({ code: -32602 }));
 });
@@ -201,5 +221,17 @@ test("requires a safe nonnegative replay cursor", () => {
   expect(parsed.success).toBe(true);
   for (const after of [-1, "0", 0.5]) {
     expect(subscription.safeParse({ runId: "fixture", after, token: "fixture" }).success).toBe(false);
+  }
+});
+
+test("preserves exact workspacePath without silent trim drift across all RPC modules", () => {
+  const spaced = " /fixture/space ";
+  expect(parseRpcParams("workspace.list", { workspacePath: spaced }).workspacePath).toBe(spaced);
+  expect(parseRpcParams("memory.get", { workspacePath: spaced }).workspacePath).toBe(spaced);
+  expect(parseRpcParams("tasks.list", { workspacePath: spaced }).workspacePath).toBe(spaced);
+  expect(parseRpcParams("github.repo", { workspacePath: spaced }).workspacePath).toBe(spaced);
+  expect(parseRpcParams("inspector.graph", { workspacePath: spaced }).workspacePath).toBe(spaced);
+  for (const method of ["workspace.list", "memory.get", "tasks.list", "github.repo", "inspector.graph"] as const) {
+    expect(() => parseRpcParams(method, { workspacePath: "   " })).toThrow(expect.objectContaining({ code: -32602 }));
   }
 });

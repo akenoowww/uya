@@ -1,10 +1,10 @@
 import type {
   ConversationSummary, EditorSelection, EffortLevel, ExecutionMode, FileAttachment, MediaAttachment,
-  OriginActor, Provider, RenderedPrompt, RoutingRule, RunInput, RunSummary, TextContext,
+  OriginActor, Provider, RenderedPrompt, RoutingRule, RunDetail, RunInput, RunSummary, TextContext,
 } from "@ide/protocol";
 import type { SettingsControls } from "./SettingsDialog";
 import { errorMessage } from "./bridge";
-import { parseAccessModeArg } from "./components/AccessModePicker";
+import { AGENT_ACCESS_META, parseAccessModeArg } from "./components/AccessModePicker";
 import { parseEffortArg, resolveSupportedEfforts } from "./components/EffortPicker";
 import { buildJudgePrompt, extractRunReplyText } from "./components/JudgeModal";
 import type { JudgePreset } from "./components/JudgeModal";
@@ -23,11 +23,20 @@ import { isUnifiedDiff, parseMultiFileUnifiedDiff, parseUnifiedDiff } from "./pa
 import { parseSlashInvocation } from "./slashCommands";
 import { readLatestTerminalOutput } from "./terminalBuffer";
 import {
-  COMPACT_TERMINAL_QUERY, activeChatPane, buildWorkbenchSnapshot, conversationKey, createWorkbenchStore, hasBusyDestination,
-  isPaneBusy, paneAlias, providerForPane, resolveAccessMode, resolveLeadProvider, resolveModel,
-  resolveRaceProviders, resolveTeamProviders, routingTargets, saveAgentPrefs, utf8Bytes, workspaceLabel, workspacePermission,
+  copyTextToClipboard, downloadMarkdownFile, formatConversationMarkdown, sanitizeMarkdownFilename,
+} from "./threadExport";
+import {
+  COMPACT_TERMINAL_QUERY, activeChatPane, buildWorkbenchSnapshot, clampAgentSidebarWidth, conversationKey,
+  createWorkbenchStore, enqueuePromptInMap, hasBusyDestination, isPaneBusy, nextAccessMode, paneAlias,
+  popLastQueuedPromptInMap, providerForPane, removeQueuedPromptInMap, resolveAccessMode, resolveLeadProvider,
+  resolveModel, resolveRaceProviders, resolveTeamProviders, routingTargets, saveAgentPrefs,
+  saveAgentSidebarWidth, savePinnedConversations, shiftQueuedPromptInMap, togglePinnedKey,
+  updateQueuedPromptInMap, utf8Bytes, workspaceLabel, workspacePermission,
 } from "./workbenchStore";
-import type { ChatPane, RightPanelView, RunMediaPreview, SidebarView, UiLayoutMode, WorkMode } from "./workbenchStore";
+import type {
+  ChatPane, QueuedPrompt, RightPanelView, RunMediaPreview, SidebarView, UiLayoutMode,
+  WorkbenchState, WorkbenchToastTone, WorkMode,
+} from "./workbenchStore";
 
 export type SynapseModalTab = "matrix" | "capabilities" | "missions";
 
@@ -35,6 +44,8 @@ export interface ProjectConfirmRequest {
   title: string;
   description: string;
   confirmLabel: string;
+  cancelLabel?: string;
+  confirmColor?: string;
   onConfirm: () => void;
 }
 
@@ -46,6 +57,33 @@ function unavailableProviderMessage(providers: readonly Provider[], providerId?:
   return "Нет доступных моделей. Откройте «Подключения», чтобы подключить CLI или локальную модель.";
 }
 
+function hasComposerDraft(state: WorkbenchState) {
+  return Boolean(state.composer.trim() || state.attachments.length || state.contextPaths.length
+    || state.mediaAttachments.length || state.fileAttachments.length);
+}
+
+function emptyComposer() {
+  return {
+    composer: "", template: null, selection: null, contextPaths: [], contextSizes: {},
+    attachments: [], mediaAttachments: [], fileAttachments: [],
+  };
+}
+
+function newProjectState(): Partial<WorkbenchState> {
+  return {
+    ...emptyComposer(),
+    activeConversationId: newConversationId(), historyRunId: null,
+    paneDrafts: {}, panePromptHistory: {}, agentPromptHistory: [],
+    lastBroadcastGroupId: null, lastBroadcastRunIds: [], raceRunIds: [],
+    terminalOpen: false, activeTerminalSessionId: null, pendingTerminalCommand: null,
+    editorDrafts: new Map(), dirtyPatches: new Map(), promptDirty: false, studioDirty: false,
+    gitBranch: null, gitChangeCount: 0, gitChanges: [], projectRules: [], projectMemoryShared: false,
+    checkpoints: [], verifyPresets: [], activeVerify: null, activeArena: null, arenaEnabled: false,
+    searchQuerySeed: null, rightPanelView: "overview", openSubagentTabs: [], activeSubagentTabId: null,
+    inspectorFilePath: null, inspectorDiffTarget: null, highlightedCallId: null,
+  };
+}
+
 export function createWorkbench() {
   const store = createWorkbenchStore();
   const dock = createDockLayout(store);
@@ -55,7 +93,458 @@ export function createWorkbench() {
   const judgeDialog: { current: (() => void) | null } = { current: null };
   const synapseDialog: { current: ((tab?: SynapseModalTab) => void) | null } = { current: null };
   const teamDialog: { current: (() => void) | null } = { current: null };
+  const handoffDialog: { current: (() => void) | null } = { current: null };
   const filePickerFallback: { current: (() => void) | null } = { current: null };
+
+  const TOAST_AUTO_DISMISS_MS = 3200;
+  const TOAST_DEDUP_WINDOW_MS = 1600;
+  const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const dispatchingQueueKeys = new Set<string>();
+
+  function clearToastTimer(id: string) {
+    const timer = toastTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      toastTimers.delete(id);
+    }
+  }
+
+  function scheduleToastDismiss(id: string, delayMs = TOAST_AUTO_DISMISS_MS) {
+    clearToastTimer(id);
+    toastTimers.set(id, setTimeout(() => {
+      toastTimers.delete(id);
+      store.setState((state) => ({
+        toasts: state.toasts.filter((item) => item.id !== id),
+      }));
+    }, delayMs));
+  }
+
+  function dismissToast(id: string) {
+    clearToastTimer(id);
+    store.setState((state) => ({
+      toasts: state.toasts.filter((item) => item.id !== id),
+    }));
+  }
+
+  function pauseToast(id: string) {
+    clearToastTimer(id);
+  }
+
+  function resumeToast(id: string) {
+    if (store.getState().toasts.some((item) => item.id === id)) {
+      scheduleToastDismiss(id);
+    }
+  }
+
+  function pushToast(message: string, tone: WorkbenchToastTone = "info"): string | null {
+    const trimmed = message.trim();
+    if (!trimmed) return null;
+    const now = Date.now();
+    const existing = store.getState().toasts.find(
+      (item) => item.message === trimmed && item.tone === tone && now - item.createdAt <= TOAST_DEDUP_WINDOW_MS,
+    );
+    if (existing) {
+      store.setState((state) => ({
+        toasts: [
+          ...state.toasts.filter((item) => item.id !== existing.id),
+          { ...existing, createdAt: now },
+        ],
+      }));
+      scheduleToastDismiss(existing.id);
+      return existing.id;
+    }
+    const id = `toast-${crypto.randomUUID()}`;
+    const evictedIds: string[] = [];
+    store.setState((state) => {
+      const next = [...state.toasts, { id, message: trimmed, tone, createdAt: now }];
+      if (next.length > 3) {
+        const dropped = next.slice(0, next.length - 3);
+        for (const item of dropped) evictedIds.push(item.id);
+      }
+      return { toasts: next.slice(-3) };
+    });
+    for (const evicted of evictedIds) clearToastTimer(evicted);
+    scheduleToastDismiss(id);
+    return id;
+  }
+
+  function setAgentSidebarWidth(width: number) {
+    const clamped = clampAgentSidebarWidth(width);
+    store.setState({ agentSidebarWidth: clamped });
+    saveAgentSidebarWidth(clamped);
+  }
+
+  function togglePinConversation(workspacePath: string | null, conversationId: string) {
+    const key = conversationKey(workspacePath, conversationId);
+    const wasPinned = store.getState().pinnedConversations.includes(key);
+    const next = togglePinnedKey(store.getState().pinnedConversations, key);
+    store.setState({ pinnedConversations: next });
+    savePinnedConversations(next);
+    pushToast(wasPinned ? "Чат откреплён" : "Чат закреплён", "info");
+  }
+
+  function activeAgentConversationKey(keyOverride?: string): string {
+    if (keyOverride) return keyOverride;
+    const state = store.getState();
+    return conversationKey(state.workspace?.path ?? null, state.activeConversationId);
+  }
+
+  function enqueuePrompt(text?: string, keyOverride?: string): QueuedPrompt | null {
+    const state = store.getState();
+    const raw = text ?? state.composer;
+    const key = activeAgentConversationKey(keyOverride);
+    const { nextMap, item } = enqueuePromptInMap(state.promptQueue, key, raw);
+    if (!item) return null;
+    store.setState((current) => ({
+      promptQueue: nextMap,
+      ...(text === undefined && current.composer.trim() === item.text ? { composer: "" } : {}),
+    }));
+    pushToast("Добавлено в очередь", "info");
+    return item;
+  }
+
+  function removeQueuedPrompt(id: string, keyOverride?: string) {
+    const key = activeAgentConversationKey(keyOverride);
+    store.setState((state) => ({
+      promptQueue: removeQueuedPromptInMap(state.promptQueue, key, id),
+    }));
+  }
+
+  function updateQueuedPrompt(id: string, text: string, keyOverride?: string) {
+    const key = activeAgentConversationKey(keyOverride);
+    store.setState((state) => ({
+      promptQueue: updateQueuedPromptInMap(state.promptQueue, key, id, text),
+    }));
+  }
+
+  function popLastQueuedPrompt(keyOverride?: string): QueuedPrompt | null {
+    const key = activeAgentConversationKey(keyOverride);
+    const state = store.getState();
+    const { nextMap, popped } = popLastQueuedPromptInMap(state.promptQueue, key);
+    if (!popped) return null;
+    store.setState({ promptQueue: nextMap });
+    return popped;
+  }
+
+  async function sendQueuedPromptNow(id: string, keyOverride?: string) {
+    const key = activeAgentConversationKey(keyOverride);
+    const state = store.getState();
+    const list = state.promptQueue[key] ?? [];
+    const target = list.find((item) => item.id === id);
+    if (!target) return;
+
+    const runningIds = (state.paneRuns[key] ?? []).filter(
+      (runId) => state.details[runId]?.run.status === "running",
+    );
+    store.setState((current) => ({
+      promptQueue: removeQueuedPromptInMap(current.promptQueue, key, id),
+    }));
+
+    const cancelableIds = runningIds.filter((runId) => !runId.startsWith("pending-"));
+    if (cancelableIds.length > 0) {
+      await Promise.allSettled(cancelableIds.map((runId) => core.cancelRun(runId)));
+    }
+    await sendAgentMessage(target.text, {
+      ignoreRunningIds: runningIds.length > 0 ? new Set(runningIds) : undefined,
+    });
+    if (cancelableIds.length > 0) {
+      pushToast("Текущий ответ остановлен · отправлено из очереди", "info");
+    }
+  }
+
+  async function dispatchNextQueuedPrompt(key: string) {
+    if (dispatchingQueueKeys.has(key)) return;
+    dispatchingQueueKeys.add(key);
+    try {
+      const current = store.getState();
+      if (current.uiMode !== "agent" || current.workMode === "race" || !current.bridge || current.choosingProject || current.submitting) {
+        return;
+      }
+      const activeKey = conversationKey(current.workspace?.path ?? null, current.activeConversationId);
+      if (activeKey !== key) return;
+      const stillRunning = (current.paneRuns[key] ?? []).some((id) => current.details[id]?.run.status === "running");
+      if (stillRunning) return;
+      if (!resolveLeadProvider(current.providers, current.leadProviderId)) return;
+      const { nextMap, shifted } = shiftQueuedPromptInMap(current.promptQueue, key);
+      if (!shifted) return;
+      store.setState({ promptQueue: nextMap });
+      await sendAgentMessage(shifted.text);
+    } finally {
+      dispatchingQueueKeys.delete(key);
+    }
+  }
+
+  store.subscribe((state, prevState) => {
+    if (state.details === prevState.details) return;
+    if (state.uiMode !== "agent" || state.workMode === "race" || !state.bridge || state.choosingProject) return;
+    const root = state.workspace?.path ?? null;
+    const activeKey = conversationKey(root, state.activeConversationId);
+    if (!(state.promptQueue[activeKey]?.length)) return;
+
+    let shouldDispatch = false;
+    for (const [runId, detail] of Object.entries(state.details)) {
+      const prev = prevState.details[runId];
+      if (prev?.run.status !== "running" || detail.run.status !== "succeeded") continue;
+      if (detail.run.arenaId || detail.run.broadcastGroupId) continue;
+      const runRoot = detail.workspacePath !== undefined ? detail.workspacePath : root;
+      const key = conversationKey(runRoot, detail.run.conversationId);
+      if (key !== activeKey) continue;
+      const stillRunning = (state.paneRuns[activeKey] ?? []).some(
+        (id) => state.details[id]?.run.status === "running",
+      );
+      if (!stillRunning) {
+        shouldDispatch = true;
+        break;
+      }
+    }
+    if (shouldDispatch) {
+      queueMicrotask(() => { void dispatchNextQueuedPrompt(activeKey); });
+    }
+  });
+
+  function cycleAccessMode(): ExecutionMode {
+    const state = store.getState();
+    if (state.uiMode === "classic") {
+      const pane = getActiveChatPane();
+      if (!pane) return state.permissionMode;
+      const index = state.dock.chatPanes.findIndex((item) => item.id === pane.id);
+      const provider = providerForPane(state.providers, pane.config, index);
+      const supported = state.workspace ? (provider?.supportedModes ?? ["isolated"]) : ["isolated" as ExecutionMode];
+      const current = resolveAccessMode(provider, pane.config.accessMode, Boolean(state.workspace));
+      const next = nextAccessMode(current, supported);
+      dock.configure(pane.id, { accessMode: next });
+      pushToast(`Режим доступа: ${AGENT_ACCESS_META[next].label}`, "info");
+      return next;
+    }
+    const lead = resolveLeadProvider(state.providers, state.leadProviderId);
+    const current: ExecutionMode = state.workspace || state.permissionModeExplicit ? state.permissionMode : "isolated";
+    const supported = lead?.supportedModes ?? ["agent", "read-only", "isolated"];
+    const next = nextAccessMode(current, supported);
+    setPermissionMode(next);
+    pushToast(`Режим доступа: ${AGENT_ACCESS_META[next].label}`, "info");
+    return next;
+  }
+
+  async function loadConversationRuns(conversationId: string, workspacePath: string | null): Promise<RunDetail[]> {
+    const state = store.getState();
+    const key = conversationKey(workspacePath, conversationId);
+    const localIds = state.paneRuns[key] ?? [];
+    const localRuns = localIds
+      .map((id) => state.details[id])
+      .filter((detail): detail is RunDetail => Boolean(detail));
+    if (state.bridge) {
+      try {
+        const fetched = await state.bridge.rpc("runs.conversation", { id: conversationId, workspacePath });
+        if (fetched.length > 0) return fetched;
+      } catch {
+        // Fall back to in-memory runs if RPC fetch fails.
+      }
+    }
+    return localRuns;
+  }
+
+  async function exportConversationMarkdown(
+    summary: { id: string; workspacePath: string | null; title?: string },
+    options?: { download?: boolean },
+  ): Promise<string | null> {
+    const runs = await loadConversationRuns(summary.id, summary.workspacePath);
+    const fallbackTitle = summary.title?.trim() || runs[0]?.run.prompt?.trim().slice(0, 72) || "Беседа";
+    const workspaceName = summary.workspacePath ? workspaceLabel(summary.workspacePath) : null;
+    const markdown = formatConversationMarkdown(fallbackTitle, workspaceName, runs);
+    if (options?.download) {
+      downloadMarkdownFile(sanitizeMarkdownFilename(fallbackTitle), markdown);
+      pushToast("Файл Markdown сохранён", "success");
+      return markdown;
+    }
+    const copied = await copyTextToClipboard(markdown);
+    if (copied) {
+      pushToast("Беседа скопирована в Markdown", "success");
+    } else {
+      downloadMarkdownFile(sanitizeMarkdownFilename(fallbackTitle), markdown);
+      pushToast("Буфер недоступен · скачан файл Markdown", "info");
+    }
+    return markdown;
+  }
+
+  async function exportActiveConversationMarkdown(options?: { download?: boolean }): Promise<string | null> {
+    const state = store.getState();
+    const root = state.workspace?.path ?? null;
+    const activePane = state.uiMode === "classic" ? getActiveChatPane() : undefined;
+    const conversationId = state.uiMode === "classic"
+      ? (activePane?.config.conversationId ?? state.activeConversationId)
+      : state.activeConversationId;
+    const matched = state.allConversations.find(
+      (item) => item.id === conversationId && (item.workspacePath ?? null) === root,
+    );
+    return exportConversationMarkdown({
+      id: conversationId,
+      workspacePath: root,
+      title: matched?.title,
+    }, options);
+  }
+
+  async function forkConversationBySummary(conv: ConversationSummary) {
+    const state = store.getState();
+    const { bridge } = state;
+    if (!bridge) return;
+    core.reportError("");
+    try {
+      const forked = await bridge.rpc("runs.fork", {
+        conversationId: conv.id,
+        workspacePath: conv.workspacePath,
+      });
+      void core.refreshHistory();
+      for (const detail of forked.runs) core.recordDetail(detail);
+      const key = conversationKey(conv.workspacePath, forked.conversationId);
+      store.setState((current) => ({
+        paneRuns: { ...current.paneRuns, [key]: forked.runs.map(({ run }) => run.id) },
+      }));
+      const currentRoot = store.getState().workspace?.path ?? null;
+      if ((conv.workspacePath ?? null) === currentRoot && store.getState().uiMode === "agent") {
+        confirmDraftLoss("Перейти в созданную ветку чата?", () => {
+          enterThread(forked.conversationId);
+          globalThis.requestAnimationFrame?.(() => document.getElementById("prompt-input")?.focus());
+        });
+      }
+      pushToast("Ветка чата создана", "success");
+    } catch (reason) {
+      core.reportError(errorMessage(reason));
+    }
+  }
+
+  async function startHandoffThread(options: {
+    brief: string;
+    providerId?: string;
+    model?: string;
+    effort?: EffortLevel;
+    accessMode?: ExecutionMode | "auto";
+    sendImmediately: boolean;
+  }) {
+    const trimmed = options.brief.trim();
+    if (!trimmed) return;
+    const state = store.getState();
+    if (navigationBusy()) return;
+    void core.closeConversationSession(state.activeConversationId);
+    enterThread(newConversationId());
+    if (options.providerId) {
+      setLeadProvider(options.providerId, options.model, options.effort);
+    }
+    if (options.accessMode !== undefined) {
+      setPermissionMode(options.accessMode === "auto" ? undefined : options.accessMode);
+    }
+    if (options.sendImmediately) {
+      pushToast("Новый чат запущен с контекстом Handoff", "success");
+      await sendAgentMessage(trimmed);
+    } else {
+      store.setState({ composer: trimmed });
+      pushToast("Контекст вставлен в новый чат", "info");
+      globalThis.requestAnimationFrame?.(() => {
+        const el = document.getElementById("prompt-input") as HTMLTextAreaElement | null;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      });
+    }
+  }
+
+  async function prepareCodeReview(focus?: string) {
+    const state = store.getState();
+    const { bridge, workspace } = state;
+    const scope = captureAttachmentScope();
+    let attachedLabel: string | null = null;
+
+    if (bridge && workspace) {
+      try {
+        let diffRes = await bridge.rpc("git.diff", { staged: false, workspacePath: workspace.path });
+        let staged = false;
+        if (!diffRes.diff.trim()) {
+          const stagedRes = await bridge.rpc("git.diff", { staged: true, workspacePath: workspace.path });
+          if (stagedRes.diff.trim()) {
+            diffRes = stagedRes;
+            staged = true;
+          }
+        }
+        if (!sameAttachmentScope(scope)) return;
+        if (diffRes.diff.trim()) {
+          const label = staged ? "@git-staged" : "@git-diff";
+          const clipped = clipUtf8Text(diffRes.diff, MAX_TEXT_ATTACHMENT_BYTES);
+          store.setState((current) => ({
+            attachments: [
+              ...current.attachments.filter((item) => item.path !== label),
+              { path: label, text: clipped.text },
+            ],
+            ...(clipped.truncated ? { error: `Diff обрезан до 128 КБ для вложения ${label}.` } : { error: "" }),
+          }));
+          attachedLabel = label;
+        }
+      } catch {
+        // Proceed with review prompt even if workspace is not a git repo.
+      }
+    }
+
+    if (!sameAttachmentScope(scope)) return;
+    const trimmedFocus = focus?.trim();
+    const reviewPrompt = [
+      attachedLabel
+        ? `Проведи структурированный код-ревью изменений из ${attachedLabel}.`
+        : "Проведи структурированный код-ревью текущих изменений в проекте.",
+      ...(trimmedFocus ? [`Особый фокус: ${trimmedFocus}.`] : []),
+      "",
+      "Проверь по пунктам:",
+      "1. Баги, гонки состояний, крайние случаи и возможные регрессии.",
+      "2. Безопасность, валидация входных данных и обработка ошибок.",
+      "3. Типизация, архитектура, производительность и покрытие тестами.",
+      "Укажи конкретные файлы и строки, раздели замечания на: критично / важно / улучшение.",
+    ].join("\n");
+
+    const latest = store.getState();
+    if (latest.uiMode === "agent") {
+      store.setState({ composer: reviewPrompt });
+      globalThis.requestAnimationFrame?.(() => document.getElementById("prompt-input")?.focus());
+    } else {
+      const target = getActiveChatPane();
+      if (target) {
+        dock.activate(target.id);
+        setPaneDraft(target.id, reviewPrompt);
+        globalThis.requestAnimationFrame?.(() => {
+          document.querySelector<HTMLTextAreaElement>(`textarea[data-pane-input="${CSS.escape(target.id)}"]`)?.focus();
+        });
+      } else {
+        store.setState({ composer: reviewPrompt });
+      }
+    }
+    pushToast(
+      attachedLabel ? `Прикреплён ${attachedLabel} · запрос на код-ревью готов` : "Запрос на код-ревью подготовлен",
+      "success",
+    );
+  }
+
+  function sameChat(state: WorkbenchState) {
+    const current = store.getState();
+    return state.bridge === current.bridge && state.workspace === current.workspace
+      && state.uiMode === current.uiMode && state.activeConversationId === current.activeConversationId;
+  }
+
+  function navigationBusy() {
+    const state = store.getState();
+    if (state.choosingProject) return true;
+    if (!state.submitting && !state.submittingPanes.length) return false;
+    core.reportError("Дождитесь отправки текущего сообщения.");
+    return true;
+  }
+
+  function confirmDraftLoss(
+    title: string, onConfirm: () => void, dirty = hasComposerDraft(store.getState()),
+    description = "Несохранённый черновик и вложения будут удалены.",
+  ) {
+    if (navigationBusy()) return;
+    if (!dirty) return onConfirm();
+    const state = store.getState();
+    projectConfirm.current?.({
+      title, description, confirmLabel: "Не сохранять",
+      onConfirm: () => { if (sameChat(state) && !navigationBusy()) onConfirm(); },
+    });
+  }
 
   function persistPrefs() {
     const s = store.getState();
@@ -164,6 +653,7 @@ export function createWorkbench() {
     if (!bridge || !workspace) return;
     try {
       const file = await bridge.rpc("workspace.read", { path, workspacePath: workspace.path });
+      if (store.getState().workspace !== workspace || !store.getState().contextPaths.includes(path)) return;
       store.setState((state) => ({
         contextSizes: { ...state.contextSizes, [path]: utf8Bytes(file.text) },
       }));
@@ -203,24 +693,26 @@ export function createWorkbench() {
       ? (activePane ? `${activePane.id}:${activePane.config.conversationId ?? ""}` : "classic:none")
       : state.activeConversationId;
     return {
+      bridge: state.bridge,
+      workspace: state.workspace,
       root: state.workspace?.path ?? null,
       uiMode: state.uiMode,
       conversationScope,
     };
   }
 
+  function sameAttachmentScope(expected: ReturnType<typeof captureAttachmentScope>) {
+    const current = captureAttachmentScope();
+    return !store.getState().choosingProject && current.bridge === expected.bridge
+      && current.workspace === expected.workspace && current.uiMode === expected.uiMode
+      && current.conversationScope === expected.conversationScope;
+  }
+
   function applyImportedAttachments(
     imported: ImportedAttachments,
-    expected: { root: string | null; uiMode: UiLayoutMode; conversationScope: string },
+    expected: ReturnType<typeof captureAttachmentScope>,
   ) {
-    const currentScope = captureAttachmentScope();
-    if (
-      currentScope.root !== expected.root
-      || currentScope.uiMode !== expected.uiMode
-      || currentScope.conversationScope !== expected.conversationScope
-    ) {
-      return;
-    }
+    if (!sameAttachmentScope(expected)) return;
 
     const current = store.getState();
     const errors = [...imported.errors];
@@ -309,6 +801,7 @@ export function createWorkbench() {
       applyImportedAttachments(convertNativePickedFiles(picked), scope);
     } catch (reason) {
       // Fall back to HTML file input if running outside Tauri or picker unavailable.
+      if (!sameAttachmentScope(scope)) return;
       if (filePickerFallback.current) {
         filePickerFallback.current();
       } else {
@@ -341,7 +834,7 @@ export function createWorkbench() {
       if (!read.length) return;
       applyImportedAttachments(convertNativePickedFiles(read), scope);
     } catch (reason) {
-      core.reportError(localizeNativeAttachmentError(errorMessage(reason)));
+      if (sameAttachmentScope(scope)) core.reportError(localizeNativeAttachmentError(errorMessage(reason)));
     }
   }
 
@@ -447,18 +940,16 @@ export function createWorkbench() {
   }
 
   async function attachGitDiff(staged = false) {
-    const { bridge, workspace, activeConversationId } = store.getState();
+    const { bridge, workspace } = store.getState();
     if (!bridge || !workspace) {
       core.reportError("Сначала откройте папку Git-проекта.");
       return;
     }
-    const expectedRoot = workspace.path;
-    const expectedConv = activeConversationId;
+    const scope = captureAttachmentScope();
     core.reportError("");
     try {
-      const result = await bridge.rpc("git.diff", { staged, workspacePath: expectedRoot });
-      const latest = store.getState();
-      if (latest.workspace?.path !== expectedRoot || latest.activeConversationId !== expectedConv) return;
+      const result = await bridge.rpc("git.diff", { staged, workspacePath: workspace.path });
+      if (!sameAttachmentScope(scope)) return;
       if (!result.diff.trim()) {
         core.reportError(staged ? "Нет подготовленных (staged) правок Git." : "В рабочем дереве нет несохранённых правок Git.");
         return;
@@ -473,7 +964,7 @@ export function createWorkbench() {
         ...(clipped.truncated ? { error: `Diff обрезан до 128 КБ для вложения ${label}.` } : {}),
       }));
     } catch (reason) {
-      core.reportError(errorMessage(reason));
+      if (sameAttachmentScope(scope)) core.reportError(errorMessage(reason));
     }
   }
 
@@ -537,11 +1028,16 @@ export function createWorkbench() {
   }
 
   function startNewConversation(paneId: string) {
-    const pane = store.getState().dock.chatPanes.find((entry) => entry.id === paneId);
-    if (pane?.config.conversationId) {
-      void core.closeConversationSession(pane.config.conversationId);
-    }
-    dock.newConversation(paneId);
+    const state = store.getState();
+    const pane = state.dock.chatPanes.find((entry) => entry.id === paneId);
+    if (!pane) return;
+    confirmDraftLoss("Начать новый чат в этой панели?", () => {
+      if (pane.config.conversationId) void core.closeConversationSession(pane.config.conversationId);
+      setPaneDraft(paneId, "");
+      clearComposerAttachments();
+      dock.newConversation(paneId);
+    }, Boolean(state.paneDrafts[paneId]?.trim() || state.attachments.length || state.contextPaths.length
+      || state.fileAttachments.length || state.mediaAttachments.length));
   }
 
   function openSearch(query?: string) {
@@ -573,6 +1069,27 @@ export function createWorkbench() {
     const provider = state.providers.find((entry) => entry.id === id);
     if (!state.bridge || state.choosingProject || !provider?.available || !provider.terminal || !provider.command) return false;
     showTerminalSession(provider);
+    return true;
+  }
+
+  function openInteractiveTerminal(title: string, command: readonly string[], key?: string): boolean {
+    const state = store.getState();
+    const [program, ...args] = command;
+    if (!state.bridge || state.choosingProject || !program) return false;
+    const cwd = state.workspace?.path ?? null;
+    const id = JSON.stringify([cwd, "cmd", key ?? command.join(" ")]);
+    const existing = state.terminalSessions.some((session) => session.id === id);
+    store.setState({
+      terminalSessions: existing ? state.terminalSessions : [...state.terminalSessions, {
+        id,
+        cwd,
+        title,
+        program,
+        args,
+      }],
+      activeTerminalSessionId: id,
+      terminalOpen: true,
+    });
     return true;
   }
 
@@ -644,10 +1161,42 @@ export function createWorkbench() {
     store.setState({ pendingTerminalCommand: { command: trimmed, nonce: Date.now() } });
   }
 
+  function attachContextToComposer(label: string, text: string, defaultPrompt?: string) {
+    const state = store.getState();
+    if (state.choosingProject) return;
+    const clipped = clipUtf8Text(text, MAX_TEXT_ATTACHMENT_BYTES);
+    store.setState((current) => ({
+      attachments: [
+        ...current.attachments.filter((item) => item.path !== label),
+        { path: label, text: clipped.text },
+      ].slice(-MAX_TEXT_ATTACHMENTS),
+      ...(clipped.truncated ? { error: `Контекст обрезан до 128 КБ для вложения ${label}.` } : { error: "" }),
+    }));
+    if (state.uiMode === "agent") {
+      if (defaultPrompt) {
+        store.setState((current) => ({
+          composer: current.composer.trim() ? current.composer : defaultPrompt,
+        }));
+      }
+      requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+      return;
+    }
+    const target = getActiveChatPane();
+    if (target) {
+      dock.activate(target.id);
+      if (defaultPrompt && !(state.paneDrafts[target.id] ?? "").trim()) {
+        setPaneDraft(target.id, defaultPrompt);
+      }
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLTextAreaElement>(`textarea[data-pane-input="${CSS.escape(target.id)}"]`)?.focus();
+      });
+    }
+  }
+
   function sendVerifyFailureToAgent() {
     const state = store.getState();
     const verify = state.activeVerify;
-    if (!verify) return;
+    if (!verify || verify.workspacePath !== state.workspace?.path || state.choosingProject) return;
     const label = `@verify (${verify.command})`;
     const header = `Command: ${verify.command}\nStatus: ${verify.status} (exit ${verify.exitCode ?? "?"})\n\n`;
     store.setState((current) => ({
@@ -690,6 +1239,7 @@ export function createWorkbench() {
     core.reportError("");
     try {
       const diffResult = await bridge.rpc("git.diff", { staged, workspacePath: workspace.path });
+      if (store.getState().workspace !== workspace || store.getState().bridge !== bridge) return null;
       if (!diffResult.diff.trim()) {
         core.reportError(staged ? "No staged changes to summarize." : "No working tree changes to summarize.");
         return null;
@@ -712,6 +1262,7 @@ export function createWorkbench() {
         await new Promise((resolve) => setTimeout(resolve, 300));
         detail = await bridge.rpc("runs.get", { id: started.id });
       }
+      if (store.getState().workspace !== workspace || store.getState().bridge !== bridge) return null;
       if (detail.run.status === "running") {
         void bridge.rpc("runs.cancel", { id: started.id }).catch(() => {});
         core.reportError("Timed out generating commit message.");
@@ -746,8 +1297,22 @@ export function createWorkbench() {
 
     switch (command.name) {
       case "new":
+        if (paneId && state.paneDrafts[paneId]?.trim() === input) setPaneDraft(paneId, "");
+        else if (!paneId && state.composer.trim() === input) store.setState({ composer: "" });
         if (isAgent) startNewThread();
         else if (target) startNewConversation(target.id);
+        return true;
+      case "handoff":
+        handoffDialog.current?.();
+        return true;
+      case "export":
+        void exportActiveConversationMarkdown();
+        return true;
+      case "doctor":
+        store.setState({ studioPage: "diagnostics" });
+        return true;
+      case "review":
+        void prepareCodeReview(arg);
         return true;
       case "attach":
         void attachNativeFiles();
@@ -1035,6 +1600,7 @@ export function createWorkbench() {
         }
         return true;
       case "prompts":
+        if (!paneId && state.composer.trim() === input) store.setState({ composer: "" });
         openPromptLibrary();
         return true;
       case "providers":
@@ -1069,102 +1635,81 @@ export function createWorkbench() {
       throw reason;
     }
     const changed = project.path !== state.workspace?.path;
-    if (changed) dock.closeEditors();
     const recentWorkspaces = await bridge.listRecentFolders().catch(() => state.recentWorkspaces);
+    if (changed) {
+      core.stopVerifyPoll();
+      dock.closeEditors();
+    }
     store.setState((current) => ({
       workspace: project,
       ...workspacePermission(current.accessPreferences, project.path),
       recentWorkspaces,
       sidebar: "explorer",
       refreshKey: current.refreshKey + 1,
-      ...(changed
-        ? {
-            composer: "",
-            terminalOpen: false,
-            activeTerminalSessionId: null,
-            pendingTerminalCommand: null,
-            selection: null,
-            template: null,
-            contextPaths: [],
-            contextSizes: {},
-            attachments: [],
-            mediaAttachments: [],
-            fileAttachments: [],
-            editorDrafts: new Map(),
-            activeVerify: null,
-            activeArena: null,
-            arenaEnabled: false,
-            raceRunIds: [],
-            searchQuerySeed: null,
-            activeConversationId: newConversationId(),
-            rightPanelView: "overview" as RightPanelView,
-            openSubagentTabs: [],
-            activeSubagentTabId: null,
-            inspectorFilePath: null,
-            inspectorDiffTarget: null,
-          }
-        : {}),
+      ...(changed ? newProjectState() : {}),
     }));
     void core.refreshWorkspaceMetadata(project.path);
   }
 
-  async function pickProject(discardConfirmed = false, recentPath?: string, afterSwitch?: () => void) {
+  function canLeaveProject(discardConfirmed: boolean, request: Omit<ProjectConfirmRequest, "description">) {
     const state = store.getState();
-    const bridge = state.bridge;
-    if (!bridge || state.choosingProject || state.submitting || state.submittingPanes.length > 0) return;
-    if (hasPendingEditorSaves(state.editorDrafts)) {
+    if (navigationBusy()) return false;
+    if (hasPendingEditorSaves(state.editorDrafts) || state.pendingPatches.size > 0) {
       core.reportError("Дождитесь завершения сохранения перед сменой проекта.");
-      return;
+      return false;
     }
-    if (!discardConfirmed && hasUnsavedEditorDrafts(state.editorDrafts)) {
-      projectConfirm.current?.({
-        title: "Открыть другой проект?",
-        description: "В текущем проекте есть несохранённые правки в редакторе. При переключении они будут потеряны.",
-        confirmLabel: recentPath ? "Открыть проект" : "Выбрать папку",
-        onConfirm: () => { void pickProject(true, recentPath, afterSwitch); },
-      });
-      return;
-    }
+    if (discardConfirmed) return true;
+    const changes = [
+      hasUnsavedEditorDrafts(state.editorDrafts) && "правки в редакторе",
+      state.dirtyPatches.size > 0 && "правки в патчах",
+      state.promptDirty && "правки в шаблоне",
+      (hasComposerDraft(state) || Object.values(state.paneDrafts).some((text) => text.trim())) && "черновики чатов и вложения",
+      state.studioDirty && "правки в Студии",
+    ].filter(Boolean);
+    if (!changes.length) return true;
+    projectConfirm.current?.({
+      ...request,
+      description: "При смене проекта будут потеряны " + changes.join(", ") + ".",
+      onConfirm: () => { if (sameChat(state)) return request.onConfirm(); },
+    });
+    return false;
+  }
+
+  async function pickProject(discardConfirmed = false, recentPath?: string, afterSwitch?: () => void) {
+    const { bridge } = store.getState();
+    if (!bridge || !canLeaveProject(discardConfirmed, {
+      title: "Открыть другой проект?",
+      confirmLabel: recentPath ? "Открыть проект" : "Выбрать папку",
+      onConfirm: () => pickProject(true, recentPath, afterSwitch),
+    })) return;
     store.setState({ choosingProject: true, error: "" });
     try {
-      if (recentPath) {
-        await openFolderPath(recentPath, true);
-        afterSwitch?.();
-      } else {
-        const path = await bridge.chooseFolder();
-        if (!path) return;
-        await openFolderPath(path, false);
-        afterSwitch?.();
-      }
+      const path = recentPath ?? await bridge.chooseFolder();
+      if (!path) return;
+      await openFolderPath(path, Boolean(recentPath));
     } catch (reason) {
       core.reportError(errorMessage(reason));
+      return;
     } finally {
       store.setState({ choosingProject: false });
     }
+    afterSwitch?.();
   }
 
   async function closeProject(discardConfirmed = false, afterClose?: () => void) {
     const state = store.getState();
     const bridge = state.bridge;
-    if (!bridge || state.choosingProject || state.submitting || state.submittingPanes.length > 0) return;
-    if (hasPendingEditorSaves(state.editorDrafts)) {
-      core.reportError("Дождитесь завершения сохранения перед закрытием проекта.");
-      return;
-    }
+    if (!bridge) return;
     if (!state.workspace) {
       if (afterClose) afterClose();
       else startNewThread();
       return;
     }
-    if (!discardConfirmed && hasUnsavedEditorDrafts(state.editorDrafts)) {
-      projectConfirm.current?.({
-        title: "Перейти в режим «Без проекта»?",
-        description: "В текущем проекте есть несохранённые правки в редакторе. При закрытии папки они будут потеряны.",
-        confirmLabel: "Закрыть проект",
-        onConfirm: () => { void closeProject(true, afterClose); },
-      });
-      return;
-    }
+    if (!canLeaveProject(discardConfirmed, {
+      title: "Перейти в режим «Без проекта»?",
+      confirmLabel: "Закрыть проект",
+      onConfirm: () => closeProject(true, afterClose),
+    })) return;
     store.setState({ choosingProject: true, error: "" });
     try {
       const path = state.workspace.path;
@@ -1181,52 +1726,41 @@ export function createWorkbench() {
           throw new Error(`${errorMessage(reason)} Повторите закрытие или откройте папку заново.`);
         });
       }
+      core.stopVerifyPoll();
       dock.closeEditors();
       store.setState((current) => ({
         workspace: null,
         ...workspacePermission(current.accessPreferences, null),
-        terminalOpen: false,
-        activeTerminalSessionId: null,
-        pendingTerminalCommand: null,
         refreshKey: current.refreshKey + 1,
-        selection: null,
-        contextPaths: [],
-        contextSizes: {},
-        attachments: [],
-        mediaAttachments: [],
-        fileAttachments: [],
-        editorDrafts: new Map(),
-        activeVerify: null,
-        activeArena: null,
-        arenaEnabled: false,
-        raceRunIds: [],
-        searchQuerySeed: null,
-        composer: "",
-        activeConversationId: newConversationId(),
-        rightPanelView: "overview" as RightPanelView,
-        openSubagentTabs: [],
-        activeSubagentTabId: null,
-        inspectorFilePath: null,
-        inspectorDiffTarget: null,
-        highlightedCallId: null,
+        ...newProjectState(),
         ...(current.workMode === "race" ? { workMode: "team" as WorkMode } : {}),
       }));
       void core.refreshWorkspaceMetadata(null);
-      afterClose?.();
-      requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
     } catch (reason) {
       core.reportError(errorMessage(reason));
+      return;
     } finally {
       store.setState({ choosingProject: false });
     }
+    afterClose?.();
+    requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
   }
 
   async function openHistory(id: string) {
-    if (!store.getState().bridge) return;
+    const { bridge, uiMode, workspace } = store.getState();
+    if (!bridge) return;
+    if (uiMode === "agent") {
+      // Dockview isn't mounted in this layout. Keep the task, chat and its draft intact.
+      store.setState({ historyRunId: id });
+      return;
+    }
     core.reportError("");
     try {
       await core.readRun(id);
+      const current = store.getState();
+      if (current.bridge !== bridge || current.workspace?.path !== workspace?.path || current.uiMode !== uiMode) return;
       dock.openTool("history", "Run history", id);
+      if (current.studioPage === "tasks" || current.studioPage === "activity") store.setState({ studioPage: null });
     } catch (reason) {
       core.reportError(errorMessage(reason));
     }
@@ -1271,6 +1805,8 @@ export function createWorkbench() {
         upToRunId: options?.upToRunId,
         workspacePath: activeRoot,
       });
+      if (store.getState().workspace !== workspace || store.getState().bridge !== bridge
+        || store.getState().uiMode !== "classic" || store.getState().choosingProject) return;
       for (const detail of forked.runs) {
         core.recordDetail(detail);
       }
@@ -1293,6 +1829,13 @@ export function createWorkbench() {
   function applyPrompt(prompt: RenderedPrompt) {
     const state = store.getState();
     const target = getActiveChatPane();
+    const draft = target && (!prompt.mode || prompt.mode === "manual") ? state.paneDrafts[target.id] : state.composer;
+    confirmDraftLoss("Заменить черновик шаблоном?", () => insertPrompt(prompt, target),
+      Boolean(draft?.trim() && draft !== prompt.text), "Текст текущего черновика будет заменён.");
+  }
+
+  function insertPrompt(prompt: RenderedPrompt, target: ChatPane | undefined) {
+    const state = store.getState();
     if (target && (prompt.providerId || prompt.effort)) {
       dock.configure(target.id, {
         ...(prompt.providerId ? { providerId: prompt.providerId, model: undefined, mode: "structured" } : {}),
@@ -1333,7 +1876,7 @@ export function createWorkbench() {
     const state = store.getState();
     const {
       bridge, choosingProject, contextPaths, attachments, mediaAttachments, fileAttachments, selection, template,
-      includeProjectRules, projectRules, synapseEnabled,
+      includeProjectRules, synapseEnabled,
     } = state;
     const rawDraft = promptOverride ?? state.paneDrafts[paneId] ?? "";
     const prompt = rawDraft.trim();
@@ -1347,7 +1890,9 @@ export function createWorkbench() {
     if (!prompt && !hasAttached) return;
 
     if (prompt && executeSlashCommand(prompt, paneId)) {
-      if (promptOverride === undefined) setPaneDraft(paneId, "");
+      if (promptOverride === undefined && (store.getState().paneDrafts[paneId] ?? "").trim() === prompt) {
+        setPaneDraft(paneId, "");
+      }
       return;
     }
 
@@ -1398,7 +1943,7 @@ export function createWorkbench() {
         includeWorkspaceMap: root && state.includeWorkspaceMap ? true : undefined,
         activeFilePath: root ? state.dock.filePath : undefined,
         createCheckpoint: root && accessMode === "agent" ? true : undefined,
-        includeProjectRules: projectRules.length > 0 ? includeProjectRules : undefined,
+        includeProjectRules: root ? includeProjectRules : undefined,
         prompt,
         contextPaths: sentSnapshot.contextPaths,
         attachments: sentSnapshot.attachments.length ? sentSnapshot.attachments : undefined,
@@ -1411,6 +1956,8 @@ export function createWorkbench() {
       const run = await bridge.rpc("runs.start", request);
       recordRunMediaPreviews(run.id, sentSnapshot.mediaAttachments);
       core.addRun(bridge, root, pane.config.conversationId, run);
+      if (!sameChat(state) || !store.getState().dock.chatPanes.some((p) =>
+        p.id === paneId && p.config.conversationId === pane.config.conversationId)) return;
       if (prompt) pushPromptHistory(paneId, prompt);
       if (promptOverride === undefined) {
         consumeSentAttachments(sentSnapshot);
@@ -1435,7 +1982,7 @@ export function createWorkbench() {
     const {
       bridge, choosingProject, submitting, composer, contextPaths, attachments, mediaAttachments,
       fileAttachments, selection, tags, fallbackIds, template, routing, broadcast, broadcastTargets,
-      includeProjectRules, projectRules, includeWorkspaceMap, arenaEnabled, gitBranch,
+      includeProjectRules, includeWorkspaceMap, arenaEnabled, gitBranch,
     } = state;
     const prompt = composer.trim();
     const hasAttached = contextPaths.length > 0
@@ -1446,7 +1993,7 @@ export function createWorkbench() {
     if (!prompt && !hasAttached) return;
 
     if (prompt && executeSlashCommand(prompt)) {
-      store.setState({ composer: "" });
+      if (store.getState().composer.trim() === prompt) store.setState({ composer: "" });
       return;
     }
 
@@ -1529,7 +2076,7 @@ export function createWorkbench() {
           arenaId: activeArenaId,
           arenaSlotId,
           broadcastGroupId,
-          includeProjectRules: projectRules.length > 0 ? includeProjectRules : undefined,
+          includeProjectRules: root ? includeProjectRules : undefined,
           prompt,
           contextPaths: sentSnapshot.contextPaths,
           attachments: sentSnapshot.attachments.length ? sentSnapshot.attachments : undefined,
@@ -1549,7 +2096,7 @@ export function createWorkbench() {
       }));
       const failures = outcomes.flatMap((result, index) => result.status === "rejected"
         ? [`${destinations[index].provider.name}: ${errorMessage(result.reason)}`] : []);
-      if (failures.length < outcomes.length) {
+      if (failures.length < outcomes.length && sameChat(state)) {
         consumeSentAttachments(sentSnapshot);
         store.setState((current) => ({
           composer: current.composer.trim() === prompt ? "" : current.composer,
@@ -1582,6 +2129,7 @@ export function createWorkbench() {
     let judgePrompt = "";
     if (options.useArenaPatches && state.activeArena) {
       const arena = state.activeArena;
+      if (arena.workspacePath !== state.workspace?.path) return;
       const changedSlots = arena.slots.filter((slot) => slot.filesChanged > 0);
       if (changedSlots.length < 2) {
         core.reportError("Need at least 2 Worktree Arena slots with code changes to cross-review patches.");
@@ -1606,6 +2154,7 @@ export function createWorkbench() {
           verifySummary,
         };
       }));
+      if (!sameChat(state) || store.getState().activeArena?.id !== arena.id || store.getState().choosingProject) return;
       judgePrompt = buildJudgePrompt(options.preset, arena.prompt, entries);
     } else {
       const candidates = state.lastBroadcastRunIds
@@ -1653,83 +2202,37 @@ export function createWorkbench() {
     await sendToPane(newPaneId, judgePrompt);
   }
 
-  function startNewThread() {
-    const state = store.getState();
-    if (state.activeConversationId) {
-      void core.closeConversationSession(state.activeConversationId);
-    }
+  function enterThread(id: string) {
     store.setState((current) => ({
-      activeConversationId: newConversationId(),
-      raceRunIds: [],
-      composer: "",
-      contextPaths: [],
-      contextSizes: {},
-      attachments: [],
-      mediaAttachments: [],
-      fileAttachments: [],
-      selection: null,
-      template: null,
-      error: "",
-      highlightedCallId: null,
-      openSubagentTabs: [],
-      activeSubagentTabId: null,
+      ...emptyComposer(),
+      activeConversationId: id, raceRunIds: [], lastBroadcastRunIds: [], lastBroadcastGroupId: null,
+      error: "", highlightedCallId: null,
+      openSubagentTabs: [], activeSubagentTabId: null,
       ...(current.workMode === "race" ? { workMode: "team" as WorkMode } : {}),
       ...(current.rightPanelView === "subagent" ? { rightPanelView: "subagents" as RightPanelView } : {}),
     }));
-    requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+  }
+
+  function startNewThread() {
+    confirmDraftLoss("Начать новый чат?", () => {
+      void core.closeConversationSession(store.getState().activeConversationId);
+      enterThread(newConversationId());
+      requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+    });
   }
 
   async function startNewThreadInProject(workspacePath: string | null) {
-    const state = store.getState();
-    if (workspacePath === null) {
-      await closeProject(false, () => startNewThread());
-      return;
-    }
-    if (state.workspace?.path !== workspacePath) {
-      await pickProject(false, workspacePath, () => {
-        store.setState((current) => ({
-          raceRunIds: [],
-          composer: "",
-          contextPaths: [],
-          contextSizes: {},
-          attachments: [],
-          mediaAttachments: [],
-          fileAttachments: [],
-          selection: null,
-          template: null,
-          error: "",
-          highlightedCallId: null,
-          openSubagentTabs: [],
-          activeSubagentTabId: null,
-          ...(current.workMode === "race" ? { workMode: "team" as WorkMode } : {}),
-        }));
-        requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
-      });
-      return;
-    }
-    startNewThread();
+    if ((store.getState().workspace?.path ?? null) === workspacePath) return startNewThread();
+    if (workspacePath === null) return closeProject();
+    await pickProject(false, workspacePath, () => {
+      if (store.getState().workMode === "race") store.setState({ workMode: "team" });
+      requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+    });
   }
 
   function activateThreadSummary(summary: ConversationSummary) {
-    const state = store.getState();
-    store.setState((current) => ({
-      activeConversationId: summary.id,
-      workMode: state.workMode === "race" ? "team" : state.workMode,
-      raceRunIds: [],
-      composer: "",
-      contextPaths: [],
-      contextSizes: {},
-      attachments: [],
-      mediaAttachments: [],
-      fileAttachments: [],
-      selection: null,
-      template: null,
-      error: "",
-      highlightedCallId: null,
-      openSubagentTabs: [],
-      activeSubagentTabId: null,
-      ...(current.rightPanelView === "subagent" ? { rightPanelView: "subagents" as RightPanelView } : {}),
-    }));
+    if ((store.getState().workspace?.path ?? null) !== (summary.workspacePath ?? null)) return;
+    enterThread(summary.id);
     const nextState = store.getState();
     if (nextState.bridge) {
       core.hydrate(nextState.bridge, nextState.workspace?.path ?? null, [summary.id]);
@@ -1749,7 +2252,8 @@ export function createWorkbench() {
       }
       return;
     }
-    activateThreadSummary(summary);
+    if (state.activeConversationId === summary.id) return;
+    confirmDraftLoss("Перейти в другой чат?", () => activateThreadSummary(summary));
   }
 
   async function renameConversation(id: string, workspacePath: string | null, title: string): Promise<boolean> {
@@ -1787,40 +2291,31 @@ export function createWorkbench() {
         upToRunId,
         workspacePath: activeRoot,
       });
-      for (const detail of forked.runs) {
-        core.recordDetail(detail);
-      }
+      void core.refreshHistory();
+      if (!sameChat(state) || store.getState().choosingProject) return;
+      for (const detail of forked.runs) core.recordDetail(detail);
       const key = conversationKey(activeRoot, forked.conversationId);
       store.setState((current) => ({
         paneRuns: { ...current.paneRuns, [key]: forked.runs.map(({ run }) => run.id) },
-        activeConversationId: forked.conversationId,
-        workMode: current.workMode === "race" ? "team" : current.workMode,
-        raceRunIds: [],
-        composer: "",
-        contextPaths: [],
-        contextSizes: {},
-        attachments: [],
-        mediaAttachments: [],
-        fileAttachments: [],
-        selection: null,
-        template: null,
-        openSubagentTabs: [],
-        activeSubagentTabId: null,
       }));
-      void core.refreshHistory();
-      requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+      confirmDraftLoss("Перейти в созданную ветку чата?", () => {
+        enterThread(forked.conversationId);
+        requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+      });
     } catch (reason) {
       core.reportError(errorMessage(reason));
     }
   }
 
   function editPromptInComposer(promptText: string) {
-    store.setState({ composer: promptText });
-    requestAnimationFrame(() => {
-      const el = document.getElementById("prompt-input") as HTMLTextAreaElement | null;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
+    confirmDraftLoss("Вернуть запрос в поле ввода?", () => {
+      store.setState({ ...emptyComposer(), composer: promptText });
+      requestAnimationFrame(() => {
+        const el = document.getElementById("prompt-input") as HTMLTextAreaElement | null;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      });
     });
   }
 
@@ -1842,12 +2337,11 @@ export function createWorkbench() {
       .filter((path): path is string => path !== undefined);
     const hasNonRestorableAttachments = workspaceFiles.length !== attachments.length;
     if (hasNonRestorableAttachments) {
-      store.setState((current) => ({
-        composer: promptText || current.composer,
-        contextPaths: [...new Set([...current.contextPaths, ...workspaceFiles])],
-      }));
-      core.reportError("Чтобы повторить запрос, прикрепите заново изображения, PDF, внешние файлы и выделенный текст из исходного сообщения.");
-      requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+      confirmDraftLoss("Повторить предыдущий запрос?", () => {
+        store.setState({ ...emptyComposer(), composer: promptText, contextPaths: [...new Set(workspaceFiles)] });
+        core.reportError("Чтобы повторить запрос, прикрепите заново изображения, PDF, внешние файлы и выделенный текст из исходного сообщения.");
+        requestAnimationFrame(() => document.getElementById("prompt-input")?.focus());
+      });
       return;
     }
     await sendAgentMessage(promptText, {
@@ -1871,12 +2365,13 @@ export function createWorkbench() {
       accessModeOverride?: ExecutionMode;
       skipDraftContext?: boolean;
       contextPathsOverride?: readonly string[];
+      ignoreRunningIds?: ReadonlySet<string>;
     },
   ) {
     const state = store.getState();
     const {
       bridge, choosingProject, submitting, composer, contextPaths, attachments, mediaAttachments,
-      fileAttachments, selection, template, includeProjectRules, projectRules, includeWorkspaceMap,
+      fileAttachments, selection, template, includeProjectRules, includeWorkspaceMap,
       gitBranch, workMode, activeConversationId, leadProviderId, leadModel, leadEffort,
       teamProviderIds, raceProviderIds, permissionMode, permissionModeExplicit, synapseEnabled,
     } = state;
@@ -1898,7 +2393,9 @@ export function createWorkbench() {
     if (!prompt && !hasAttached) return;
 
     if (!overrides?.providerIdOverride && prompt && executeSlashCommand(prompt)) {
-      if (promptOverride === undefined) store.setState({ composer: "" });
+      if (promptOverride === undefined && store.getState().composer.trim() === prompt) {
+        store.setState({ composer: "" });
+      }
       return;
     }
 
@@ -1981,7 +2478,7 @@ export function createWorkbench() {
             arenaId: activeArenaId,
             arenaSlotId,
             broadcastGroupId,
-            includeProjectRules: projectRules.length > 0 ? includeProjectRules : undefined,
+            includeProjectRules: root ? includeProjectRules : undefined,
             prompt,
             contextPaths: activeContextPaths,
             attachments: activeAttachments.length ? activeAttachments : undefined,
@@ -1999,6 +2496,7 @@ export function createWorkbench() {
         const failures = outcomes.flatMap((result, index) => result.status === "rejected"
           ? [`${contenders[index].name}: ${errorMessage(result.reason)}`] : []);
         if (startedRunIds.length > 0) {
+          if (!sameChat(state)) return;
           if (useDraftContext) consumeSentAttachments(sentSnapshot);
           if (prompt) pushAgentPromptHistory(prompt);
           store.setState((current) => ({
@@ -2032,7 +2530,7 @@ export function createWorkbench() {
 
     const convKey = conversationKey(root, activeConversationId);
     const activeRunIds = state.paneRuns[convKey] ?? [];
-    if (activeRunIds.some((id) => state.details[id]?.run.status === "running")) {
+    if (activeRunIds.some((id) => !overrides?.ignoreRunningIds?.has(id) && state.details[id]?.run.status === "running")) {
       core.reportError("Дождитесь завершения текущего ответа или нажмите «Стоп».");
       return;
     }
@@ -2067,7 +2565,7 @@ export function createWorkbench() {
       submitting: true,
       error: "",
       ...(clearedComposer && current.composer.trim() === prompt ? { composer: "" } : {}),
-      template: current.template === previousTemplate ? null : current.template,
+      template: clearedComposer && current.template === previousTemplate ? null : current.template,
       details: { ...current.details, [optimisticId]: { run: optimisticRun, events: [] } },
       paneRuns: {
         ...current.paneRuns,
@@ -2105,7 +2603,7 @@ export function createWorkbench() {
         includeWorkspaceMap: root && includeWorkspaceMap ? true : undefined,
         activeFilePath: root ? (state.inspectorFilePath ?? state.dock.filePath) : undefined,
         createCheckpoint: root && accessMode === "agent" ? true : undefined,
-        includeProjectRules: projectRules.length > 0 ? includeProjectRules : undefined,
+        includeProjectRules: root ? includeProjectRules : undefined,
         prompt,
         contextPaths: activeContextPaths,
         attachments: activeAttachments.length ? activeAttachments : undefined,
@@ -2118,6 +2616,7 @@ export function createWorkbench() {
       const run = await bridge.rpc("runs.start", request);
       recordRunMediaPreviews(run.id, activeMedia);
       core.addRun(bridge, root, activeConversationId, run, optimisticId);
+      if (!sameChat(state)) return;
       if (prompt) pushAgentPromptHistory(prompt);
       if (useDraftContext) consumeSentAttachments(sentSnapshot);
     } catch (reason) {
@@ -2133,11 +2632,10 @@ export function createWorkbench() {
             ...current.paneRuns,
             [convKey]: (current.paneRuns[convKey] ?? []).filter((id) => id !== optimisticId),
           },
-          ...(clearedComposer && current.composer === "" ? { composer: rawPrompt } : {}),
-          ...(current.template === null && previousTemplate ? { template: previousTemplate } : {}),
+          ...(sameChat(state) && clearedComposer && current.composer === "" ? { composer: rawPrompt, template: previousTemplate } : {}),
         };
       });
-      core.reportError(`${lead.name}: ${errorMessage(reason)}`);
+      if (sameChat(state)) core.reportError(`${lead.name}: ${errorMessage(reason)}`);
     } finally {
       store.setState({ submitting: false });
     }
@@ -2160,14 +2658,19 @@ export function createWorkbench() {
     persistPrefs();
   }
 
-  function setUiMode(uiMode: UiLayoutMode) {
-    store.setState({ uiMode, terminalOpen: false, pendingTerminalCommand: null });
-    persistPrefs();
+  function setUiMode(uiMode: UiLayoutMode, afterSwitch?: () => void) {
+    const state = store.getState();
+    if (state.uiMode === uiMode) return afterSwitch?.();
+    confirmDraftLoss("Сменить режим работы?", () => {
+      store.setState({ ...emptyComposer(), uiMode, terminalOpen: false, pendingTerminalCommand: null });
+      persistPrefs();
+      afterSwitch?.();
+    }, hasComposerDraft(state) || state.promptDirty,
+    "Несохранённые правки шаблона, черновик общего поля ввода и его вложения будут удалены.");
   }
 
   function openPromptLibrary() {
-    if (store.getState().uiMode === "agent") setUiMode("classic");
-    dock.openTool("prompts", "Prompt Library");
+    setUiMode("classic", () => dock.openTool("prompts", "Prompt Library"));
   }
 
   function toggleRightPanel(view?: RightPanelView) {
@@ -2349,16 +2852,23 @@ export function createWorkbench() {
   }
 
   return {
-    store, core, dock, settings, projectConfirm, judgeDialog, synapseDialog, teamDialog, filePickerFallback,
+    store, core, dock, settings, projectConfirm, judgeDialog, synapseDialog, teamDialog, handoffDialog, filePickerFallback,
+    confirmAction: (request: ProjectConfirmRequest) => { projectConfirm.current?.(request); },
+    pushToast, dismissToast, pauseToast, resumeToast,
+    setAgentSidebarWidth, togglePinConversation,
+    enqueuePrompt, removeQueuedPrompt, updateQueuedPrompt, popLastQueuedPrompt, sendQueuedPromptNow,
+    cycleAccessMode, exportConversationMarkdown, exportActiveConversationMarkdown, forkConversationBySummary,
+    openHandoff: () => handoffDialog.current?.(),
+    startHandoffThread, prepareCodeReview,
     openStudio: (page?: import("./studio/navigation").StudioPage) => store.setState((state) => ({
       studioPage: page ?? (state.workspace ? "tasks" : "diagnostics"),
     })),
-    closeStudio: () => store.setState({ studioPage: null }),
+    closeStudio: () => store.setState({ studioPage: null, studioDirty: false }),
     pickProject, closeProject, openHistory, openPromptLibrary, resumeConversation, forkConversationToSplit,
     renameConversation, forkAgentThread, editPromptInComposer, retryAgentRun,
     applyPrompt, sendPrompt, sendToPane, sendAgentMessage, startNewThread, startNewThreadInProject, openThread, cancelActiveAgentRuns,
     forwardReplyToSplit, runJudge, setPaneDraft, executeSlashCommand,
-    startNewConversation, openSearch, runInTerminal, sendVerifyFailureToAgent, generateCommitMessage,
+    startNewConversation, openSearch, runInTerminal, attachContextToComposer, sendVerifyFailureToAgent, generateCommitMessage,
     openFileInApp, openDiffInApp,
     setWorkMode, setUiMode, setLeadProvider, toggleTeamProvider, setRaceProviders, setPermissionMode,
     focusDialogueCall, openSubagentTab, closeSubagentTab,
@@ -2368,11 +2878,11 @@ export function createWorkbench() {
     closeRightSidePane,
     setRightPanelView: (rightPanelView: RightPanelView) => store.setState({ terminalOpen: false, rightPanelOpen: true, rightPanelView }),
     toggleRightPanelWide: () => store.setState((state) => ({ rightPanelWide: !state.rightPanelWide })),
-    openWorkspaceTerminal, addWorkspaceTerminalSession, openProviderTerminal, toggleTerminalDrawer, closeTerminalSession,
+    openWorkspaceTerminal, addWorkspaceTerminalSession, openProviderTerminal, openInteractiveTerminal, toggleTerminalDrawer, closeTerminalSession,
     openTeamModal: () => teamDialog.current?.(),
     activeRunIdForPane, activeChatPane: getActiveChatPane,
     toggleContext, attachFile, attachGitDiff, attachTerminal, removeAttachment,
-    attachNativeFiles, attachBrowserFiles, attachDroppedPaths, removeMediaAttachment, removeFileAttachment, clearComposerAttachments,
+    attachNativeFiles, attachBrowserFiles, attachDroppedPaths, removeMediaAttachment, removeFileAttachment,
     openExternalUrl, previewDiffFromCode,
     readEditorDrafts: () => store.getState().editorDrafts,
     openSettings: () => settings.current?.showGeneral(),

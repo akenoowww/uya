@@ -29,6 +29,30 @@ function isRun(id: string) {
   return id.startsWith("run-");
 }
 
+// Patch tabs carry the full proposal in their parameters. They are transient,
+// so omit them from both the panel registry and its group references.
+export function layoutForStorage(layout: SerializedDockview): SerializedDockview {
+  type Node = SerializedDockview["grid"]["root"];
+  type Group = NonNullable<SerializedDockview["floatingGroups"]>[number]["data"];
+  const keep = (id: string) => !id.startsWith("diff:apply:");
+  const panels = Object.fromEntries(Object.entries(layout.panels).filter(([id]) => keep(id)));
+  if (Object.keys(panels).length === Object.keys(layout.panels).length) return layout;
+  const clean = (group: Group) => {
+    const views = group.views.filter(keep);
+    return { ...group, views, activeView: group.activeView && !keep(group.activeView) ? views[0] : group.activeView };
+  };
+  const visit = (node: Node): Node => ({
+    ...node,
+    data: Array.isArray(node.data) ? node.data.map(visit).filter((child) =>
+      Array.isArray(child.data) ? child.data.length : child.data.views.length) : clean(node.data),
+  });
+  return {
+    ...layout, panels, grid: { ...layout.grid, root: visit(layout.grid.root) },
+    floatingGroups: layout.floatingGroups?.map((g) => ({ ...g, data: clean(g.data) })).filter((g) => g.data.views.length),
+    popoutGroups: layout.popoutGroups?.map((g) => ({ ...g, data: clean(g.data) })).filter((g) => g.data.views.length),
+  };
+}
+
 export function createDockLayout(store: WorkbenchStore) {
   let api: DockviewApi | undefined;
   let pendingTool: (() => void) | undefined;
@@ -60,13 +84,15 @@ export function createDockLayout(store: WorkbenchStore) {
     const editor = lastEditorId ? api.getPanel(lastEditorId) : undefined;
     const editorId = editor?.id;
     const filePath = (editor?.params as PaneParams | undefined)?.filePath;
+    const hasTerminalTool = api.panels.some((panel) => (panel.params as PaneParams | undefined)?.tool === "terminal");
     if (chatPanes === current.chatPanes
       && activePaneId === current.activePaneId
       && lastChatPaneId === current.lastChatPaneId
       && editorId === current.editorId
-      && filePath === current.filePath) return;
+      && filePath === current.filePath
+      && hasTerminalTool === Boolean(current.hasTerminalTool)) return;
     store.setState({
-      dock: { chatPanes, activePaneId, lastChatPaneId, editorId, filePath },
+      dock: { chatPanes, activePaneId, lastChatPaneId, editorId, filePath, hasTerminalTool },
       selection: editorId === current.editorId ? state.selection : null,
     });
   }
@@ -74,7 +100,7 @@ export function createDockLayout(store: WorkbenchStore) {
   function save() {
     if (!api) return;
     try {
-      localStorage.setItem(layoutKey, JSON.stringify(api.toJSON()));
+      localStorage.setItem(layoutKey, JSON.stringify(layoutForStorage(api.toJSON())));
     } catch {
       // Layout remains usable when localStorage is disabled.
     }
@@ -112,7 +138,7 @@ export function createDockLayout(store: WorkbenchStore) {
     try {
       const stored = localStorage.getItem(layoutKey);
       if (stored) {
-        view.fromJSON(JSON.parse(stored) as SerializedDockview);
+        view.fromJSON(layoutForStorage(JSON.parse(stored) as SerializedDockview));
         for (const panel of view.panels) {
           if (isEditor(panel.id) || panel.id.startsWith("history-")) {
             view.removePanel(panel);
@@ -178,6 +204,18 @@ export function createDockLayout(store: WorkbenchStore) {
   function openDiff(target: DiffTarget) {
     const state = store.getState();
     if (!api || !state.workspace || state.choosingProject) return;
+    if (target.mode === "apply") {
+      const tab = api.panels.find((panel) => {
+        const params = panel.params as PaneParams | undefined;
+        const other = params?.diffTarget;
+        return params?.workspacePath === state.workspace?.path && other?.mode === "apply"
+          && other.path === target.path && other.proposedCode === target.proposedCode;
+      });
+      if (tab) {
+        tab.api.setActive();
+        return;
+      }
+    }
     const id = target.mode === "git"
       ? `diff:git:${target.staged ? "staged" : "work"}:${target.path}`
       : target.mode === "arena"
@@ -282,7 +320,7 @@ export function createDockLayout(store: WorkbenchStore) {
     newSplit,
     openConversationSplit,
     closeEditors() {
-      for (const panel of api?.panels.filter(({ id }) => isEditor(id)) ?? []) api?.removePanel(panel);
+      for (const panel of api?.panels.filter(({ id }) => isEditor(id) || id.startsWith("history-")) ?? []) api?.removePanel(panel);
       lastEditorId = undefined;
       sync();
     },

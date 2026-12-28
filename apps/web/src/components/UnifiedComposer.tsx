@@ -3,12 +3,12 @@ import { MemoryIndicator } from "../studio/MemoryIndicator";
 import { VoiceInput } from "../studio/VoiceInput";
 import type { ClipboardEvent, DragEvent } from "react";
 import {
-  ActionIcon, Alert, Button, Code, Group, Menu, Text, UnstyledButton,
+  ActionIcon, Alert, Button, Code, Group, Menu, Paper, Stack, Text, UnstyledButton,
 } from "@mantine/core";
 import {
-  ArrowUp, At, CaretDown, ChatCircle, Check, Eye, GitDiff, GitFork, Lock, Paperclip,
-  PencilSimple, PlugsConnected, Plus, Scroll, ShieldCheck, Stop, TerminalWindow, TreeStructure,
-  UploadSimple, UsersThree,
+  ArrowUp, At, CaretDown, ChatCircle, Check, Eye, GitDiff, GitFork, ListPlus, Lock, Paperclip,
+  PencilSimple, Play, PlugsConnected, Plus, Scroll, ShieldCheck, Stop, TerminalWindow, TreeStructure,
+  UploadSimple, UsersThree, X,
 } from "@phosphor-icons/react";
 import type { EffortLevel, ExecutionMode, SynapseCallInfo } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
@@ -17,14 +17,16 @@ import { AttachmentStrip } from "./AttachmentStrip";
 import { ComposerModelPicker } from "./ComposerModelPicker";
 import { EFFORT_META, resolveSupportedEfforts } from "./EffortPicker";
 import { MentionMenu } from "./MentionMenu";
+import { SessionLoadoutPopover } from "./SessionLoadoutPopover";
 import { SlashMenu } from "./SlashMenu";
 import { useMentionInput } from "../hooks/useMentionInput";
 import { useSlashInput } from "../hooks/useSlashInput";
+import { formatShortcut } from "../shortcuts";
 import { parseSlashInvocation } from "../slashCommands";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
-  conversationKey, estimateContextBudget, resolveAccessMode, resolveLeadProvider, resolveModel,
-  resolveRaceProviders,
+  conversationKey, estimateContextBudget, isImeComposing, resolveAccessMode, resolveLeadProvider,
+  resolveModel, resolveRaceProviders,
 } from "../workbenchStore";
 import type { WorkMode } from "../workbenchStore";
 
@@ -51,6 +53,7 @@ export function UnifiedComposer() {
     attachNativeFiles, attachBrowserFiles, attachDroppedPaths, removeMediaAttachment, removeFileAttachment,
     toggleProjectRules, toggleWorkspaceMap, setWorkMode, setPermissionMode,
     setLeadProvider, openTeamModal, openFileInApp,
+    enqueuePrompt, removeQueuedPrompt, popLastQueuedPrompt, sendQueuedPromptNow, cycleAccessMode,
   } = useWorkbench();
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -64,8 +67,9 @@ export function UnifiedComposer() {
     bridge, workspace, providers, providersReady, composer, workMode, activeConversationId,
     leadProviderId, leadModel, leadEffort, raceProviderIds, permissionMode,
     permissionModeExplicit, contextPaths, contextSizes, attachments, mediaAttachments,
-    fileAttachments, selection, projectRules, includeProjectRules, includeWorkspaceMap, template,
-    choosing, submitting, connectionError, error, details, paneRuns, raceRunIds, agentPromptHistory,
+    fileAttachments, selection, projectRules, projectMemoryShared, includeProjectRules,
+    includeWorkspaceMap, template, choosing, submitting, connectionError, error, details,
+    paneRuns, raceRunIds, agentPromptHistory, promptQueue,
   } = useWorkbenchState(useShallow((state) => ({
     bridge: state.bridge,
     workspace: state.workspace,
@@ -87,6 +91,7 @@ export function UnifiedComposer() {
     fileAttachments: state.fileAttachments,
     selection: state.selection,
     projectRules: state.projectRules,
+    projectMemoryShared: state.projectMemoryShared,
     includeProjectRules: state.includeProjectRules,
     includeWorkspaceMap: state.includeWorkspaceMap,
     template: state.template,
@@ -98,6 +103,7 @@ export function UnifiedComposer() {
     paneRuns: state.paneRuns,
     raceRunIds: state.raceRunIds,
     agentPromptHistory: state.agentPromptHistory,
+    promptQueue: state.promptQueue,
   })));
 
   useEffect(() => {
@@ -139,10 +145,15 @@ export function UnifiedComposer() {
     : undefined;
 
   const root = workspace?.path ?? null;
+  const activeConvKey = conversationKey(root, activeConversationId);
   const activeConvRuns = useMemo(() => {
-    const ids = paneRuns[conversationKey(root, activeConversationId)] ?? [];
+    const ids = paneRuns[activeConvKey] ?? [];
     return ids.map((id) => details[id]).filter((d): d is NonNullable<typeof d> => Boolean(d));
-  }, [paneRuns, root, activeConversationId, details]);
+  }, [paneRuns, activeConvKey, details]);
+  const queuedPrompts = useMemo(
+    () => (workMode === "race" ? [] : (promptQueue[activeConvKey] ?? [])),
+    [workMode, promptQueue, activeConvKey],
+  );
 
   const activeRaceRuns = useMemo(
     () => raceRunIds.map((id) => details[id]).filter((d): d is NonNullable<typeof d> => Boolean(d)),
@@ -226,6 +237,9 @@ export function UnifiedComposer() {
     isSlashDraft
     || ((trimmedComposer || hasSendableAttachments) && bridge && !choosing && !isRunning && hasProviderToSend),
   );
+  const canEnqueue = Boolean(
+    isRunning && workMode !== "race" && trimmedComposer && !isSlashDraft && bridge && !choosing && hasProviderToSend,
+  );
 
   const requestedPerm = !workspace && !permissionModeExplicit ? "isolated" : permissionMode;
   const executionProviders = workMode === "race" ? raceContenders : lead ? [lead] : [];
@@ -233,6 +247,7 @@ export function UnifiedComposer() {
   const mixedPermissions = new Set(permissions).size > 1;
   const effectivePerm = permissions[0] ?? requestedPerm;
   const permissionLabel = mixedPermissions ? "По моделям" : AGENT_ACCESS_META[effectivePerm].label;
+  const permissionShortLabel = mixedPermissions ? "По моделям" : AGENT_ACCESS_META[effectivePerm].short;
   const permissionDescription = mixedPermissions
     ? executionProviders.map((provider, i) => `${provider.name} — ${AGENT_ACCESS_META[permissions[i]].label}`).join(", ")
     : AGENT_ACCESS_META[effectivePerm].desc;
@@ -265,8 +280,11 @@ export function UnifiedComposer() {
   ] as const;
   const PermissionIcon = mixedPermissions ? ShieldCheck : effectivePerm === "agent" ? PencilSimple : effectivePerm === "read-only" ? Eye : Lock;
 
-  const selectedEffortLabel = activeLeadEffort ? EFFORT_META[activeLeadEffort].label : "Авто";
-  const selectedPermissionLabel = accessChoices.find((choice) => choice.value === permissionChoice)?.label ?? permissionLabel;
+  const selectedEffortLabel = activeLeadEffort ? EFFORT_META[activeLeadEffort].short : "Авто";
+  const selectedPermissionLabel = permissionShortLabel;
+  const permissionTooltip = permissionChoice === "auto"
+    ? `Авто · ${permissionLabel} — ${permissionDescription} (${formatShortcut("cycle-access-mode")} / Shift+Tab)`
+    : `Фактический доступ: ${permissionLabel}. ${permissionDescription} (${formatShortcut("cycle-access-mode")} / Shift+Tab)`;
   const activeListboxId = slashInput.slashMatches.length > 0
     ? SLASH_LISTBOX_ID
     : mentionInput.mentionItems.length > 0
@@ -351,7 +369,7 @@ export function UnifiedComposer() {
   const sendTitle = unavailableLeadName ? "Выбранный провайдер недоступен"
     : availableStructured.length === 0
     ? "Нет подключённых провайдеров — откройте настройки"
-    : "Отправить (↵)";
+    : `Отправить (${formatShortcut("send")})`;
 
   return (
     <div className="unified-composer-wrap">
@@ -430,6 +448,105 @@ export function UnifiedComposer() {
           </div>
         )}
 
+        {queuedPrompts.length > 0 && (
+          <Paper
+            className="prompt-queue-strip"
+            withBorder
+            radius="md"
+            px={10}
+            py={7}
+            mb={8}
+            aria-label={`Очередь сообщений (${queuedPrompts.length})`}
+          >
+            <Group className="prompt-queue-header" justify="space-between" gap={8} mb={5} wrap="nowrap">
+              <Group gap={6} wrap="nowrap">
+                <ListPlus size={13} color="var(--uya-accent-text)" aria-hidden="true" />
+                <Text size="xs" fw={600} c="var(--uya-text-secondary)">
+                  Очередь ({queuedPrompts.length})
+                </Text>
+              </Group>
+              {!composer.trim() && (
+                <Text size="xs" c="dimmed">
+                  ↑ вернуть последнее в поле ввода
+                </Text>
+              )}
+            </Group>
+            <Stack className="prompt-queue-list" gap={4}>
+              {queuedPrompts.map((item, idx) => (
+                <Group
+                  key={item.id}
+                  className="prompt-queue-item"
+                  justify="space-between"
+                  gap={6}
+                  wrap="nowrap"
+                  px={8}
+                  py={4}
+                >
+                  <Group gap={6} wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+                    <Text size="xs" c="dimmed" ff="monospace" style={{ flexShrink: 0 }}>
+                      {idx + 1}.
+                    </Text>
+                    <Text
+                      className="prompt-queue-text"
+                      size="xs"
+                      c="var(--uya-text-primary)"
+                      truncate="end"
+                      title={item.text}
+                      style={{ flex: 1, minWidth: 0 }}
+                    >
+                      {item.text}
+                    </Text>
+                  </Group>
+                  <Group className="prompt-queue-actions" gap={2} wrap="nowrap" style={{ flexShrink: 0 }}>
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      color="gray"
+                      leftSection={<Play size={10} weight="fill" aria-hidden="true" />}
+                      aria-label={`Отправить сейчас: ${item.text.slice(0, 40)}`}
+                      title="Остановить текущий ответ и отправить сейчас"
+                      onClick={() => void sendQueuedPromptNow(item.id)}
+                    >
+                      Сейчас
+                    </Button>
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      color="gray"
+                      aria-label={`Править сообщение из очереди: ${item.text.slice(0, 40)}`}
+                      title="Загрузить в поле ввода для правки"
+                      onClick={() => {
+                        const existingDraft = store.getState().composer.trim();
+                        removeQueuedPrompt(item.id);
+                        if (existingDraft) enqueuePrompt(existingDraft);
+                        store.setState({ composer: item.text });
+                        requestAnimationFrame(() => {
+                          const el = inputRef.current;
+                          if (!el) return;
+                          el.focus();
+                          el.setSelectionRange(item.text.length, item.text.length);
+                        });
+                      }}
+                    >
+                      Править
+                    </Button>
+                    <ActionIcon
+                      size={24}
+                      variant="subtle"
+                      color="gray"
+                      aria-label={`Удалить из очереди: ${item.text.slice(0, 40)}`}
+                      title="Удалить из очереди"
+                      onClick={() => removeQueuedPrompt(item.id)}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </ActionIcon>
+                  </Group>
+                </Group>
+              ))}
+            </Stack>
+          </Paper>
+        )}
+
         <div className="unified-composer-shell">
           <SlashMenu
             commands={slashInput.slashMatches}
@@ -455,6 +572,7 @@ export function UnifiedComposer() {
             onSubmit={(event) => {
               event.preventDefault();
               if (canSend) void sendAgentMessage();
+              else if (canEnqueue) enqueuePrompt();
             }}
           >
             {dragActive && (
@@ -488,6 +606,9 @@ export function UnifiedComposer() {
                 id="prompt-input"
                 rows={1}
                 aria-label="Задача для моделей"
+                role={activeListboxId ? "combobox" : undefined}
+                aria-expanded={activeListboxId ? true : undefined}
+                aria-autocomplete={activeListboxId ? "list" : undefined}
                 aria-controls={activeListboxId}
                 aria-activedescendant={activeDescendantId}
                 value={composer}
@@ -500,9 +621,51 @@ export function UnifiedComposer() {
                 onKeyUp={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
                 onKeyDown={(event) => {
                   if (mentionInput.handleMentionKeyDown(event)) return;
+                  if (!isImeComposing(event) && !slashInput.slashMatches.length && !mentionInput.mentionItems.length) {
+                    if (
+                      event.key === "Tab"
+                      && event.shiftKey
+                      && !event.metaKey
+                      && !event.ctrlKey
+                      && !event.altKey
+                      && (!composer || (event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0))
+                    ) {
+                      event.preventDefault();
+                      cycleAccessMode();
+                      return;
+                    }
+                    if (
+                      event.key === "ArrowUp"
+                      && !composer.trim()
+                      && queuedPrompts.length > 0
+                      && !event.shiftKey
+                      && !event.metaKey
+                      && !event.ctrlKey
+                      && !event.altKey
+                    ) {
+                      event.preventDefault();
+                      const popped = popLastQueuedPrompt();
+                      if (popped) {
+                        store.setState({ composer: popped.text });
+                        requestAnimationFrame(() => {
+                          const el = inputRef.current;
+                          if (!el) return;
+                          el.focus();
+                          el.setSelectionRange(popped.text.length, popped.text.length);
+                        });
+                      }
+                      return;
+                    }
+                  }
                   slashInput.handleKeyDown(event);
                 }}
-                placeholder={workMode === "race" ? "Задайте один вопрос нескольким моделям…" : "Опишите задачу…"}
+                placeholder={
+                  workMode === "race"
+                    ? "Задайте один вопрос нескольким моделям…"
+                    : isRunning
+                      ? "Добавить следующее сообщение в очередь…"
+                      : "Опишите задачу…"
+                }
               />
             </div>
 
@@ -511,7 +674,7 @@ export function UnifiedComposer() {
                 <Menu position="top-start" width={300}>
                   <Menu.Target>
                     <ActionIcon
-                      size="sm"
+                      size={28}
                       variant="subtle"
                       color="gray"
                       className="quiet-icon-btn"
@@ -555,7 +718,7 @@ export function UnifiedComposer() {
                       disabled={!workspace}
                       onClick={() => void attachGitDiff(true)}
                     >
-                      Staged-правки Git
+                      Индексированные правки Git
                     </Menu.Item>
                     <Menu.Item
                       leftSection={<TerminalWindow size={13} />}
@@ -576,13 +739,13 @@ export function UnifiedComposer() {
                         </Menu.Item>
                       </>
                     )}
-                    {projectRules.length > 0 && (
+                    {(projectRules.length > 0 || (Boolean(workspace) && projectMemoryShared)) && (
                       <Menu.Item
                         leftSection={<Scroll size={13} />}
                         rightSection={includeProjectRules ? <Check size={12} color="var(--uya-positive)" /> : undefined}
                         onClick={toggleProjectRules}
                       >
-                        Правила {projectRules[0].path}
+                        {projectRules.length > 0 ? `Правила ${projectRules[0].path}` : "Правила и память проекта"}
                       </Menu.Item>
                     )}
                   </Menu.Dropdown>
@@ -664,7 +827,7 @@ export function UnifiedComposer() {
                 )}
                 {workMode !== "single" && (
                   <ActionIcon
-                    size={26}
+                    size={28}
                     variant="subtle"
                     color="gray"
                     className="quiet-icon-btn"
@@ -678,6 +841,14 @@ export function UnifiedComposer() {
               </div>
 
               <div className="composer-actions">
+                <SessionLoadoutPopover
+                  lead={lead}
+                  displayModel={displayLeadModel}
+                  activeEffort={activeLeadEffort}
+                  permissionLabel={permissionShortLabel}
+                  activeConvRuns={activeConvRuns}
+                  budget={budget}
+                />
                 <VoiceInput />
                 <Menu position="top-end" width={236} withinPortal>
                   <Menu.Target>
@@ -686,7 +857,7 @@ export function UnifiedComposer() {
                       data-agent-perm-trigger="true"
                       className="composer-select-trigger"
                       aria-label="Разрешённый доступ"
-                      title={`Фактический доступ: ${permissionLabel}. ${permissionDescription}`}
+                      title={permissionTooltip}
                     >
                       <PermissionIcon size={13} aria-hidden="true" />
                       <span className="composer-trigger-label">{selectedPermissionLabel}</span>
@@ -707,17 +878,32 @@ export function UnifiedComposer() {
                 </Menu>
 
                 {isRunning ? (
-                  <ActionIcon
-                    size={30}
-                    radius="xl"
-                    variant="light"
-                    color="red"
-                    aria-label="Остановить"
-                    title="Остановить (⌘.)"
-                    onClick={cancelActiveAgentRuns}
-                  >
-                    <Stop size={12} weight="fill" />
-                  </ActionIcon>
+                  <>
+                    {workMode !== "race" && canEnqueue && (
+                      <Button
+                        type="submit"
+                        size="compact-xs"
+                        variant="default"
+                        className="prompt-queue-submit-btn"
+                        leftSection={<ListPlus size={13} aria-hidden="true" />}
+                        title="Добавить в очередь (Enter)"
+                      >
+                        В очередь
+                      </Button>
+                    )}
+                    <ActionIcon
+                      size={30}
+                      radius="xl"
+                      variant="filled"
+                      color="ink"
+                      className="composer-send-circle"
+                      aria-label="Остановить"
+                      title={`Остановить (${formatShortcut("cancel-run")})`}
+                      onClick={cancelActiveAgentRuns}
+                    >
+                      <Stop size={11} weight="fill" />
+                    </ActionIcon>
+                  </>
                 ) : (
                   <ActionIcon
                     type="submit"

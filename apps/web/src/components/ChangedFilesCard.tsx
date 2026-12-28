@@ -1,7 +1,9 @@
-import { useState } from "react";
-import { Button, Group, Text, UnstyledButton } from "@mantine/core";
-import { ArrowCounterClockwise, CaretDown, CaretUp, GitDiff } from "@phosphor-icons/react";
+import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from "react";
+import { Badge, Button, Group, Text, UnstyledButton } from "@mantine/core";
+import { ArrowCounterClockwise, CaretDown, CaretUp, ChatCircleText, GitDiff } from "@phosphor-icons/react";
 import type { RunFileChange } from "@ide/protocol";
+import { EMPTY_DIFF_REVIEW_COMMENTS, formatReviewCountRu, useDiffReviewStore } from "../diffReview";
+import { WorkbenchContext } from "../workbenchContext";
 
 function filePluralRu(count: number): string {
   const mod10 = count % 10;
@@ -11,31 +13,65 @@ function filePluralRu(count: number): string {
   return `${count} файлов`;
 }
 
-function statusTag(status: RunFileChange["status"]): { label: string; color: string } {
+function statusTag(status: RunFileChange["status"]): { label: string; title: string; color: string } {
   switch (status) {
     case "added":
-      return { label: "A", color: "var(--uya-positive)" };
+      return { label: "A", title: "Добавлен", color: "var(--uya-positive)" };
     case "deleted":
-      return { label: "D", color: "var(--uya-danger)" };
+      return { label: "D", title: "Удалён", color: "var(--uya-danger)" };
     default:
-      return { label: "M", color: "var(--uya-warning)" };
+      return { label: "M", title: "Изменён", color: "var(--uya-warning)" };
   }
 }
 
 export function ChangedFilesCard({
   files,
   checkpointId,
+  workspacePath,
   onReviewFile,
   onRestoreCheckpoint,
 }: {
   files: readonly RunFileChange[];
   checkpointId?: string;
+  workspacePath?: string | null;
   onReviewFile: (file: RunFileChange) => void;
   onRestoreCheckpoint?: (checkpointId: string) => Promise<void> | void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [confirmUndo, setConfirmUndo] = useState(false);
   const [restoring, setRestoring] = useState(false);
+
+  const workbench = useContext(WorkbenchContext);
+  const workspaceFromStore = useSyncExternalStore(
+    useCallback((onChange) => (workbench ? workbench.store.subscribe(onChange) : () => {}), [workbench]),
+    () => workbench?.store.getState().workspace?.path ?? null,
+    () => null,
+  );
+  const effectiveWorkspace = workspacePath ?? workspaceFromStore;
+
+  const workspaceComments = useDiffReviewStore((state) =>
+    effectiveWorkspace ? (state.byWorkspace[effectiveWorkspace] ?? EMPTY_DIFF_REVIEW_COMMENTS) : EMPTY_DIFF_REVIEW_COMMENTS,
+  );
+
+  const commentCountByPath = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of workspaceComments) {
+      counts.set(item.path, (counts.get(item.path) ?? 0) + 1);
+    }
+    return counts;
+  }, [workspaceComments]);
+
+  const counts = useMemo(() => {
+    let added = 0;
+    let modified = 0;
+    let deleted = 0;
+    for (const file of files) {
+      if (file.status === "added") added += 1;
+      else if (file.status === "deleted") deleted += 1;
+      else modified += 1;
+    }
+    return { added, modified, deleted };
+  }, [files]);
 
   if (files.length === 0) return null;
 
@@ -50,12 +86,29 @@ export function ChangedFilesCard({
             <GitDiff size={14} weight="regular" />
           </span>
           <div style={{ minWidth: 0 }}>
-            <Text size="12px" fw={560} c="var(--uya-text-primary)">
+            <Text size="xs" fw={560} c="var(--uya-text-primary)">
               Изменено {filePluralRu(files.length)}
             </Text>
-            <Text size="11px" c="dimmed">
-              За время этого запуска
-            </Text>
+            <Group gap={6} wrap="wrap" align="center">
+              <Text size="xs" c="dimmed">
+                За этот запуск
+              </Text>
+              {counts.added > 0 && (
+                <Text size="xs" fw={500} style={{ color: "var(--uya-positive)" }}>
+                  +{counts.added} доб.
+                </Text>
+              )}
+              {counts.modified > 0 && (
+                <Text size="xs" fw={500} style={{ color: "var(--uya-warning)" }}>
+                  ~{counts.modified} изм.
+                </Text>
+              )}
+              {counts.deleted > 0 && (
+                <Text size="xs" fw={500} style={{ color: "var(--uya-danger)" }}>
+                  −{counts.deleted} уд.
+                </Text>
+              )}
+            </Group>
           </div>
         </Group>
 
@@ -89,10 +142,11 @@ export function ChangedFilesCard({
                 size="compact-xs"
                 variant="subtle"
                 color="gray"
+                title="Откатить изменения этого запуска"
                 rightSection={<ArrowCounterClockwise size={12} />}
                 onClick={() => setConfirmUndo(true)}
               >
-                Отменить
+                Откатить
               </Button>
             )
           )}
@@ -113,25 +167,48 @@ export function ChangedFilesCard({
         <div className="changed-files-list">
           {visible.map((file) => {
             const tag = statusTag(file.status);
+            const commentCount = commentCountByPath.get(file.path) ?? 0;
             return (
               <UnstyledButton
                 key={file.path}
                 className="changed-file-row"
                 onClick={() => onReviewFile(file)}
               >
-                <Text size="12px" ff="monospace" c="dimmed" truncate="end" style={{ flex: 1, minWidth: 0 }}>
+                <Text size="xs" ff="monospace" c="dimmed" truncate="end" style={{ flex: 1, minWidth: 0 }}>
                   {file.path}
                 </Text>
-                <Text size="11px" ff="monospace" fw={600} style={{ color: tag.color, flexShrink: 0 }}>
-                  {tag.label}
-                </Text>
+                <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
+                  {commentCount > 0 && (
+                    <Badge
+                      size="xs"
+                      variant="light"
+                      color="brand"
+                      radius="xl"
+                      leftSection={<ChatCircleText size={10} weight="duotone" />}
+                      title={`Замечания к diff: ${formatReviewCountRu(commentCount)}`}
+                      aria-label={`Замечания к diff: ${formatReviewCountRu(commentCount)}`}
+                    >
+                      {commentCount}
+                    </Badge>
+                  )}
+                  <Text
+                    size="xs"
+                    ff="monospace"
+                    fw={600}
+                    title={tag.title}
+                    aria-label={tag.title}
+                    style={{ color: tag.color, flexShrink: 0 }}
+                  >
+                    {tag.label}
+                  </Text>
+                </Group>
               </UnstyledButton>
             );
           })}
           {hiddenCount > 0 && (
             <UnstyledButton className="changed-files-more" onClick={() => setExpanded(true)}>
               <Group gap={5} wrap="nowrap">
-                <Text size="11px" c="dimmed">Показать ещё {filePluralRu(hiddenCount)}</Text>
+                <Text size="xs" c="dimmed">Показать ещё {filePluralRu(hiddenCount)}</Text>
                 <CaretDown size={11} color="var(--uya-text-muted)" />
               </Group>
             </UnstyledButton>
@@ -139,7 +216,7 @@ export function ChangedFilesCard({
           {expanded && files.length > 3 && (
             <UnstyledButton className="changed-files-more" onClick={() => setExpanded(false)}>
               <Group gap={5} wrap="nowrap">
-                <Text size="11px" c="dimmed">Свернуть список</Text>
+                <Text size="xs" c="dimmed">Свернуть список</Text>
                 <CaretUp size={11} color="var(--uya-text-muted)" />
               </Group>
             </UnstyledButton>

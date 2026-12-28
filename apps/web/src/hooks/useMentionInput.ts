@@ -4,6 +4,7 @@ import type { RpcCall } from "@ide/protocol";
 import { extractMentionQuery } from "../components/MentionMenu";
 import type { MentionItem } from "../components/MentionMenu";
 import { hasTerminalOutput } from "../terminalBuffer";
+import { isImeComposing } from "../workbenchStore";
 
 interface UseMentionInputOptions {
   value: string;
@@ -19,7 +20,7 @@ interface UseMentionInputOptions {
 
 const STATIC_MENTIONS: readonly MentionItem[] = [
   { kind: "git-diff", id: "git-diff", label: "@git-diff", description: "Несохранённый diff", staged: false },
-  { kind: "git-diff", id: "git-staged", label: "@git-staged", description: "Staged diff", staged: true },
+  { kind: "git-diff", id: "git-staged", label: "@git-staged", description: "Индексированный diff", staged: true },
   { kind: "terminal", id: "terminal", label: "@terminal", description: "Вывод терминала" },
 ];
 
@@ -102,7 +103,7 @@ export function useMentionInput({
   }
 
   function handleMentionKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
-    if (!items.length) return false;
+    if (!items.length || isImeComposing(event)) return false;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setSelectedIndex((current) => (current + 1) % items.length);
@@ -119,7 +120,6 @@ export function useMentionInput({
       return true;
     }
     if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return false;
       event.preventDefault();
       applyMention(items[activeIndex]);
       return true;

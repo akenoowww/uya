@@ -115,13 +115,20 @@ test("Claude uses one stream-json user line with images, PDFs, and the current t
   });
 });
 
-test.each(["agent", "read-only", "isolated"] as const)("Claude keeps its existing roots for attached files in %s mode", async (accessMode) => {
+test.each(["agent", "read-only", "isolated"] as const)("Claude passes safe external --add-dir roots outside isolated mode (%s)", async (accessMode) => {
   await withFixture(async (scratch) => {
+    const protectedAttachment = { name: "id_rsa", path: join(tmpdir(), ".ssh", "id_rsa") };
+    const inWorkspaceAttachment = { name: "local.ts", path: join(workspacePath, "local.ts") };
     const { request, usage } = cliFixture("claude", {
-      workspacePath, accessMode, conversationKey: "conversation", providerSessionId, fileAttachments: fixtureFiles,
+      workspacePath, accessMode, conversationKey: "conversation", providerSessionId,
+      fileAttachments: [...fixtureFiles, protectedAttachment, inWorkspaceAttachment],
     });
     const { args } = await prepareClaude(request, scratch, usage);
-    expect(args).not.toContain("--add-dir");
+    if (accessMode === "isolated") {
+      expect(args).not.toContain("--add-dir");
+    } else {
+      expect(argValues(args, "--add-dir")).toEqual([referenceDir, otherReferenceDir]);
+    }
     expect(argValue(args, "--resume")).toBe(accessMode === "isolated" ? undefined : providerSessionId);
   });
 });
@@ -136,6 +143,7 @@ test("Gemini CLI adds native references to staged files and keeps user @ paths l
     const attachDir = join(scratch, "attachments");
     const settings = JSON.parse(await readFile(join(scratch, "settings.json"), "utf8"));
     expect(settings.context.includeDirectories).toEqual([attachDir]);
+    expect(argValues(invocation.args, "--include-directories")).toEqual([attachDir]);
     const prompt = invocation.encode!("@ignored.txt");
     const [imageLine, pdfLine] = prompt.split("\n");
     expect(imageLine).toStartWith("@");
@@ -281,7 +289,7 @@ test("Codex reports image tool prompts, saved paths, and errors without emitting
   expect(raw).toEqual([]);
 });
 
-test("Codex enables native image generation for both new and resumed workspace-write runs", async () => {
+test("Codex enables native image generation only in agent mode", async () => {
   const { request, usage } = cliFixture("codex", { accessMode: "agent", workspacePath, conversationKey: "image-consult" });
   request.provider.nativeCapabilities = ["image"];
   for (const session of [undefined, providerSessionId]) {
@@ -290,6 +298,39 @@ test("Codex enables native image generation for both new and resumed workspace-w
     expect(args.indexOf("--enable")).toBeLessThan(args.indexOf("exec"));
     expect(argValue(args, "--sandbox")).toBe("workspace-write");
   }
+  for (const mode of ["isolated", "read-only"] as const) {
+    const { args } = await prepareCodex({ ...request, accessMode: mode }, "", usage);
+    expect(args).not.toContain("--enable");
+    expect(args).not.toContain("image_generation");
+  }
+});
+
+test("Codex summarizes multi-file file_change items cleanly", async () => {
+  const { request, events, usage } = cliFixture("codex");
+  const invocation = await prepareCodex(request, "", usage);
+  parseEvents(invocation,
+    {
+      type: "item.completed",
+      item: {
+        id: "patch-2", type: "file_change", status: "completed",
+        changes: [{ path: "a.ts", kind: "update" }, { path: "b.ts", kind: "update" }],
+      },
+    },
+    {
+      type: "item.completed",
+      item: {
+        id: "patch-4", type: "file_change", status: "completed",
+        changes: [
+          { path: "a.ts", kind: "update" }, { path: "b.ts", kind: "update" },
+          { path: "c.ts", kind: "create" }, { path: "d.ts", kind: "delete" },
+        ],
+      },
+    },
+  );
+  expect(events.map(({ meta }) => meta)).toMatchObject([
+    { id: "patch-2", name: "file_change", path: "a.ts", summary: "a.ts, b.ts" },
+    { id: "patch-4", name: "file_change", path: "a.ts", summary: "a.ts, b.ts (+2 more)" },
+  ]);
 });
 
 test("Codex keeps the original isolation flags in isolated mode and inherits user config in agent mode without a workspace", async () => {
@@ -300,7 +341,7 @@ test("Codex keeps the original isolation flags in isolated mode and inherits use
     expect(invocation.cwd).toBeUndefined();
     expect(invocation.useSingleTurnPrompt).toBe(false);
     expect(invocation.args).toEqual([
-      "--ask-for-approval", "never", "--disable", "shell_tool", "-c", "features.hooks=false",
+      "--ask-for-approval", "never", "--disable", "shell_tool", "--disable", "unified_exec", "-c", "features.hooks=false",
       "-c", "features.apps=false", "-c", "features.plugins=false", "-c", 'web_search="disabled"',
       "exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "-",
     ]);
@@ -367,9 +408,11 @@ test.each(["read-only", "agent", "isolated"] as const)("Codex MCP overrides resp
     if (accessMode === "isolated") {
       expect(overrides).toEqual([]);
     } else {
-      expect(overrides).toHaveLength(4);
+      expect(overrides).toHaveLength(5);
       expect(Bun.TOML.parse(overrides.join("\n"))).toEqual({
-        mcp_servers: Object.fromEntries(fixtureMcpServers.map(({ name, command, args }) => [name, { command, args }])),
+        mcp_servers: Object.fromEntries(fixtureMcpServers.map(({ name, command, args, env }) => [
+          name, { command, args, ...(env ? { env } : {}) },
+        ])),
       });
       expect(invocation.args.indexOf(overrides[0])).toBeLessThan(invocation.args.indexOf("exec"));
     }
@@ -469,6 +512,69 @@ test("Claude captures init and result sessions, cached usage, and distinct tool 
     ]);
     expect(usage).toEqual({ providerSessionId, model: "claude-sonnet-4-6", inputTokens: 2, cachedInputTokens: 34, outputTokens: 5 });
   });
+});
+
+test("Claude merges populated assistant tool inputs, completes user tool_result blocks, and counts cache creation tokens", async () => {
+  await withFixture(async (scratch) => {
+    const { request, events, usage } = cliFixture("claude");
+    const invocation = await prepareClaude(request, scratch, usage);
+    parseEvents(invocation,
+      { type: "stream_event", event: { type: "content_block_start", content_block: { type: "tool_use", id: "tool_1", name: "Read", input: {} } } },
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "tool_1", name: "Read", input: { file_path: "src/app.ts", description: "Read app" } }] } },
+      { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tool_1", content: "const ok = true;", is_error: false }] } },
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "tool_2", name: "Bash", input: { command: "false" } }] } },
+      { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tool_2", content: [{ type: "text", text: "Exit code 1" }], is_error: true }] } },
+      { type: "result", subtype: "success", result: "Done", usage: { input_tokens: 10, cache_creation_input_tokens: 120, cache_read_input_tokens: 50, output_tokens: 8 } },
+    );
+    expect(events).toMatchObject([
+      { type: "tool", meta: { id: "tool_1", name: "Read", kind: "read", status: "running", path: undefined } },
+      { type: "tool", meta: { id: "tool_1", name: "Read", kind: "read", status: "running", path: "src/app.ts", summary: "Read app" } },
+      { type: "tool", meta: { id: "tool_1", name: "Read", kind: "read", status: "done", path: "src/app.ts", output: "const ok = true;" } },
+      { type: "tool", meta: { id: "tool_2", name: "Bash", kind: "shell", status: "running", command: "false" } },
+      { type: "tool", meta: { id: "tool_2", name: "Bash", kind: "shell", status: "error", command: "false", output: "Exit code 1" } },
+      { type: "text", text: "Done" },
+    ]);
+    expect(usage).toEqual({ inputTokens: 130, cachedInputTokens: 50, outputTokens: 8 });
+  });
+});
+
+test("Gemini CLI stream-json parser captures init session_id and tool_use/tool_result lifecycle", async () => {
+  await withFixture(async (scratch) => {
+    const { request, events, usage } = cliFixture("gemini", { accessMode: "read-only", workspacePath });
+    const invocation = await prepareGeminiCli(request, scratch, usage);
+    const complete = parseEvents(invocation,
+      { type: "init", session_id: "gem-sess-1", model: "gemini-3.8-flash" },
+      { type: "tool_use", tool_id: "t1", tool_name: "read_file", parameters: { file_path: "README.md" } },
+      { type: "tool_result", tool_id: "t1", status: "success", output: "# Hello" },
+      { type: "message", role: "assistant", content: "Read it.", delta: true },
+      { type: "result", status: "success", stats: { input_tokens: 12, output_tokens: 4 } },
+    );
+    expect(complete).toEqual([false, false, false, false, true]);
+    expect(usage).toEqual({ providerSessionId: "gem-sess-1", model: "gemini-3.8-flash", inputTokens: 12, outputTokens: 4 });
+    expect(events).toMatchObject([
+      { type: "tool", meta: { id: "t1", name: "read_file", kind: "read", status: "running", path: "README.md" } },
+      { type: "tool", meta: { id: "t1", name: "read_file", kind: "read", status: "done", path: "README.md", output: "# Hello" } },
+      { type: "text", text: "Read it." },
+    ]);
+  });
+});
+
+test("OpenCode JSON parser captures sessionID, tool events, and cached read tokens", async () => {
+  const { request, events, usage } = cliFixture("opencode", { accessMode: "read-only", workspacePath });
+  const invocation = await prepareOpenCode(request, "/fixture/scratch", usage);
+  parseEvents(invocation,
+    { type: "step_start", sessionID: "ses_abc123" },
+    { type: "tool_use", part: { callID: "c1", tool: "read", state: { status: "running", input: { file_path: "a.ts" } } } },
+    { type: "tool_use", part: { callID: "c1", tool: "read", state: { status: "completed", title: "Read a.ts", output: "export {}" } } },
+    { type: "text", part: { text: "Done" } },
+    { type: "step_finish", part: { tokens: { input: 10, output: 4, cache: { read: 6 } } } },
+  );
+  expect(usage).toEqual({ providerSessionId: "ses_abc123", inputTokens: 10, outputTokens: 4, cachedInputTokens: 6 });
+  expect(events).toMatchObject([
+    { type: "tool", meta: { id: "c1", name: "read", kind: "read", status: "running", path: "a.ts" } },
+    { type: "tool", meta: { id: "c1", name: "read", kind: "read", status: "done", path: "a.ts", summary: "Read a.ts", output: "export {}" } },
+    { type: "text", text: "Done" },
+  ]);
 });
 
 const geminiModes = [

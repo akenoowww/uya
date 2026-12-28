@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Group, Loader, Modal, Text } from "@mantine/core";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { errorMessage } from "./bridge";
-import { hasPendingEditorSaves, hasUnsavedEditorDrafts } from "./editorDrafts";
+import { reviewExit, updateBlocker } from "./exitReview";
+import { useTopModal } from "./workbenchContext";
 import type { WorkbenchStore } from "./workbenchStore";
 
 const checkInterval = 60 * 60 * 1_000;
@@ -70,20 +71,14 @@ export function useAppUpdate(store: WorkbenchStore, reconnect: () => void) {
 
   async function restart(allowTerminalShutdown = false) {
     if (!pendingVersion || installing.current) return;
-    const state = store.getState();
-    if (hasPendingEditorSaves(state.editorDrafts) || hasUnsavedEditorDrafts(state.editorDrafts)) {
-      setNotice({ kind: "blocked", message: "Save your open files before restarting Uya." });
-      return;
-    }
-    if (state.choosingProject || state.submitting || state.submittingPanes.length > 0
-      || state.history.some((run) => run.status === "running")
-      || Object.values(state.details).some(({ run }) => run.status === "running")) {
-      setNotice({ kind: "blocked", message: "Wait for your current work to finish before restarting Uya." });
-      return;
-    }
     installing.current = true;
     setNotice({ kind: "installing" });
     try {
+      const message = updateBlocker(await reviewExit(store));
+      if (message) {
+        setNotice({ kind: "blocked", message });
+        return;
+      }
       const result = await invoke<"terminals-open" | null>("install_app_update", {
         version: pendingVersion, allowTerminalShutdown,
       });
@@ -100,6 +95,7 @@ export function useAppUpdate(store: WorkbenchStore, reconnect: () => void) {
     version: app?.version,
     enabled: app?.enabled ?? false,
     pendingVersion,
+    installing,
     notice,
     checkForUpdates,
     restart,
@@ -111,14 +107,15 @@ export function AppUpdateDialog({ update }: { update: ReturnType<typeof useAppUp
   const { notice, version, pendingVersion, dismiss, restart } = update;
   const kind = notice?.kind;
   const locked = kind === "installing";
+  useTopModal(Boolean(kind));
 
   let message: string | undefined;
   switch (kind) {
-    case "checking": message = "Checking for updates…"; break;
-    case "up-to-date": message = `Uya ${version} is up to date.`; break;
-    case "ready": message = `Uya ${pendingVersion} is ready to install.`; break;
-    case "installing": message = "Installing the update. Uya will restart."; break;
-    case "terminals-open": message = "Restarting Uya will end your open terminal sessions."; break;
+    case "checking": message = "Проверка обновлений…"; break;
+    case "up-to-date": message = `Установлена актуальная версия Uya ${version}.`; break;
+    case "ready": message = `Доступна версия Uya ${pendingVersion} — готова к установке.`; break;
+    case "installing": message = "Установка обновления. Uya перезапустится автоматически."; break;
+    case "terminals-open": message = "Перезапуск Uya завершит открытые сессии терминала. Продолжить?"; break;
     case "blocked":
     case "error": message = notice?.message; break;
   }
@@ -127,24 +124,26 @@ export function AppUpdateDialog({ update }: { update: ReturnType<typeof useAppUp
     <Modal
       opened={Boolean(kind)}
       onClose={() => { if (!locked) dismiss(); }}
-      title="Uya updates"
+      title="Обновления Uya"
       size="sm"
+      zIndex={450}
       closeOnClickOutside={!locked}
       closeOnEscape={!locked}
       withCloseButton={!locked}
+      closeButtonProps={{ "aria-label": "Закрыть" }}
     >
-      <Group gap="xs" align="center" mb="md" role="status">
-        {(kind === "checking" || kind === "installing") && <Loader size="xs" color="brand" />}
+      <Group gap="xs" align="center" wrap="nowrap" mb="md" role="status">
+        {(kind === "checking" || kind === "installing") && <Loader size="xs" />}
         <Text size="sm" c="dimmed">{message}</Text>
       </Group>
       {!locked && (
         <Group justify="flex-end" gap="xs">
           <Button variant="default" size="xs" onClick={dismiss} autoFocus={kind === "terminals-open"}>
-            {kind === "ready" || kind === "terminals-open" ? "Later" : "Close"}
+            {kind === "ready" || kind === "terminals-open" ? "Позже" : "Закрыть"}
           </Button>
           {(kind === "ready" || kind === "terminals-open") && (
-            <Button size="xs" color="brand" onClick={() => void restart(kind === "terminals-open")}>
-              Restart to Update
+            <Button size="xs" color="ink" onClick={() => void restart(kind === "terminals-open")}>
+              Перезапустить для обновления
             </Button>
           )}
         </Group>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Uya uses the microphone when you start dictating a chat message.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Uya uses speech recognition to turn your dictation into an editable draft. Your system may send audio to Apple for recognition.</string>
+</dict>
+</plist>

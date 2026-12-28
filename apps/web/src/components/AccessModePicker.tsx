@@ -3,10 +3,10 @@ import { Check, Eye, Lock, Wrench } from "@phosphor-icons/react";
 import type { ExecutionMode, Provider } from "@ide/protocol";
 import { resolveAccessMode } from "../workbenchStore";
 
-export const AGENT_ACCESS_META: Readonly<Record<ExecutionMode, { label: string; desc: string }>> = {
-  isolated: { label: "Изолированно", desc: "Без рабочей папки проекта. Можно приложить контекст." },
-  "read-only": { label: "Только чтение", desc: "Читать и искать файлы проекта без правок." },
-  agent: { label: "Агент", desc: "Разрешить поддерживаемые моделью правки и инструменты." },
+export const AGENT_ACCESS_META: Readonly<Record<ExecutionMode, { label: string; short: string; desc: string }>> = {
+  isolated: { label: "Изолированно", short: "Изолир.", desc: "Без рабочей папки проекта. Можно приложить контекст." },
+  "read-only": { label: "Только чтение", short: "Чтение", desc: "Читать и искать файлы проекта без правок." },
+  agent: { label: "Агент", short: "Агент", desc: "Разрешить поддерживаемые моделью правки и инструменты." },
 };
 
 export const ACCESS_MODE_META: Readonly<Record<ExecutionMode, { label: string; short: string; hint: string }>> = {
@@ -24,9 +24,9 @@ export function parseAccessModeArg(raw: string): ExecutionMode | undefined {
 }
 
 function ModeIcon({ mode, size = 12 }: { mode: ExecutionMode; size?: number }) {
-  if (mode === "agent") return <Wrench size={size} weight="duotone" color="var(--accent)" aria-hidden="true" />;
-  if (mode === "read-only") return <Eye size={size} weight="duotone" color="var(--positive)" aria-hidden="true" />;
-  return <Lock size={size} weight="duotone" color="var(--muted)" aria-hidden="true" />;
+  if (mode === "agent") return <Wrench size={size} weight="duotone" color="var(--uya-accent)" aria-hidden="true" />;
+  if (mode === "read-only") return <Eye size={size} weight="duotone" color="var(--uya-positive)" aria-hidden="true" />;
+  return <Lock size={size} weight="duotone" color="var(--uya-text-muted)" aria-hidden="true" />;
 }
 
 const ALL_MODES: readonly ExecutionMode[] = ["isolated", "read-only", "agent"];
@@ -86,7 +86,7 @@ export function AccessModePicker({
 
       <Combobox.Dropdown>
         <Combobox.Header>
-          <Text size="10px" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.05em" }}>
+          <Text size="xs" fw={600} tt="uppercase" c="dimmed" style={{ letterSpacing: "0.05em" }}>
             Режим доступа
           </Text>
         </Combobox.Header>
@@ -104,12 +104,12 @@ export function AccessModePicker({
                     <Group gap={6} wrap="nowrap">
                       <Text size="xs" fw={selected ? 650 : 500}>{info.label}</Text>
                       {!modeSupported && mode !== "isolated" && (
-                        <Text size="11px" c="dimmed">(недоступно)</Text>
+                        <Text size="xs" c="dimmed">(недоступно)</Text>
                       )}
                     </Group>
-                    <Text size="11px" c="dimmed" lh={1.4}>{info.hint}</Text>
+                    <Text size="xs" c="dimmed" lh={1.4}>{info.hint}</Text>
                   </div>
-                  {selected && <Check size={12} weight="bold" color="var(--accent)" aria-hidden="true" />}
+                  {selected && <Check size={12} weight="bold" color="var(--uya-accent)" aria-hidden="true" />}
                 </Group>
               </Combobox.Option>
             );

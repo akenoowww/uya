@@ -3,6 +3,7 @@ import { ArrowClockwise, ArrowLeft, ArrowRight, Code, FileCode, MagnifyingGlass,
 import type { InspectorGraph, InspectorNode } from "@ide/protocol";
 import { errorMessage } from "../bridge";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
+import { isImeComposing } from "../workbenchStore";
 import "./inspector.css";
 
 const filename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -38,9 +39,9 @@ function Connections({ incoming, items, select }: {
       </div>
       <div className="inspect-pager" role="group" aria-label={incoming ? "Страницы зависимых файлов" : "Страницы импортов"}>
         {items.length > count && <>
-          <button type="button" title="Предыдущая страница" disabled={!page} onClick={() => setPage(page - 1)}><ArrowLeft /></button>
+          <button type="button" title="Предыдущая страница" aria-label="Предыдущая страница" disabled={!page} onClick={() => setPage(page - 1)}><ArrowLeft aria-hidden="true" /></button>
           <span aria-live="polite">{page + 1} / {Math.ceil(items.length / count)}</span>
-          <button type="button" title="Следующая страница" disabled={(page + 1) * count >= items.length} onClick={() => setPage(page + 1)}><ArrowRight /></button>
+          <button type="button" title="Следующая страница" aria-label="Следующая страница" disabled={(page + 1) * count >= items.length} onClick={() => setPage(page + 1)}><ArrowRight aria-hidden="true" /></button>
         </>}
       </div>
     </section>
@@ -119,7 +120,7 @@ function MapPanel({ root, onClose }: { root: string; onClose: () => void }) {
         <button type="button" disabled={!trail.length} onClick={() => setTrail(trail.slice(0, -1))} title="Назад по карте">
           <ArrowLeft size={16} /> Назад
         </button>
-        <button type="button" title="Обновить карту" disabled={loading} onClick={() => setRefresh(refresh + 1)}><ArrowClockwise size={16} /></button>
+        <button type="button" title="Обновить карту" aria-label="Обновить карту" disabled={loading} onClick={() => setRefresh(refresh + 1)}><ArrowClockwise size={16} aria-hidden="true" /></button>
       </header>
       {error && <p className="inspect-error" role="alert">{error}</p>}
       {!current && !error && <div className="inspect-empty">
@@ -132,7 +133,7 @@ function MapPanel({ root, onClose }: { root: string; onClose: () => void }) {
           <label className="inspect-search"><MagnifyingGlass size={16} />
             <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
               placeholder="Поиск файла" aria-label="Поиск файла" onKeyDown={(e) => {
-                if (e.key === "Enter" && results.length) select(results[0]);
+                if (e.key === "Enter" && !isImeComposing(e) && results.length) select(results[0]);
               }} />
           </label>
           <div className="inspect-filelist" role="group" aria-label="Файлы проекта">

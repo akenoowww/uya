@@ -61,6 +61,11 @@ jobs:
       - name: Build web frontend
         run: bun run web:build
 
+      - name: Exercise the workbench and core in WebKit
+        run: |
+          bunx playwright install webkit
+          bun run test:ui --project=webkit
+
       - name: Run Rust tests
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked
@@ -124,8 +129,19 @@ jobs:
           apps/web/src/runStreams.test.ts
           apps/web/src/workbenchStore.test.ts
 
+      - name: Verify file recovery and loopback transports
+        run: |
+          bun test packages/core/src/workspace.test.ts -t "multi-file patches"
+          bun run core:smoke
+          bun run core:loopback-smoke
+
       - name: Build web frontend
         run: bun run web:build
+
+      - name: Exercise the workbench and core in Chromium
+        run: |
+          bunx playwright install chromium --only-shell
+          bun run test:ui --project=chromium
 
       - name: Build Windows sidecar binary
         run: bun --no-env-file run apps/desktop/scripts/build-core.ts

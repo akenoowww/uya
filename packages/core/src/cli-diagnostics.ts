@@ -1,13 +1,15 @@
 const CAPTURE_CHARS = 8 * 1024;
 
 const cliFlags = [
-  "--acp", "--agent", "--allowed-mcp-server-names", "--approval-mode", "--ask-for-approval", "--disable",
+  "--acp", "--add-dir", "--agent", "--allowed-mcp-server-names", "--allowedTools", "--approval-mode", "--ask-for-approval", "--disable",
   "--disable-slash-commands", "--disable-telemetry", "--disallowedTools",
-  "--effort", "--ephemeral", "--extensions", "--format", "--ignore-rules", "--ignore-user-config", "--include-partial-messages",
+  "--effort", "--enable", "--ephemeral", "--extensions", "--file", "--format", "--ignore-rules", "--ignore-user-config",
+  "--include-directories", "--include-partial-messages",
   "--input-format", "--json", "--max-tool-calls", "--mcp-config", "--mode", "--model",
-  "--no-chrome", "--no-interactive", "--no-session-persistence", "--output-format", "--policy", "--print", "--pure", "--safe-mode",
+  "--no-chrome", "--no-interactive", "--no-session-persistence", "--output-format", "--permission-mode", "--policy", "--print",
+  "--pure", "--resume", "--safe-mode",
   "--sandbox", "--setting-sources", "--settings", "--skip-git-repo-check",
-  "--strict-mcp-config", "--thinking", "--tools", "--variant", "--verbose",
+  "--strict-mcp-config", "--thinking", "--title", "--tools", "--variant", "--verbose",
 ];
 
 const diagnoses = [
@@ -27,6 +29,7 @@ const diagnoses = [
     kind: "quota",
     patterns: [
       /\b(?:insufficient[_ -]quota|quota[_ -](?:exceeded|exhausted)|payment[_ -]required|(?:usage|billing|credit) (?:limit|quota) (?:reached|exceeded))\b/i,
+      /\b(?:you['’]ve\s+)?hit\s+(?:your\s+)?(?:usage|billing|credit|plan)\s+limit\b/i,
       /\b(?:(?:http|status(?:[_ ]code)?|api error)"?[:= ]+402|credit balance is depleted)\b/i,
       /\b(?:quota|credits?) (?:has been |have been )?(?:exceeded|exhausted)\b/i,
       /\b(?:exceeded|exhausted) (?:your |the )?(?:current )?(?:quota|credits?)\b/i,
@@ -93,6 +96,11 @@ export interface CliDiagnostic {
   message: string;
 }
 
+function extractSafeResetHint(plain: string): string | undefined {
+  const match = /\b(?:try again|resets?)\s+(?:at|in|on|after)\s+((?:\d{1,2}:\d{2}(?:\s*[AP]M)?(?:\s*(?:UTC|GMT|[A-Z]{2,4}))?|\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?(?:\s+(?:at\s+)?\d{1,2}:\d{2}(?:\s*[AP]M)?(?:\s*(?:UTC|GMT|[A-Z]{2,4}))?)?|\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)(?:\s+\d+\s*(?:minutes?|mins?|seconds?|secs?))?))/i.exec(plain);
+  return match?.[1]?.replace(/\s+/g, " ").trim();
+}
+
 function classify(text: string, args: readonly string[]): CliDiagnostic | undefined {
   const plain = text.replace(/\u001b\[[\d;]*m/g, "");
   const option = /\b(?:unknown|unexpected|unrecognized|unsupported|invalid) (?:options?|arguments?|flags?)[ \t]*:?[ \t]*[`'"“‘]?(--?[\w][\w-]*|[\w][\w-]*)(?=[\s`'"”’=:,]|$)/i.exec(plain)?.[1];
@@ -106,7 +114,14 @@ function classify(text: string, args: readonly string[]): CliDiagnostic | undefi
     };
   }
   const diagnostic = diagnoses.find(({ patterns }) => patterns.some((pattern) => pattern.test(plain)));
-  return diagnostic && { kind: diagnostic.kind, message: diagnostic.message };
+  if (!diagnostic) return undefined;
+  if (diagnostic.kind === "quota" || diagnostic.kind === "rate-limit") {
+    const hint = extractSafeResetHint(plain);
+    if (hint) {
+      return { kind: diagnostic.kind, message: `${diagnostic.message} Reset: ${hint}.` };
+    }
+  }
+  return { kind: diagnostic.kind, message: diagnostic.message };
 }
 
 export function classifyCliDiagnostic(text: string, args: readonly string[] = []): CliDiagnostic | undefined {

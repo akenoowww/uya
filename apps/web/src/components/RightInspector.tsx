@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
 import { ActionIcon, Button, Group, Loader, NavLink, ScrollArea, Stack, Text } from "@mantine/core";
-import { useClipboard } from "@mantine/hooks";
+import { useClipboard, useMediaQuery } from "@mantine/hooks";
 import {
   ArrowsInSimple, ArrowsOutSimple, Check, Copy, FileCode, FilePdf, Files,
   FolderOpen, GitBranch, GitDiff, Image, MagnifyingGlass, PencilSimple, Plus,
@@ -19,9 +19,10 @@ import { EFFORT_META } from "./EffortPicker";
 import { MarkdownView } from "./MarkdownView";
 import { ProviderIcon } from "./ProviderIcon";
 import { HintTooltip } from "./Tooltip";
+import { formatDurationCompact, formatRelativeAge } from "../formatters";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
-  conversationKey, formatDurationCompact, formatRelativeAge, isSubagentRunForConversation,
+  conversationKey, isImeComposing, isSubagentRunForConversation,
   shortModelName, unavailable, workspaceLabel,
 } from "../workbenchStore";
 import type { RightPanelView, WorkspaceTerminalSession } from "../workbenchStore";
@@ -229,6 +230,22 @@ function SubagentTranscriptView({
   onJumpToCall: (callId: string) => void;
 }) {
   const clipboard = useClipboard({ timeout: 1500 });
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
+
+  function copyRound(callId: string, text: string) {
+    clipboard.copy(text);
+    setCopiedId(callId);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedId(null);
+      copyTimerRef.current = null;
+    }, 1500);
+  }
 
   if (!group) {
     return (
@@ -256,7 +273,7 @@ function SubagentTranscriptView({
           <div className="subagent-meta-strip">
             <Group gap={8} wrap="nowrap" miw={0}>
               <ProviderIcon providerId={group.providerId} size={16} framed={false} />
-              <Text size="sm" fw={550} c="var(--uya-text-primary)" truncate="end">
+              <Text size="sm" fw={600} c="var(--uya-text-primary)" truncate="end">
                 {group.title}
               </Text>
               {group.status === "running" && <Loader size={11} />}
@@ -318,7 +335,7 @@ function SubagentTranscriptView({
                     <Stack gap={16} mt={10}>
                       {call.critiques.map((c, ci) => (
                         <div key={`${c.reviewer}-${ci}`} className="redteam-lens-block">
-                          <Text size="13px" fw={580} c="var(--uya-text-secondary)" mb={6}>{c.reviewer} · {c.lens}</Text>
+                          <Text size="13px" fw={600} c="var(--uya-text-secondary)" mb={6}>{c.reviewer} · {c.lens}</Text>
                           <div className="subagent-prose-body">
                             <MarkdownView
                               text={c.findings}
@@ -338,10 +355,10 @@ function SubagentTranscriptView({
                       {childReply && (
                         <Button
                           size="compact-xs" variant="subtle" color="gray"
-                          leftSection={clipboard.copied ? <Check size={13} /> : <Copy size={13} />}
-                          onClick={() => clipboard.copy(childReply)}
+                          leftSection={copiedId === call.id ? <Check size={13} /> : <Copy size={13} />}
+                          onClick={() => copyRound(call.id, childReply)}
                         >
-                          {clipboard.copied ? "Скопировано" : "Копировать"}
+                          {copiedId === call.id ? "Скопировано" : "Копировать"}
                         </Button>
                       )}
                       <Button size="compact-xs" variant="subtle" color="gray" onClick={() => onJumpToCall(call.id)}>
@@ -374,8 +391,11 @@ export function RightInspector() {
   const [matchedFiles, setMatchedFiles] = useState<string[]>([]);
   const widthRef = useRef(panelWidth);
   const dragging = useRef(false);
+  const wasPaneVisibleRef = useRef(false);
   const launcherSearchRef = useRef<HTMLInputElement>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
+  const panelIdBase = useId();
+  const isOverlayDrawer = Boolean(useMediaQuery("(max-width: 960px)"));
 
   const {
     workspace, bridge, rpc, gitChanges, projectRules, contextPaths, attachments,
@@ -421,6 +441,44 @@ export function RightInspector() {
 
   const paneVisible = rightPanelOpen || terminalOpen;
   const root = workspace?.path ?? null;
+
+  // Auto-collapse left sidebar when opening right inspector on narrow viewports or resizing narrow while open.
+  useEffect(() => {
+    const justOpened = paneVisible && !wasPaneVisibleRef.current;
+    wasPaneVisibleRef.current = paneVisible;
+    if (!paneVisible || typeof window === "undefined") return;
+    const collapseIfNarrow = () => {
+      const isNarrow = typeof window.matchMedia === "function"
+        ? window.matchMedia("(max-width: 1120px)").matches
+        : window.innerWidth <= 1120;
+      if (isNarrow && store.getState().leftSidebarOpen) {
+        store.setState({ leftSidebarOpen: false });
+      }
+    };
+    if (justOpened) collapseIfNarrow();
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(max-width: 1120px)");
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches && store.getState().leftSidebarOpen) {
+        store.setState({ leftSidebarOpen: false });
+      }
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, [paneVisible, store]);
+
+  // Dismiss overlay drawer cleanly with Escape on narrow viewports.
+  useEffect(() => {
+    if (!isOverlayDrawer || !paneVisible) return;
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (store.getState().topModalCount > 0) return;
+      event.preventDefault();
+      closeRightSidePane();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOverlayDrawer, paneVisible, store, closeRightSidePane]);
 
   const onConsumedCommand = useCallback((nonce: number) => {
     if (store.getState().pendingTerminalCommand?.nonce === nonce) {
@@ -736,7 +794,7 @@ export function RightInspector() {
           icon: <FileCode size={13} aria-hidden="true" />,
         },
         diff: {
-          label: inspectorDiffTarget ? workspaceLabel(inspectorDiffTarget.path) : "Diff",
+          label: inspectorDiffTarget ? workspaceLabel(inspectorDiffTarget.path) : "Изменения",
           title: inspectorDiffTarget ? `Изменения · ${inspectorDiffTarget.path}` : "Изменения",
           icon: <GitDiff size={13} aria-hidden="true" />,
         },
@@ -795,6 +853,19 @@ export function RightInspector() {
   ]);
 
   const activeTabKey = unifiedTabs.find((t) => t.active)?.key ?? null;
+  const tabDomId = useCallback(
+    (key: string) => `${panelIdBase}-tab-${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
+    [panelIdBase],
+  );
+  const panelDomId = useCallback(
+    (key: string) => `${panelIdBase}-panel-${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
+    [panelIdBase],
+  );
+  const activeNonTerminalKey = !terminalOpen ? (activeTabKey ?? "launcher") : null;
+  const inactiveNonTerminalTabs = useMemo(
+    () => unifiedTabs.filter((tab) => !tab.key.startsWith("term:") && tab.key !== activeNonTerminalKey),
+    [unifiedTabs, activeNonTerminalKey],
+  );
 
   useEffect(() => {
     if (!activeTabKey || !tabListRef.current) return;
@@ -862,12 +933,21 @@ export function RightInspector() {
   }
 
   return (
-    <aside
-      className={`right-panel-slot${rightPanelWide ? " wide" : ""}`}
-      style={{ flexBasis: computedBasis }}
-      hidden={!paneVisible}
-      aria-label="Боковая панель рабочей области"
-    >
+    <>
+      {isOverlayDrawer && paneVisible && (
+        <div
+          className="right-panel-backdrop"
+          aria-hidden="true"
+          onClick={closeRightSidePane}
+        />
+      )}
+      <aside
+        className={`right-panel-slot${rightPanelWide ? " wide" : ""}`}
+        style={{ "--right-panel-width": computedBasis } as CSSProperties}
+        data-overlay={isOverlayDrawer || undefined}
+        hidden={!paneVisible}
+        aria-label="Инспектор проекта"
+      >
       <div
         className="right-panel-resizer"
         role="separator"
@@ -898,7 +978,7 @@ export function RightInspector() {
             ref={tabListRef}
             className="side-pane-tablist"
             role="tablist"
-            aria-label="Вкладки боковой панели"
+            aria-label="Вкладки инспектора"
             onKeyDown={onTabKeyDown}
           >
             {unifiedTabs.map((tab) => (
@@ -909,9 +989,11 @@ export function RightInspector() {
               >
                 <button
                   type="button"
+                  id={tabDomId(tab.key)}
                   role="tab"
                   className="side-pane-tab-btn"
                   aria-selected={tab.active}
+                  aria-controls={panelDomId(tab.key)}
                   tabIndex={tab.active ? 0 : -1}
                   title={tab.title}
                   onClick={tab.onSelect}
@@ -936,7 +1018,7 @@ export function RightInspector() {
 
           <HintTooltip label="Новая вкладка">
             <ActionIcon
-              size={26}
+              size={28}
               variant="subtle"
               color="gray"
               className="quiet-icon-btn side-pane-add-btn"
@@ -952,7 +1034,7 @@ export function RightInspector() {
           <Group gap={2} wrap="nowrap" className="right-tabs-controls">
             <HintTooltip label={rightPanelWide ? "Обычная ширина" : "Развернуть шире"}>
               <ActionIcon
-                size={26}
+                size={28}
                 variant="subtle"
                 color="gray"
                 className="quiet-icon-btn right-panel-width-toggle"
@@ -963,13 +1045,13 @@ export function RightInspector() {
                 {rightPanelWide ? <ArrowsInSimple size={14} aria-hidden="true" /> : <ArrowsOutSimple size={14} aria-hidden="true" />}
               </ActionIcon>
             </HintTooltip>
-            <HintTooltip label="Скрыть боковую панель">
+            <HintTooltip label="Скрыть инспектор проекта">
               <ActionIcon
-                size={26}
+                size={28}
                 variant="subtle"
                 color="gray"
                 className="quiet-icon-btn"
-                aria-label="Скрыть боковую панель"
+                aria-label="Скрыть инспектор проекта"
                 onClick={closeRightSidePane}
               >
                 <SidebarSimple size={15} style={{ transform: "scaleX(-1)" }} aria-hidden="true" />
@@ -981,8 +1063,16 @@ export function RightInspector() {
         <div className="right-pane-body">
           {terminalSessions.map((session) => {
             const isActiveTerminal = terminalOpen && session.id === activeTerminalSessionId;
+            const termKey = `term:${session.id}`;
             return (
-              <div className="agent-terminal-body" hidden={!isActiveTerminal} key={session.id}>
+              <div
+                id={panelDomId(termKey)}
+                role="tabpanel"
+                aria-labelledby={tabDomId(termKey)}
+                className="agent-terminal-body"
+                hidden={!isActiveTerminal}
+                key={session.id}
+              >
                 <TerminalPanel
                   bridge={bridge}
                   cwd={session.cwd}
@@ -999,8 +1089,24 @@ export function RightInspector() {
             );
           })}
 
-          {!terminalOpen && (
-            rightPanelView === "subagents" ? (
+          {inactiveNonTerminalTabs.map((tab) => (
+            <div
+              key={`panel:${tab.key}`}
+              id={panelDomId(tab.key)}
+              role="tabpanel"
+              aria-labelledby={tabDomId(tab.key)}
+              hidden
+            />
+          ))}
+
+          {!terminalOpen && activeNonTerminalKey && (
+            <div
+              id={panelDomId(activeNonTerminalKey)}
+              role="tabpanel"
+              aria-labelledby={tabDomId(activeNonTerminalKey)}
+              className="right-tabpanel-host"
+            >
+            {rightPanelView === "subagents" ? (
               <ScrollArea className="right-overview-scroll" type="auto">
                 <div className="subagents-list-canvas">
                   {subagentGroups.length === 0 && (
@@ -1070,6 +1176,7 @@ export function RightInspector() {
                   root={root}
                   api={rpc}
                   target={inspectorDiffTarget}
+                  drafts={editorDrafts}
                   refreshKey={refreshKey}
                   onApplied={() => {
                     store.setState((state) => ({ refreshKey: state.refreshKey + 1 }));
@@ -1132,6 +1239,9 @@ export function RightInspector() {
                       className="side-launcher-search-input"
                       value={launcherQuery}
                       onChange={(event) => setLauncherQuery(event.currentTarget.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && isImeComposing(event)) event.preventDefault();
+                      }}
                       placeholder={workspace ? "Поиск файлов или по коду…" : "Откройте папку проекта для поиска…"}
                       aria-label="Поиск файлов или по коду"
                       spellCheck={false}
@@ -1411,10 +1521,12 @@ export function RightInspector() {
                   )}
                 </div>
               </ScrollArea>
-            )
+            )}
+            </div>
           )}
         </div>
       </div>
     </aside>
+    </>
   );
 }

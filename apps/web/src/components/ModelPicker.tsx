@@ -22,14 +22,35 @@ export function ModelPicker(props: Props) {
   return <ModelCombobox {...props} />;
 }
 
-function AntigravitySplitModelPicker({ paneId, provider, configuredModel, onChange }: Props & { provider: Provider }) {
+function AntigravitySplitModelPicker({ paneId, provider, configuredModel, onChange, onRefresh }: Props & { provider: Provider }) {
   const [opened, setOpened] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const model = resolveModel(provider, configuredModel);
-  const label = shortModelName(model ?? provider.defaultModel) || provider.name;
+  const label = model
+    ? shortModelName(model)
+    : provider.defaultModel
+      ? `Авто (${shortModelName(provider.defaultModel)})`
+      : "Авто";
+
+  async function handleRefresh() {
+    if (!onRefresh || refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   return (
-    <Popover opened={opened} onChange={setOpened} position="bottom-start" width="min(44rem, calc(100vw - 20px))"
-      trapFocus returnFocus withinPortal
+    <Popover
+      opened={opened}
+      onChange={setOpened}
+      position="bottom-start"
+      width="min(52rem, calc(100vw - 20px))"
+      trapFocus
+      returnFocus
+      withinPortal
     >
       <Popover.Target>
         <InputBase
@@ -40,7 +61,7 @@ function AntigravitySplitModelPicker({ paneId, provider, configuredModel, onChan
           className="mantine-model-trigger"
           data-model-trigger={paneId}
           aria-label={`Модель · ${model ?? label}`}
-          title={model ?? label}
+          title={model ?? `Авто (по умолчанию${provider.defaultModel ? `: ${provider.defaultModel}` : ""})`}
           rightSection={<Combobox.Chevron size="xs" />}
           rightSectionWidth={20}
           onClick={() => setOpened(!opened)}
@@ -48,14 +69,21 @@ function AntigravitySplitModelPicker({ paneId, provider, configuredModel, onChan
           <span className="model-trigger-label">{label}</span>
         </InputBase>
       </Popover.Target>
-      <Popover.Dropdown aria-label="Модели Antigravity">
+      <Popover.Dropdown
+        aria-label="Модели Antigravity"
+        style={{ maxHeight: "min(78vh, 36rem)", overflowY: "auto" }}
+      >
         <AntigravityModelTable
           models={provider.models ?? []}
           selectedModel={model}
+          defaultModel={provider.defaultModel}
+          unlistedConfiguredModel={provider.unlistedConfiguredModel}
           onSelect={(nextModel) => {
             onChange(nextModel);
             setOpened(false);
           }}
+          onRefresh={onRefresh ? handleRefresh : undefined}
+          refreshing={refreshing}
         />
       </Popover.Dropdown>
     </Popover>
@@ -101,7 +129,7 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
     ? shortModelName(activeModel)
     : provider.defaultModel
       ? `Авто (${shortModelName(provider.defaultModel)})`
-      : "По умолчанию";
+      : "Авто";
 
   function handleSelect(val: string) {
     onChange(val === DEFAULT_VALUE ? undefined : val.slice("model:".length));
@@ -126,7 +154,7 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
           className="mantine-model-trigger"
           data-model-trigger={paneId}
           aria-label={`Модель · ${activeModel ?? label}`}
-          title={activeModel ?? `Модель по умолчанию${provider.defaultModel ? ` (${provider.defaultModel})` : ""}`}
+          title={activeModel ?? `Авто (по умолчанию${provider.defaultModel ? `: ${provider.defaultModel}` : ""})`}
           rightSection={<Combobox.Chevron size="xs" />}
           rightSectionWidth={20}
           onClick={() => combobox.toggleDropdown()}
@@ -140,8 +168,8 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
           value={query}
           aria-label="Поиск моделей"
           onChange={(event) => setQuery(event.currentTarget.value)}
-          placeholder={isCli ? "Поиск или ID модели…" : "Поиск локальных моделей…"}
-          leftSection={<MagnifyingGlass size={13} />}
+          placeholder={isCli ? "Поиск или свой ID модели…" : "Поиск локальных моделей…"}
+          leftSection={<MagnifyingGlass size={13} aria-hidden="true" />}
           rightSection={onRefresh ? (
             <ActionIcon
               size="xs"
@@ -159,7 +187,7 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
                   .finally(() => setRefreshing(false));
               }}
             >
-              <ArrowClockwise size={12} />
+              <ArrowClockwise size={12} aria-hidden="true" />
             </ActionIcon>
           ) : undefined}
           rightSectionPointerEvents={onRefresh ? "all" : "none"}
@@ -171,15 +199,15 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
               <Combobox.Option value={DEFAULT_VALUE} active={!activeModel} aria-selected={!activeModel}>
                 <Group gap={7} wrap="nowrap" justify="space-between">
                   <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-                    <Sparkle size={12} weight="duotone" color="var(--accent)" />
+                    <Sparkle size={12} weight="duotone" color="var(--uya-accent)" aria-hidden="true" />
                     <div style={{ minWidth: 0 }}>
-                      <Text size="xs">По умолчанию в CLI</Text>
+                      <Text size="xs">Авто (по умолчанию)</Text>
                       {provider.defaultModel && (
-                        <Text size="11px" c="dimmed" ff="monospace" truncate="end" title={provider.defaultModel}>{provider.defaultModel}</Text>
+                        <Text size="xs" c="dimmed" ff="monospace" truncate="end" title={provider.defaultModel}>{provider.defaultModel}</Text>
                       )}
                     </div>
                   </Group>
-                  {!activeModel && <Check size={12} weight="bold" color="var(--accent)" />}
+                  {!activeModel && <Check size={12} weight="bold" color="var(--uya-accent)" aria-hidden="true" />}
                 </Group>
               </Combobox.Option>
             )}
@@ -189,8 +217,8 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
               return (
                 <Combobox.Option value={`model:${item}`} key={item} active={selected} aria-selected={selected} title={item}>
                   <Group gap={6} wrap="nowrap" justify="space-between">
-                    <Text size="11px" ff="monospace" truncate="end">{item}</Text>
-                    {selected && <Check size={12} weight="bold" color="var(--accent)" />}
+                    <Text size="xs" ff="monospace" truncate="end">{item}</Text>
+                    {selected && <Check size={12} weight="bold" color="var(--uya-accent)" aria-hidden="true" />}
                   </Group>
                 </Combobox.Option>
               );
@@ -199,8 +227,8 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
             {validCustom && (
               <Combobox.Option value={`model:${trimmedQuery}`}>
                 <Group gap={6} wrap="nowrap">
-                  <Plus size={12} weight="bold" color="var(--accent)" />
-                  <Text size="xs" c="var(--uya-accent-text)" truncate="end" title={trimmedQuery}>Использовать «{trimmedQuery}»</Text>
+                  <Plus size={12} weight="bold" color="var(--uya-accent)" aria-hidden="true" />
+                  <Text size="xs" c="var(--uya-accent-text)" truncate="end" title={trimmedQuery}>Свой ID модели: «{trimmedQuery}»</Text>
                 </Group>
               </Combobox.Option>
             )}
@@ -208,7 +236,7 @@ function ModelCombobox({ paneId, provider, configuredModel, onChange, onRefresh 
             {!filtered.length && !validCustom && (
               <Combobox.Empty>
                 {isCli && !models.length && !trimmedQuery
-                  ? "CLI не вернул модели. Введите ID или обновите список."
+                  ? "CLI не вернул модели. Введите свой ID модели или обновите список."
                   : "Модели не найдены"}
               </Combobox.Empty>
             )}

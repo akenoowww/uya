@@ -1,4 +1,5 @@
-import type { RpcCall, TextFile } from "@ide/protocol";
+import type { RpcCall, TextFile, WorkspaceEdit } from "@ide/protocol";
+import type { EditorDrafts } from "./editorDrafts";
 
 export interface PatchHunk {
   oldStart: number;
@@ -20,6 +21,47 @@ export interface MultiFilePatchEntry {
   path: string;
   diff: string;
   isNewFile?: boolean;
+}
+
+export function checkEditorDraft(drafts: EditorDrafts, root: string, path: string) {
+  const draft = drafts.get(`${root}\0${path}`);
+  if (draft && (draft.pendingSave || draft.text !== draft.baseline.text)) {
+    throw new Error(`Сначала сохраните изменения в редакторе: ${path}`);
+  }
+}
+
+export async function applySelectedFiles(
+  api: RpcCall, workspacePath: string, entries: MultiFilePatchEntry[],
+  state: {
+    completed: ReadonlySet<string>;
+    selections: ReadonlyMap<string, ReadonlySet<number>>;
+    revisions: ReadonlyMap<string, string | null>;
+    edits: ReadonlyMap<string, { text: string; rev: string | null }>;
+    drafts: EditorDrafts;
+  },
+) {
+  // Capture the user's choices before any reads. A tab may be hidden or replaced mid-request.
+  const selected = entries.flatMap(({ path, diff, isNewFile }) => {
+    const selection = state.selections.get(path);
+    if (state.completed.has(path) || selection?.size === 0) return [];
+    return [{ path, diff, isNewFile, selection: selection && new Set(selection),
+      manual: state.edits.get(path), reviewed: state.revisions.get(path) }];
+  });
+  const edits: WorkspaceEdit[] = [];
+  for (const { path, diff, isNewFile, selection, manual, reviewed } of selected) {
+    const file = await readPatchSource(api, workspacePath, path, isNewFile);
+    const revision = file?.revision ?? null;
+    if ((reviewed !== undefined && reviewed !== revision) || (manual && manual.rev !== revision)) {
+      throw new Error(`${path} изменился. Перезагрузите патч.`);
+    }
+    const applied = manual ? { ok: true as const, text: manual.text } : applyUnifiedDiff(file?.text ?? "", diff, selection);
+    if (!applied.ok) throw new Error(`${path}: ${applied.error}`);
+    edits.push({ path, text: applied.text, revision });
+  }
+  if (!edits.length) return [];
+  for (const { path } of edits) checkEditorDraft(state.drafts, workspacePath, path);
+  await api("workspace.applyEdits", { workspacePath, edits });
+  return edits.map(({ path }) => path);
 }
 
 export async function readPatchSource(

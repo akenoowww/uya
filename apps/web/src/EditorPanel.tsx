@@ -1,11 +1,13 @@
-import { ActionIcon, Button } from "@mantine/core";
+import { ActionIcon, Button, Loader } from "@mantine/core";
 import { ArrowClockwise, Code, FileCode, FloppyDisk } from "@phosphor-icons/react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
 import type { EditorSelection, RpcCall } from "@ide/protocol";
 import type { Draft, EditorDrafts } from "./editorDrafts";
 import "./editor.css";
+import { isMac } from "./shortcuts";
 import { monacoThemeName, resolveColorScheme, themeTokens } from "./theme";
+import { workspaceLabel } from "./workbenchStore";
 
 interface EditorProps {
   root: string | null;
@@ -25,6 +27,8 @@ interface OpenEditorProps extends Omit<EditorProps, "root" | "path"> {
   path: string;
 }
 
+type SavedIndicatorPhase = "idle" | "visible" | "fading";
+
 function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = false, refreshKey = 0, revealLine, revealNonce, onSelectionChange }: OpenEditorProps) {
   const modelId = useId();
   const host = useRef<HTMLDivElement>(null);
@@ -34,15 +38,29 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
   const editorInstance = useRef<editor.IStandaloneCodeEditor | null>(null);
   const publishSelection = useRef<(() => void) | null>(null);
   const save = useRef<(() => void) | null>(null);
+  const fadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savedPhase, setSavedPhase] = useState<SavedIndicatorPhase>("idle");
   const [reloading, setReloading] = useState(false);
   const [diskChanged, setDiskChanged] = useState(false);
   const [error, setError] = useState("");
   const [generation, setGeneration] = useState(0);
   const draftKey = `${root}\0${path}`;
-  const filename = path.split("/").at(-1) ?? path;
+  const filename = workspaceLabel(path);
+
+  function clearSavedTimers() {
+    if (fadeTimerRef.current !== null) {
+      clearTimeout(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+    }
+    if (hideTimerRef.current !== null) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }
 
   useLayoutEffect(() => { notifySelection.current = onSelectionChange; }, [onSelectionChange]);
   useLayoutEffect(() => {
@@ -101,6 +119,20 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
     setLoaded(false);
     setError("");
 
+    const showSavedFeedback = () => {
+      if (!current) return;
+      clearSavedTimers();
+      setSavedPhase("visible");
+      fadeTimerRef.current = setTimeout(() => {
+        fadeTimerRef.current = null;
+        if (current) setSavedPhase("fading");
+      }, 1900);
+      hideTimerRef.current = setTimeout(() => {
+        hideTimerRef.current = null;
+        if (current) setSavedPhase("idle");
+      }, 2200);
+    };
+
     void Promise.all([file, import("./editorMonaco")]).then(([file, { monaco }]) => {
       if (!current) return;
       const opened: Draft = keepDraft ? remembered : { baseline: file, text: file.text, view: remembered?.view ?? null };
@@ -113,7 +145,7 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
       const codeEditor = monaco.editor.create(container, {
         model: textModel,
         theme: monacoThemeName(resolveColorScheme()),
-        ariaLabel: `Edit ${path}`,
+        ariaLabel: `Редактирование ${path}`,
         readOnly: isReadOnly.current,
         automaticLayout: true,
         minimap: { enabled: false },
@@ -144,7 +176,12 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
 
       codeEditor.onDidChangeModelContent(() => {
         opened.text = textModel.getValue(undefined, true);
-        setDirty(opened.text !== opened.baseline.text);
+        const isDirty = opened.text !== opened.baseline.text;
+        setDirty(isDirty);
+        if (isDirty) {
+          clearSavedTimers();
+          setSavedPhase("idle");
+        }
         reportSelection();
       });
       codeEditor.onDidChangeCursorSelection(reportSelection);
@@ -162,8 +199,12 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
         opened.saveError = undefined;
         opened.pendingSave = api("workspace.write", { path, workspacePath: root, text: opened.text, revision: opened.baseline.revision }).then((saved) => {
           opened.baseline = saved;
+          if (current) {
+            setDiskChanged(false);
+            showSavedFeedback();
+          }
         }).catch((reason: unknown) => {
-          opened.saveError = reason instanceof Error ? reason.message : "Could not save this file.";
+          opened.saveError = reason instanceof Error ? reason.message : "Не удалось сохранить файл.";
         }).finally(() => {
           opened.pendingSave = undefined;
           reflectChanges();
@@ -177,11 +218,12 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
       reflectChanges();
       if (opened.pendingSave) void opened.pendingSave.then(reflectChanges);
     }).catch((reason: unknown) => {
-      if (current) setError(reason instanceof Error ? reason.message : "Could not open this file.");
+      if (current) setError(reason instanceof Error ? reason.message : "Не удалось открыть файл.");
     });
 
     return () => {
       current = false;
+      clearSavedTimers();
       save.current = null;
       editorInstance.current = null;
       publishSelection.current = null;
@@ -192,6 +234,8 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
   }, [api, draftKey, drafts, generation, modelId, path, root]);
 
   function reload() {
+    clearSavedTimers();
+    setSavedPhase("idle");
     setReloading(false);
     setDiskChanged(false);
     if (isReadOnly.current) return;
@@ -201,34 +245,76 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
   }
 
   return (
-    <section className="tool-pane editor-pane" aria-label="Code editor">
+    <section className="tool-pane editor-pane" aria-label="Редактор кода">
       <header className="tool-heading">
-        <div className="editor-filename" title={path}><FileCode size={14} weight="duotone" /><span>{filename}</span>{dirty && <span className="editor-dirty" aria-label="Unsaved changes" />}</div>
-        <div className="tool-actions">
-          <ActionIcon size="sm" onClick={() => dirty ? setReloading(true) : reload()} disabled={readOnly || saving} aria-label="Reload file from disk" title="Reload file from disk">
+        <div className="editor-filename" title={path}>
+          <FileCode size={14} weight="duotone" />
+          <span>{filename}</span>
+          {dirty && <span className="editor-dirty" aria-label="Есть несохранённые изменения" />}
+        </div>
+        <div className="tool-actions" style={{ alignItems: "center" }}>
+          {savedPhase !== "idle" && (
+            <span
+              role="status"
+              aria-live="polite"
+              className={`editor-saved-badge${savedPhase === "fading" ? " is-fading" : ""}`}
+              data-fading={savedPhase === "fading" ? "true" : undefined}
+            >
+              Сохранено ✓
+            </span>
+          )}
+          <ActionIcon
+            size="sm"
+            onClick={() => dirty ? setReloading(true) : reload()}
+            disabled={readOnly || saving}
+            aria-label="Перезагрузить с диска"
+            title="Перезагрузить с диска"
+          >
             <ArrowClockwise size={13} />
           </ActionIcon>
-          <ActionIcon size="sm" color={dirty ? "brand" : "gray"} variant={dirty ? "light" : "subtle"} onClick={() => save.current?.()} disabled={readOnly || !loaded || !dirty || saving} aria-label="Save file" title="Save file (⌘S / Ctrl+S)">
+          <ActionIcon
+            size="sm"
+            color={dirty ? "brand" : "gray"}
+            variant={dirty ? "light" : "subtle"}
+            loading={saving}
+            onClick={() => save.current?.()}
+            disabled={readOnly || !loaded || !dirty || saving}
+            aria-label="Сохранить файл"
+            title={`Сохранить файл (${isMac ? "⌘S" : "Ctrl+S"})`}
+          >
             <FloppyDisk size={14} weight="duotone" />
           </ActionIcon>
         </div>
       </header>
       {diskChanged && !reloading && (
         <div className="editor-notice" role="status">
-          <span>This file changed on disk while you have unsaved edits.</span>
-          <Button size="compact-xs" variant="subtle" color="brand" onClick={reload} disabled={readOnly || saving}>Reload from disk</Button>
-          <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setDiskChanged(false)}>Keep local</Button>
+          <span>Файл изменился на диске, пока у вас есть несохранённые правки.</span>
+          <Button size="compact-xs" variant="subtle" color="brand" onClick={reload} disabled={readOnly || saving}>
+            Перезагрузить с диска
+          </Button>
+          <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setDiskChanged(false)}>
+            Оставить локальную версию
+          </Button>
         </div>
       )}
       {reloading && (
         <div className="editor-notice" role="status">
-          <span>Discard local changes and reload this file?</span>
-          <Button size="compact-xs" variant="subtle" color="red" onClick={reload} disabled={readOnly || saving}>Discard and reload</Button>
-          <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setReloading(false)}>Keep editing</Button>
+          <span>Сбросить локальные правки и перезагрузить файл?</span>
+          <Button size="compact-xs" variant="subtle" color="red" onClick={reload} disabled={readOnly || saving}>
+            Сбросить и перезагрузить
+          </Button>
+          <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setReloading(false)}>
+            Продолжить правку
+          </Button>
         </div>
       )}
       {error && <p className="editor-inline-error" role="alert">{error}</p>}
-      {!loaded && !error && <p className="editor-note" role="status">Opening file…</p>}
+      {!loaded && !error && (
+        <div className="editor-note" role="status" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <Loader size={12} />
+          <span>Загрузка файла…</span>
+        </div>
+      )}
       <div ref={host} className={`editor-host${loaded ? " editor-host-ready" : ""}`} aria-hidden={!loaded} />
     </section>
   );
@@ -236,10 +322,15 @@ function OpenFileEditor({ root, path, api, drafts, active = true, readOnly = fal
 
 export function EditorPanel({ root, path, ...props }: EditorProps) {
   if (!root || !path) {
-    return <section className="tool-pane editor-pane" aria-label="Code editor">
-      <header className="tool-heading"><h2>Editor</h2></header>
-      <div className="editor-empty"><Code size={25} weight="duotone" aria-hidden="true" /><p>Select a file in Explorer</p></div>
-    </section>;
+    return (
+      <section className="tool-pane editor-pane" aria-label="Редактор кода">
+        <header className="tool-heading"><h2>Редактор кода</h2></header>
+        <div className="editor-empty">
+          <Code size={25} weight="duotone" aria-hidden="true" />
+          <p>Выберите файл в проводнике</p>
+        </div>
+      </section>
+    );
   }
 
   return <OpenFileEditor key={`${root}\0${path}`} root={root} path={path} {...props} />;

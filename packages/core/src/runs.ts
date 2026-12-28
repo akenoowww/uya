@@ -35,7 +35,7 @@ import {
   statWorkspaceFile, WorkspaceError, writeBinaryFile,
 } from "./workspace-files";
 import { buildWorkspaceMap } from "./workspace-map";
-import type { WorktreeArenaManager } from "./worktrees";
+import type { ArenaTaskSlot, WorktreeArenaManager } from "./worktrees";
 
 const MAX_ACTIVE_RUNS = 32;
 const TEAM_MAX_CALLS_PER_RUN = 24;
@@ -152,7 +152,7 @@ function rememberImagePath(paths: Map<string, boolean>, root: string, reported: 
 }
 
 async function workspaceImageArtifacts(
-  root: string, paths: Map<string, boolean>, startedAt: number, imageReply?: string,
+  root: string, paths: Map<string, boolean>, startedAt: number, sourceId: string, imageReply?: string,
 ): Promise<ArtifactItem[]> {
   if (imageReply !== undefined) {
     for (const match of imageReply.matchAll(/\[[^\[\]\r\n]*\]\((?:<([^>\r\n]+)>|([^\s)]+))\)/gu)) {
@@ -163,7 +163,7 @@ async function workspaceImageArtifacts(
       }
       if (paths.size >= MAX_IMAGE_PATHS) break;
     }
-    // Some Codex exec versions omit image tool events from the JSON stream.
+    // Some CLI builds omit image tool events from the JSON stream.
     const entries = await listIndexedDirectory(root, GENERATED_IMAGES_DIR).catch(() => []);
     for (const entry of entries) {
       if (entry.kind === "file") rememberImagePath(paths, root, entry.path, false);
@@ -177,7 +177,7 @@ async function workspaceImageArtifacts(
     if (!native && Math.max(stats.mtimeMs, stats.ctimeMs) < startedAt) continue;
     artifacts.push({
       id: crypto.randomUUID(), kind: "image", label: basename(path), path,
-      mimeType: inferBinaryMimeType(path), bytes: stats.size, sourceId: "codex", createdAt: Date.now(),
+      mimeType: inferBinaryMimeType(path), bytes: stats.size, sourceId, createdAt: Date.now(),
     });
     if (artifacts.length >= MAX_IMAGE_ARTIFACTS) break;
   }
@@ -330,6 +330,7 @@ export interface SynapseRuntimeDeps {
 
 export interface InternalRunOptions {
   onStarted?: (run: RunSummary) => void;
+  arenaTask?: ArenaTaskSlot;
   depth?: number;
   skipWorkspaceLock?: boolean;
   specialistDomain?: CapabilityDomain;
@@ -359,6 +360,7 @@ type ExecutionContext = {
   workingDirectory?: string;
   accessMode: ExecutionMode;
   arena?: ArenaRunScope;
+  arenaTask?: ArenaTaskSlot;
   createCheckpoint?: boolean;
   synapseEnabled?: boolean;
   orchestratorMode?: "team" | "direct";
@@ -382,6 +384,7 @@ type TeamRoomEntry = {
 
 export class Runs {
   private readonly active = new Map<string, ActiveRun>();
+  get busy() { return this.active.size > 0; }
   private readonly pendingApprovals = new Map<string, PendingApproval>();
   private readonly teamRooms = new Map<string, TeamRoomEntry[]>();
   private readonly workspaceLock = new WorkspaceTurnLock();
@@ -499,7 +502,7 @@ export class Runs {
     const contextBytes = context.reduce((size, piece) => size + Buffer.byteLength(piece.text), 0);
     if (contextBytes > MAX_CONTEXT_BYTES) throw new RpcError(-32602, "The selected context exceeds 256 KiB.");
 
-    const mapRoot = internal?.parentArena?.worktreePath ?? cwd;
+    const mapRoot = arenaScope?.worktreePath ?? cwd;
     const needsMap = !context.some((piece) => piece.path === "@workspace-map") && (
       input.includeWorkspaceMap === true
       || (accessMode === "read-only" && effectiveProviderMode(first, accessMode) === "isolated")
@@ -565,6 +568,7 @@ export class Runs {
       workingDirectory,
       accessMode,
       arena: arenaScope,
+      arenaTask: internal?.arenaTask,
       createCheckpoint: input.createCheckpoint,
       synapseEnabled: input.synapseEnabled,
       orchestratorMode: input.orchestratorMode,
@@ -804,28 +808,16 @@ export class Runs {
         workspacePath: root,
         cwd: executionRoot,
         command: cmd,
+        signal,
       });
-      const onAbort = () => {
-        try {
-          synapse.verify.cancel(started.id);
-        } catch {
-          // Already finished.
-        }
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      if (signal.aborted) onAbort();
-      try {
-        const finished = await synapse.verify.wait(started.id);
-        if (finished.status === "passed" || finished.status === "failed") {
-          this.history.recordModelOutcome(root, provider.id, run.model ?? provider.defaultModel, {
-            verifyPassed: finished.status === "passed" ? 1 : 0,
-            verifyTotal: 1,
-          });
-        }
-        return finished;
-      } finally {
-        signal.removeEventListener("abort", onAbort);
+      const finished = await synapse.verify.wait(started.id);
+      if (finished.status === "passed" || finished.status === "failed") {
+        this.history.recordModelOutcome(root, provider.id, run.model ?? provider.defaultModel, {
+          verifyPassed: finished.status === "passed" ? 1 : 0,
+          verifyTotal: 1,
+        });
       }
+      return finished;
     };
 
     const consultSpecialist: SynapseRunSessionContext["consultSpecialist"] = async (consultInput) => {
@@ -1419,9 +1411,14 @@ export class Runs {
         releaseWorkspaceLock = await lock.acquire(lockPath, signal);
       }
       signal.throwIfAborted();
-      if (ownedSlot) {
+      // A Studio plan or second opinion reads the slot while its author and last check stay intact.
+      if (ownedSlot && (!ctx.arenaTask || ctx.accessMode === "agent")) {
         const { arenaId, arenaSlotId } = ownedSlot;
-        if (!this.arenas?.attachRun(arenaId, arenaSlotId, initial.id)) {
+        const author = ctx.arenaTask ? {
+          providerId: initial.providerId, providerName: initial.providerName ?? initial.providerId,
+          model: initial.model, effort: initial.effort,
+        } : undefined;
+        if (!this.arenas?.attachRun(arenaId, arenaSlotId, initial.id, ctx.arenaTask, author)) {
           this.event(initial.id, { type: "status", run: {
             ...initial, status: "failed", error: "The arena slot is no longer available.", finishedAt: Date.now(),
           } });
@@ -1460,7 +1457,10 @@ export class Runs {
         }
 
         const attemptStartedAt = performance.now();
-        const imageWorkspace = provider.id === "codex" && ctx.workingDirectory === ctx.workspacePath
+        const supportsWorkspaceImages = provider.id === "codex"
+          || Boolean(provider.nativeCapabilities?.includes("image"))
+          || ctx.specialistDomain === "image";
+        const imageWorkspace = supportsWorkspaceImages && ctx.workingDirectory === ctx.workspacePath
           && (provider.supportedModes ?? []).includes(ctx.accessMode) ? ctx.workingDirectory : undefined;
         const inspectImageWorkspace = ctx.specialistDomain === "image" && ctx.accessMode === "agent";
         const imagePaths = new Map<string, boolean>();
@@ -1491,8 +1491,11 @@ export class Runs {
                 failedTools.delete(toolKey);
               }
               if (imageWorkspace && meta?.path && meta.status === "done") {
-                const native = meta.name === "image_generation";
-                if (native || (inspectImageWorkspace && meta.name === "file_change")) {
+                const native = meta.name === "image_generation"
+                  || meta.name === "image-generator"
+                  || Boolean(provider.nativeTools?.includes(meta.name));
+                const fileMutation = meta.name === "file_change" || meta.kind === "write" || meta.kind === "edit";
+                if (native || (inspectImageWorkspace && fileMutation)) {
                   rememberImagePath(imagePaths, imageWorkspace, meta.path, native);
                 }
               }
@@ -1520,7 +1523,7 @@ export class Runs {
           signal.throwIfAborted();
           if (imageWorkspace && (imagePaths.size || inspectImageWorkspace)) {
             const artifacts = await workspaceImageArtifacts(
-              imageWorkspace, imagePaths, imageStartedAt, inspectImageWorkspace ? attemptTextChunks.join("") : undefined,
+              imageWorkspace, imagePaths, imageStartedAt, provider.id, inspectImageWorkspace ? attemptTextChunks.join("") : undefined,
             );
             signal.throwIfAborted();
             emittedArtifactsCount = artifacts.length;

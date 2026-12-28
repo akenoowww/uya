@@ -278,6 +278,8 @@ export type RunEvent = { runId: string; seq: number } & (
 );
 
 export interface RunDetail {
+  /** Authoritative for saved history. A live stream may not have supplied it yet. */
+  workspacePath?: string | null;
   run: RunSummary;
   events: RunEvent[];
 }
@@ -291,6 +293,13 @@ export interface DirectoryEntry {
   path: string;
   name: string;
   kind: "file" | "directory";
+}
+
+/** A null revision explicitly requests a new file and must never replace an existing one. */
+export interface WorkspaceEdit {
+  path: string;
+  text: string;
+  revision: string | null;
 }
 
 export interface TextFile {
@@ -367,7 +376,7 @@ export interface RenderedPrompt {
   mode?: RoutingMode;
 }
 
-export type GitFileStatus = "modified" | "added" | "deleted" | "renamed" | "untracked";
+export type GitFileStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
 
 export interface GitFileChange {
   path: string;
@@ -380,6 +389,7 @@ export interface GitStatus {
   branch?: string;
   ahead?: number;
   behind?: number;
+  conflictedCount?: number;
   changes: GitFileChange[];
 }
 
@@ -411,6 +421,32 @@ export interface GitCommitResult {
   shortHash: string;
   branch: string;
   subject: string;
+}
+
+export interface GitCommitDetail extends GitCommit {
+  diff: string;
+  truncated: boolean;
+}
+
+export type GitStashAction = "list" | "push" | "pop" | "drop";
+
+export interface GitStashEntry {
+  ref: string;
+  message: string;
+  date: string;
+}
+
+export interface GitStashParams {
+  action: GitStashAction;
+  message?: string;
+  ref?: string;
+  workspacePath?: string;
+}
+
+export interface GitStashResult {
+  action: GitStashAction;
+  entries: GitStashEntry[];
+  status?: GitStatus;
 }
 
 export interface CheckpointSummary {
@@ -463,6 +499,7 @@ export interface ArenaSlot {
   runId?: string;
   branch: string;
   worktreePath: string;
+  portOffset?: number;
   status: "ready" | "running" | "succeeded" | "failed" | "applied" | "discarded";
   filesChanged: number;
   additions: number;
@@ -490,6 +527,19 @@ export interface ArenaApplyResult {
   branchName?: string;
   checkpointId?: string;
   appliedFiles: string[];
+}
+
+export interface ArenaWorktreeHealth {
+  totalWorktrees: number;
+  activeWorktrees: number;
+  orphanedWorktrees: number;
+  totalBytes: number;
+  orphanedBytes: number;
+}
+
+export interface ArenaPruneResult {
+  removedCount: number;
+  freedBytes: number;
 }
 
 export interface VerifyPreset {
@@ -710,6 +760,7 @@ export interface MissionPlan {
 type Empty = Record<string, never>;
 
 export interface RpcMethods extends StudioRpc, TaskRpc, InspectorRpc, IntegrationsRpc {
+  "app.activity": [Empty, { running: boolean; writing: boolean }];
   "providers.list": [{ refresh?: boolean }, Provider[]];
   "providers.add": [CustomProviderInput, Provider];
   "providers.update": [CustomProviderInput & { id: string }, Provider];
@@ -737,6 +788,7 @@ export interface RpcMethods extends StudioRpc, TaskRpc, InspectorRpc, Integratio
   "workspace.read": [{ path: string; workspacePath?: string }, TextFile];
   "workspace.readBinary": [{ path: string; workspacePath?: string }, BinaryFile];
   "workspace.write": [{ path: string; text: string; revision: string; workspacePath?: string }, TextFile];
+  "workspace.applyEdits": [{ workspacePath: string; edits: WorkspaceEdit[] }, null];
   "workspace.create": [{ path: string; kind: "file" | "directory"; text?: string; workspacePath?: string }, DirectoryEntry];
   "workspace.rename": [{ from: string; to: string; workspacePath?: string }, DirectoryEntry];
   "workspace.remove": [{ path: string; workspacePath?: string }, null];
@@ -746,11 +798,13 @@ export interface RpcMethods extends StudioRpc, TaskRpc, InspectorRpc, Integratio
   "git.stage": [{ paths?: string[]; all?: boolean; workspacePath?: string }, GitStatus];
   "git.unstage": [{ paths?: string[]; all?: boolean; workspacePath?: string }, GitStatus];
   "git.discard": [{ paths: string[]; workspacePath?: string }, GitStatus];
-  "git.commit": [{ message: string; workspacePath?: string }, GitCommitResult];
+  "git.commit": [{ message: string; sign?: boolean; workspacePath?: string }, GitCommitResult];
   "git.branches": [{ workspacePath?: string }, GitBranch[]];
   "git.checkout": [{ branch: string; workspacePath?: string }, GitStatus];
   "git.createBranch": [{ name: string; checkout?: boolean; workspacePath?: string }, GitStatus];
   "git.log": [{ limit?: number; workspacePath?: string }, GitCommit[]];
+  "git.showCommit": [{ hash: string; workspacePath?: string }, GitCommitDetail];
+  "git.stash": [GitStashParams, GitStashResult];
   "checkpoints.list": [{ workspacePath?: string; limit?: number }, CheckpointSummary[]];
   "checkpoints.restore": [{ id: string; workspacePath?: string }, CheckpointRestoreResult];
   "arena.create": [{ workspacePath?: string; prompt: string; slots: ArenaSlotInput[]; includeDirty?: boolean }, ArenaSummary];
@@ -760,6 +814,8 @@ export interface RpcMethods extends StudioRpc, TaskRpc, InspectorRpc, Integratio
   "arena.verify": [{ arenaId: string; slotId: string; command: string }, ArenaSlot];
   "arena.apply": [{ arenaId: string; slotId: string; mode: "workspace" | "branch"; branchName?: string; cleanup?: boolean }, ArenaApplyResult];
   "arena.discard": [{ arenaId: string }, null];
+  "arena.health": [Empty, ArenaWorktreeHealth];
+  "arena.prune": [Empty, ArenaPruneResult];
   "verify.presets": [{ workspacePath?: string }, VerifyPreset[]];
   "verify.start": [{ command: string; workspacePath?: string; arenaId?: string; arenaSlotId?: string }, VerifyRun];
   "verify.get": [{ id: string }, VerifyRun];

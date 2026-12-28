@@ -384,6 +384,20 @@ test("estimates cloud cost using discounted cache reads and leaves local or miss
   for (const provider of ["ollama", "llamacpp", "mlx", "lmstudio", "custom-fixture", "alpha"]) {
     expect(estimateRunCostUsd(provider, "gpt-5", 1_000_000)).toBeUndefined();
   }
+  expect(estimateRunCostUsd("gemini", "gemini-4-neon", 1_000_000, 500_000, 1_000_000)).toBe(16.575);
+  expect(estimateRunCostUsd("gemini", "gemini-4-carbon", 1_000_000, 0, 1_000_000)).toBe(24);
+  expect(estimateRunCostUsd("gemini-api", "gemini-4-hydrogen", 1_000_000, 0, 1_000_000)).toBe(9);
+  expect(estimateRunCostUsd("gemini-api", "gemini-helium", 1_000_000, 0, 1_000_000)).toBe(9);
+  expect(estimateRunCostUsd("antigravity", "gemini-pro-orchestrator-neon", 1_000_000, 0, 1_000_000)).toBe(18);
+  expect(estimateRunCostUsd("antigravity", "gemini-pro-orchestrator-carbon", 1_000_000, 0, 1_000_000)).toBe(24);
+  expect(estimateRunCostUsd("codex", "gpt-6.2-astra", 1_000_000, 0, 1_000_000)).toBe(48);
+  expect(estimateRunCostUsd("codex", "gpt-6.2-sol", 1_000_000, 0, 1_000_000)).toBe(12);
+  expect(estimateRunCostUsd("codex", "gpt-5.6-codex", 1_000_000, 0, 1_000_000)).toBe(35);
+  expect(estimateRunCostUsd("claude", "claude-opus-5-5", 1_000_000, 0, 1_000_000)).toBe(24);
+  expect(estimateRunCostUsd("claude", "claude-sonnet-5-5", 1_000_000, 0, 1_000_000)).toBe(12);
+  expect(estimateRunCostUsd("kimi", "kimi-code/k3", 1_000_000, 0, 1_000_000)).toBe(18);
+  expect(estimateRunCostUsd("kimi", "kimi-code/k2.5", 1_000_000, 0, 1_000_000)).toBe(3.6);
+  expect(estimateRunCostUsd("kimi", "kimi", 1_000_000, 0, 1_000_000)).toBe(18);
 });
 
 test("aggregates cached tokens and rounded cost while respecting explicitly reported prices", () => {

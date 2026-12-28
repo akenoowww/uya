@@ -3,7 +3,7 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ArenaSummary, ExecutionMode, Provider, RpcMethod, RunAttachmentSummary, RunSummary } from "@ide/protocol";
+import type { ArenaSummary, BoardTask, ExecutionMode, Provider, RpcMethod, RunAttachmentSummary, RunSummary } from "@ide/protocol";
 import { CapabilityHub } from "./capability-hub";
 import { CapabilityMatrixEngine } from "./capability-matrix";
 import { CheckpointManager } from "./checkpoints";
@@ -15,6 +15,7 @@ import { Runs } from "./runs";
 import { startServer } from "./server";
 import { createStudioHandlers } from "./studio";
 import { SynapseBroker } from "./synapse-broker";
+import { runAutopilot } from "./tasks-autopilot";
 import { VerifyManager } from "./verify";
 import { Workspace } from "./workspace";
 import { WorktreeArenaManager } from "./worktrees";
@@ -260,7 +261,6 @@ test("Arena honors explicit read-only and isolated permissions and defaults to a
     const worktreePath = join(path, "fixture-worktree");
     const arena = fixtureArena(path, worktreePath);
     history.saveArena(arena);
-    arenas.refreshSlot = async () => arena;
     const modes: (ExecutionMode | undefined)[] = ["read-only", "isolated", "agent", undefined];
     for (const accessMode of modes) {
       const { run } = await runs.startAndWait({
@@ -268,6 +268,8 @@ test("Arena honors explicit read-only and isolated permissions and defaults to a
       });
       const mode = accessMode ?? "agent";
       expect(run).toMatchObject({ accessMode: mode, status: "succeeded" });
+      // This fixture has no real Git checkout. A failed diff inspection must release the slot.
+      expect((await arenas.get(arena.id, false)).slots[0].status).toBe("failed");
       const request = requests.at(-1)!;
       expect(request.accessMode).toBe(mode);
       expect(request.workingDirectory).toBe(mode === "isolated" ? undefined : worktreePath);
@@ -276,19 +278,92 @@ test("Arena honors explicit read-only and isolated permissions and defaults to a
   });
 });
 
+test("an isolated Arena reviewer receives the selected slot map instead of unrelated workspace filenames", async () => {
+  await withRuns(async ({ runs, providers, workspace, history, arenas, directory, requests }) => {
+    const project = join(directory, "project");
+    const worktreePath = join(directory, "worktree");
+    await Promise.all([mkdir(project), mkdir(worktreePath)]);
+    await writeFile(join(project, "only-main.ts"), "main");
+    await writeFile(join(worktreePath, "only-slot.ts"), "slot");
+    const { path } = await workspace.open({ path: project });
+    const arena = fixtureArena(path, worktreePath);
+    history.saveArena(arena);
+    arenas.refreshSlot = async () => arena;
+    providers.list = async () => [{ ...textProvider, supportedModes: ["isolated"] }];
+    const { run } = await runs.startAndWait({
+      workspacePath: path, arenaId: arena.id, arenaSlotId: "slot", prompt: "review", accessMode: "read-only",
+    });
+    expect(run.status).toBe("succeeded");
+    expect(requests[0].prompt).toContain("only-slot.ts");
+    expect(requests[0].prompt).not.toContain("only-main.ts");
+  });
+});
+
+async function arenaProject(workspace: Workspace, directory: string) {
+  const root = join(directory, "project");
+  await mkdir(root);
+  const { path } = await workspace.open({ path: root });
+  await writeFile(join(path, "notes.txt"), "Live project");
+  for (const args of [["init"], ["add", "--", "notes.txt"], ["commit", "-m", "Fixture snapshot"]]) {
+    execFileSync("git", ["-c", `core.hooksPath=${devNull}`, "-c", "user.name=Fixture", "-c", "user.email=test@example.test", ...args], {
+      cwd: path, stdio: "ignore",
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(directory, "empty.gitconfig") },
+    });
+  }
+  return path;
+}
+
+test("Studio keeps the actual Arena author across planning, review and a real worktree check", async () => {
+  await withRuns(async ({ runs, providers, workspace, history, arenas, directory, requests }) => {
+    const path = await arenaProject(workspace, directory);
+    const arena = await arenas.create(path, {
+      prompt: "Edit notes", includeDirty: false,
+      slots: [
+        { paneId: "lead", providerId: provider.id, providerName: provider.name },
+        { paneId: "other", providerId: textProvider.id, providerName: textProvider.name },
+      ],
+    });
+    const { id: slotId, worktreePath } = arena.slots[0];
+    arenas.recordVerify(arena.id, slotId, { command: "old", status: "passed" });
+    const verify = new VerifyManager();
+    const card: BoardTask = {
+      id: "task", revision: 1, updatedAt: Date.now(), title: "Edit notes", description: "", dependsOn: [],
+      workflow: { providerId: textProvider.id, reviewerId: provider.id, plan: true, mode: "agent", minutes: 1,
+        maxRepairs: 0, verifyCommand: "echo checked > check.txt", model: "new-model" },
+      column: "doing", outcome: "running", steps: [], arena: { arenaId: arena.id, arenaSlotId: slotId },
+    };
+    const verificationAtStart: (string | undefined)[] = [];
+    providers.run = async (request) => {
+      requests.push(request);
+      verificationAtStart.push(history.getArena(arena.id)?.slots[0].verify?.status);
+      if (request.accessMode === "agent") await writeFile(join(request.workingDirectory!, "notes.txt"), "Studio edit");
+      request.output.emit("text", request.provider.id === provider.id ? "PASS\nReviewed" : "Notes");
+      return {};
+    };
+    try {
+      await runAutopilot({ runs, providers, arenas, verify, requireRoot: () => path }, path, card, new AbortController(), () => {});
+      expect(card.outcome).toBe("ready");
+      expect(card.steps.map((s) => s.phase)).toEqual(["plan", "execute", "review", "verify"]);
+      expect(verificationAtStart).toEqual(["passed", undefined, undefined]);
+      expect(requests.every((r) => r.workingDirectory === worktreePath)).toBeTrue();
+      expect(requests.at(-1)!.prompt).toContain("+Studio edit");
+      expect(history.getArena(arena.id)?.slots[0]).toMatchObject({
+        providerId: textProvider.id, providerName: textProvider.name, model: "new-model",
+        runId: card.steps[1].runId, status: "succeeded", verify: { command: card.workflow.verifyCommand, status: "passed" },
+      });
+      expect((await readFile(join(worktreePath, "check.txt"), "utf8")).trim()).toBe("checked");
+      expect(await readFile(join(path, "notes.txt"), "utf8")).toBe("Live project");
+      await arenas.discard(arena.id);
+    } finally {
+      await verify.shutdown();
+    }
+  });
+}, 15_000);
+
 test("Arena subagents and reviewers use the lead worktree while the lead owns its lock", async () => {
   await withRuns(async ({ runs, providers, workspace, history, arenas, directory, requests, enableSynapse }) => {
     const { missions } = enableSynapse();
-    const root = join(directory, "project");
-    await mkdir(root);
-    const { path } = await workspace.open({ path: root });
-    await writeFile(join(path, "notes.txt"), "Live project");
-    for (const args of [["init"], ["add", "--", "notes.txt"], ["commit", "-m", "Fixture snapshot"]]) {
-      execFileSync("git", ["-c", `core.hooksPath=${devNull}`, "-c", "user.name=Fixture", "-c", "user.email=test@example.test", ...args], {
-        cwd: path, stdio: "ignore",
-        env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(directory, "empty.gitconfig") },
-      });
-    }
+    const path = await arenaProject(workspace, directory);
     const arena = await arenas.create(path, {
       prompt: "Delegate worktree edits", includeDirty: false,
       slots: [
@@ -780,12 +855,7 @@ test("team room history is scoped to the workspace and cleared with a conversati
   });
 });
 
-test("RPC dispatches large media and local file paths, rejects protected paths, and can rename a conversation", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "uya-media-rpc-"));
-  const archive = {
-    name: "frontend-kit.zip", path: join(await realpath(directory), "frontend-kit.zip"), bytes: zipContents.length,
-  };
-  await writeFile(archive.path, zipContents);
+function fixtureRpc() {
   const token = crypto.randomUUID();
   const transport: { dispatch?: (request: Request) => Promise<Response> } = {};
   const serve = spyOn(Bun, "serve").mockImplementation((options) => {
@@ -800,6 +870,68 @@ test("RPC dispatches large media and local file paths, rejects protected paths, 
     };
     return listener;
   });
+  async function rpc(method: RpcMethod, params: unknown) {
+    if (!transport.dispatch) throw new Error("The RPC handler is missing.");
+    const response = await transport.dispatch(new Request("http://127.0.0.1/rpc", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Origin: "http://localhost:1420" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    }));
+    expect(response.status).toBe(200);
+    return await response.json() as { result?: unknown; error?: { code: number } };
+  }
+  return { token, serve, rpc };
+}
+
+test("both Arena check entry points clear the running badge on startup failure and allow a retry", async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "uya-verify-rpc-")));
+  const project = join(directory, "project");
+  const dataDir = join(directory, "history");
+  const missing = join(directory, "slot");
+  await mkdir(project);
+  const history = new History(dataDir);
+  const arena = fixtureArena(project, missing);
+  history.saveArena(arena);
+  history.close();
+  const { token, serve, rpc } = fixtureRpc();
+  let server: ReturnType<typeof startServer> | undefined;
+  try {
+    server = startServer({
+      token, dataDir, globalPromptsDir: join(directory, "prompts"),
+      discoverCliModels: async () => ({ models: [] }), discoverLocalRuntimeModels: async () => [], discoverRuntimeModels: async () => [],
+    });
+    await rpc("workspace.open", { path: project });
+    const command = "echo fixture";
+    const params = { arenaId: arena.id, command };
+    const slot = async () => ((await rpc("arena.list", {})).result as ArenaSummary[])[0].slots[0];
+    expect((await rpc("arena.verify", { ...params, slotId: "slot" })).error?.code).toBe(-32004);
+    expect((await slot()).verify).toMatchObject({ command, status: "failed" });
+    expect((await rpc("verify.start", { ...params, workspacePath: project, arenaSlotId: "slot" })).error?.code).toBe(-32004);
+    expect((await slot()).verify).toMatchObject({ command, status: "failed" });
+    await mkdir(missing);
+    expect((await rpc("arena.verify", { ...params, slotId: "slot" })).result)
+      .toMatchObject({ verify: { command, status: "passed" } });
+    await rpc("workspace.open", { path: directory });
+    expect((await rpc("arena.get", { id: arena.id })).error?.code).toBe(-32009);
+    expect((await rpc("arena.slotDiff", { arenaId: arena.id, slotId: "slot" })).error?.code).toBe(-32009);
+    expect((await rpc("arena.apply", { arenaId: arena.id, slotId: "slot", mode: "workspace" })).error?.code).toBe(-32009);
+    expect((await rpc("arena.discard", { arenaId: arena.id })).error?.code).toBe(-32009);
+    await rpc("workspace.open", { path: project });
+    expect((await slot()).verify?.status).toBe("passed");
+  } finally {
+    await server?.close();
+    serve.mockRestore();
+    await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("RPC dispatches large media and local file paths, rejects protected paths, and can rename a conversation", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "uya-media-rpc-"));
+  const archive = {
+    name: "frontend-kit.zip", path: join(await realpath(directory), "frontend-kit.zip"), bytes: zipContents.length,
+  };
+  await writeFile(archive.path, zipContents);
+  const { token, serve, rpc } = fixtureRpc();
   const runProvider = spyOn(Providers.prototype, "run").mockImplementation(async (request) => {
     expect(request.prompt).toStartWith("Analyze the attached files.\n\n<attached_files>");
     expect(request.mediaAttachments?.[0].bytes).toBe(6 * 1024 * 1024);
@@ -815,16 +947,6 @@ test("RPC dispatches large media and local file paths, rejects protected paths, 
     server = startServer({
       token, dataDir: join(directory, "history"), globalPromptsDir: join(directory, "prompts"),
     });
-    async function rpc(method: RpcMethod, params: unknown) {
-      if (!transport.dispatch) throw new Error("The RPC handler is missing.");
-      const response = await transport.dispatch(new Request("http://127.0.0.1/rpc", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Origin: "http://localhost:1420" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      }));
-      expect(response.status).toBe(200);
-      return await response.json() as { result?: unknown; error?: { code: number } };
-    }
     const id = "rpc-media";
     const first = join(directory, "first");
     const second = join(directory, "second");

@@ -5,16 +5,17 @@ import {
 import { useClipboard } from "@mantine/hooks";
 import {
   ArrowBendUpRight, ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, CaretDown, CaretRight, Check,
-  ColumnsPlusRight, Copy, Files, FileText, FolderOpen, GitFork, Globe, Lightning, MagnifyingGlass, NotePencil,
-  PencilSimple, Play, ShieldCheck, Stop, StopCircle, Terminal, TerminalWindow, Wrench, X,
+  ColumnsPlusRight, Copy, Files, FolderOpen, GitFork, Lightning, NotePencil,
+  Play, Stop, StopCircle, TerminalWindow,
 } from "@phosphor-icons/react";
 import type {
-  ApprovalDecision, ApprovalRequest, ArtifactItem, EffortLevel, MissionPlan, Provider, RpcCall, RpcParams,
-  RunDetail, RunEvent, RunSummary, SynapseCallInfo, ToolKind, ToolMeta,
+  ApprovalDecision, EffortLevel, MissionPlan, Provider, RpcCall, RpcParams,
+  RunDetail, RunEvent, RunSummary, ToolMeta,
 } from "@ide/protocol";
 import type { Bridge } from "./bridge";
 import { modelFailureText } from "./modelRecovery";
 import { ACCESS_MODE_META, AccessModePicker } from "./components/AccessModePicker";
+import { ApprovalCard } from "./components/ApprovalCard";
 import { ArtifactCard } from "./components/ArtifactCard";
 import { EFFORT_META, EffortPicker } from "./components/EffortPicker";
 import { MarkdownView } from "./components/MarkdownView";
@@ -27,92 +28,30 @@ import { ProviderPicker } from "./components/ProviderPicker";
 import { SlashMenu } from "./components/SlashMenu";
 import { SynapseCallCard } from "./components/SynapseCallCard";
 import { HintTooltip } from "./components/Tooltip";
+import { formatCacheHitPct, formatCostUsd, formatDurationCompact } from "./formatters";
 import { useMentionInput } from "./hooks/useMentionInput";
 import { useSlashInput } from "./hooks/useSlashInput";
+import { groupRunEvents, pendingApprovalsForRun, ToolKindIcon } from "./runEvents";
 import { formatShortcut } from "./shortcuts";
+import { parseSlashInvocation } from "./slashCommands";
 import { TerminalPanel } from "./TerminalPanel";
 import type { TerminalControls, TerminalStateSnapshot } from "./TerminalPanel";
 import {
-  formatDurationCompact, resolveAccessMode, resolveModel, shortModelName, workspaceLabel,
+  resolveAccessMode, resolveModel, shortModelName, workspaceLabel,
 } from "./workbenchStore";
 import type { PaneConfig } from "./workbenchStore";
 
-export type { PaneConfig };
+const ORIGIN_ACTOR_LABELS: Record<string, string> = {
+  consult: "консультация",
+  red_team: "аудит",
+  mission: "миссия",
+  forward: "переслано",
+};
 
 export function RunStatus({ run }: { run: RunSummary | undefined }) {
-  if (!run) return <span className="run-state"><span className="state-dot" /> Ready</span>;
+  if (!run) return <span className="run-state"><span className="state-dot" /> Готово</span>;
   const label = { running: "Идёт ответ", succeeded: "Завершено", failed: "Ошибка", cancelled: "Отменено" }[run.status];
   return <span className={`run-state ${run.status}`}><span className="state-dot" />{label}</span>;
-}
-
-type GroupedEvent =
-  | { seq: number; type: "text" | "thinking"; text: string }
-  | { seq: number; type: "tool"; text: string; meta?: ToolMeta }
-  | { seq: number; type: "synapse_call"; call: SynapseCallInfo }
-  | { seq: number; type: "artifact"; artifact: ArtifactItem }
-  | { seq: number; type: "mission_proposed"; mission: MissionPlan };
-
-function groupEvents(events: RunEvent[]): GroupedEvent[] {
-  const groups: GroupedEvent[] = [];
-  const toolIndexById = new Map<string, number>();
-  const synapseIndexById = new Map<string, number>();
-
-  for (const event of events) {
-    if (event.type === "text" || event.type === "thinking") {
-      const last = groups.at(-1);
-      if (last?.type === event.type) last.text += event.text;
-      else groups.push({ seq: event.seq, type: event.type, text: event.text });
-      continue;
-    }
-    if (event.type === "tool") {
-      const toolId = event.meta?.id;
-      if (toolId && toolIndexById.has(toolId)) {
-        const idx = toolIndexById.get(toolId)!;
-        const existing = groups[idx];
-        if (existing?.type === "tool") {
-          existing.text = event.text || existing.text;
-          existing.meta = { ...existing.meta, ...event.meta } as ToolMeta;
-          continue;
-        }
-      }
-      if (toolId) toolIndexById.set(toolId, groups.length);
-      groups.push({ seq: event.seq, type: "tool", text: event.text, meta: event.meta });
-      continue;
-    }
-    if (event.type === "synapse_call") {
-      const existingIdx = synapseIndexById.get(event.call.id);
-      if (existingIdx !== undefined) {
-        const existing = groups[existingIdx];
-        if (existing?.type === "synapse_call") {
-          existing.call = event.call;
-          continue;
-        }
-      }
-      synapseIndexById.set(event.call.id, groups.length);
-      groups.push({ seq: event.seq, type: "synapse_call", call: event.call });
-      continue;
-    }
-    if (event.type === "artifact") {
-      groups.push({ seq: event.seq, type: "artifact", artifact: event.artifact });
-      continue;
-    }
-    if (event.type === "mission_proposed") {
-      groups.push({ seq: event.seq, type: "mission_proposed", mission: event.mission });
-    }
-  }
-  return groups;
-}
-
-function ToolKindIcon({ kind }: { kind: ToolKind }) {
-  switch (kind) {
-    case "read": return <FileText size={12} weight="duotone" color="var(--accent)" aria-hidden="true" />;
-    case "search": return <MagnifyingGlass size={12} weight="duotone" color="var(--accent)" aria-hidden="true" />;
-    case "edit":
-    case "write": return <PencilSimple size={12} weight="duotone" color="var(--positive)" aria-hidden="true" />;
-    case "shell": return <Terminal size={12} weight="duotone" color="var(--warning)" aria-hidden="true" />;
-    case "fetch": return <Globe size={12} weight="duotone" color="var(--accent)" aria-hidden="true" />;
-    default: return <Wrench size={12} weight="duotone" color="var(--muted)" aria-hidden="true" />;
-  }
 }
 
 function DisclosureBlock({ type, text }: { type: "thinking" | "tool"; text: string }) {
@@ -127,13 +66,13 @@ function DisclosureBlock({ type, text }: { type: "thinking" | "tool"; text: stri
         aria-expanded={opened}
       >
         <Group gap={6} wrap="nowrap">
-          {opened ? <CaretDown size={11} weight="bold" color="var(--muted)" /> : <CaretRight size={11} weight="bold" color="var(--muted)" />}
-          <Lightning size={12} weight="duotone" color="var(--accent)" aria-hidden="true" />
-          <Text size="11px" c="dimmed" fw={550}>
+          {opened ? <CaretDown size={11} weight="bold" color="var(--uya-text-muted)" /> : <CaretRight size={11} weight="bold" color="var(--uya-text-muted)" />}
+          <Lightning size={12} weight="duotone" color="var(--uya-accent)" aria-hidden="true" />
+          <Text size="xs" c="dimmed" fw={550}>
             {type === "thinking" ? "Рассуждение" : "Активность"}
           </Text>
           {!opened && (
-            <Text size="10px" c="dimmed" truncate="end" style={{ opacity: 0.7 }}>
+            <Text fz="var(--uya-text-2xs)" c="dimmed" truncate="end" style={{ opacity: 0.7 }}>
               {text.split("\n")[0]}
             </Text>
           )}
@@ -171,12 +110,12 @@ function ToolCard({
         >
           <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
             {hasDetail ? (
-              opened ? <CaretDown size={10} weight="bold" color="var(--muted)" /> : <CaretRight size={10} weight="bold" color="var(--muted)" />
+              opened ? <CaretDown size={10} weight="bold" color="var(--uya-text-muted)" /> : <CaretRight size={10} weight="bold" color="var(--uya-text-muted)" />
             ) : (
               <span style={{ width: 10 }} />
             )}
             <ToolKindIcon kind={meta.kind} />
-            <Text size="11px" fw={550} c="var(--uya-text-secondary)" truncate="end" title={label}>
+            <Text size="xs" fw={550} c="var(--uya-text-secondary)" truncate="end" title={label}>
               {label}
             </Text>
           </Group>
@@ -191,15 +130,14 @@ function ToolCard({
               {workspaceLabel(meta.path)}
             </UnstyledButton>
           ) : meta.path ? (
-            <Text size="10px" c="dimmed" ff="monospace">{workspaceLabel(meta.path)}</Text>
+            <Text fz="var(--uya-text-2xs)" c="dimmed" ff="monospace">{workspaceLabel(meta.path)}</Text>
           ) : null}
           <Badge
             size="xs"
             variant="dot"
             color={statusColor}
-            styles={{ label: { textTransform: "none", fontWeight: 500 } }}
           >
-            {meta.status === "running" ? "running" : meta.status === "error" ? "error" : "done"}
+            {meta.status === "running" ? "Выполняется" : meta.status === "error" ? "Ошибка" : "Готово"}
           </Badge>
         </Group>
       </Group>
@@ -208,77 +146,6 @@ function ToolCard({
           <pre className="disclosure-pre">{detailText}</pre>
         </Collapse>
       )}
-    </Paper>
-  );
-}
-
-function ApprovalCard({
-  request,
-  onRespond,
-}: {
-  request: ApprovalRequest;
-  onRespond: (requestId: string, decision: ApprovalDecision) => Promise<void> | void;
-}) {
-  const [submitting, setSubmitting] = useState<ApprovalDecision | null>(null);
-
-  async function decide(decision: ApprovalDecision) {
-    if (submitting) return;
-    setSubmitting(decision);
-    try {
-      await onRespond(request.requestId, decision);
-    } finally {
-      setSubmitting(null);
-    }
-  }
-
-  return (
-    <Paper withBorder radius="sm" p="8px 10px" my={8} className="approval-card" role="alert">
-      <Group justify="space-between" gap={8} wrap="nowrap" mb={4}>
-        <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-          <ShieldCheck size={15} weight="duotone" color="var(--warning)" aria-hidden="true" />
-          <Text size="xs" fw={650} truncate="end">{request.title || `Разрешить ${request.toolName}`}</Text>
-        </Group>
-        <Badge size="xs" variant="light" color="yellow">{request.toolKind}</Badge>
-      </Group>
-      {(request.command || request.path || request.detail) && (
-        <pre className="approval-detail">
-          {request.command ?? request.path ?? request.detail}
-        </pre>
-      )}
-      <Group gap={6} mt={7} wrap="wrap">
-        <Button
-          size="compact-xs"
-          color="teal"
-          variant="light"
-          loading={submitting === "allow_once"}
-          disabled={submitting !== null}
-          leftSection={<Check size={12} weight="bold" />}
-          onClick={() => void decide("allow_once")}
-        >
-          Разрешить один раз
-        </Button>
-        <Button
-          size="compact-xs"
-          color="brand"
-          variant="light"
-          loading={submitting === "allow_session"}
-          disabled={submitting !== null}
-          onClick={() => void decide("allow_session")}
-        >
-          Разрешить на сеанс
-        </Button>
-        <Button
-          size="compact-xs"
-          color="red"
-          variant="subtle"
-          loading={submitting === "reject"}
-          disabled={submitting !== null}
-          leftSection={<X size={12} weight="bold" />}
-          onClick={() => void decide("reject")}
-        >
-          Отклонить
-        </Button>
-      </Group>
     </Paper>
   );
 }
@@ -319,6 +186,7 @@ type MissionStepOverride = NonNullable<RpcParams<"missions.approve">["stepOverri
 
 export function Transcript({
   detail,
+  collapsePrompt,
   providers,
   cwd,
   rpc,
@@ -339,6 +207,7 @@ export function Transcript({
   onForwardReply,
 }: {
   detail: RunDetail;
+  collapsePrompt?: boolean;
   providers: Provider[];
   cwd?: string | null;
   rpc?: RpcCall;
@@ -373,20 +242,10 @@ export function Transcript({
     }
   }
 
-  const pendingApprovals = useMemo(() => {
-    if (run.status !== "running") return [];
-    const resolved = new Set<string>();
-    const pending: ApprovalRequest[] = [];
-    for (const event of events) {
-      if (event.type === "approval_resolved") resolved.add(event.requestId);
-    }
-    for (const event of events) {
-      if (event.type === "approval_request" && !resolved.has(event.request.requestId)) {
-        pending.push(event.request);
-      }
-    }
-    return pending;
-  }, [events, run.status]);
+  const pendingApprovals = useMemo(
+    () => pendingApprovalsForRun(events, run.status),
+    [events, run.status],
+  );
 
   const fullReplyText = useMemo(() => {
     const lastAttempt = attempts.at(-1);
@@ -399,9 +258,7 @@ export function Transcript({
   const tokPerSec = run.outputTokens && elapsedMs > 0
     ? Math.round((run.outputTokens * 1000) / elapsedMs)
     : undefined;
-  const cachePct = run.inputTokens && run.cachedInputTokens && run.inputTokens > 0
-    ? Math.min(100, Math.round((run.cachedInputTokens / run.inputTokens) * 100))
-    : 0;
+  const cacheHit = formatCacheHitPct(run.cachedInputTokens, run.inputTokens);
 
   return (
     <article className="transcript">
@@ -412,7 +269,7 @@ export function Transcript({
           </Text>
           {run.originActor && (
             <Badge size="xs" variant="light" color="brand">
-              {run.originActor.kind.replaceAll("_", " ")}
+              {ORIGIN_ACTOR_LABELS[run.originActor.kind] ?? run.originActor.kind.replaceAll("_", " ")}
             </Badge>
           )}
         </Group>
@@ -425,7 +282,12 @@ export function Transcript({
             ))}
           </Group>
         )}
-        {run.prompt && (
+        {run.prompt && collapsePrompt && run.prompt.length > 600 ? (
+          <details>
+            <summary>Показать запрос целиком</summary>
+            <Text size="sm" mt="xs" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{run.prompt}</Text>
+          </details>
+        ) : run.prompt && (
           <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.55 }}>
             {run.prompt}
           </Text>
@@ -437,7 +299,7 @@ export function Transcript({
           const displayModel = (index === attempts.length - 1 ? run.model : undefined) ?? attempt.model;
           const displayEffort = (index === attempts.length - 1 ? run.effort : undefined) ?? attempt.effort;
           const displayMode = (index === attempts.length - 1 ? run.accessMode : undefined) ?? attempt.accessMode;
-          const groups = groupEvents(output);
+          const groups = groupRunEvents(output);
           const hasText = groups.some((group) => group.type === "text");
           return (
             <section className="response-attempt" key={`${attempt.providerId}-${index}`}>
@@ -504,7 +366,7 @@ export function Transcript({
               )}
               {!hasText && pendingApprovals.length === 0 && run.status === "running" && (
                 <Group gap={8} mt={10} mb={4}>
-                  <Loader size="xs" type="dots" color="brand" />
+                  <Loader size="xs" type="dots" />
                   <Text size="xs" c="dimmed">{groups.length ? "В работе…" : "Ожидание ответа…"}</Text>
                 </Group>
               )}
@@ -514,8 +376,8 @@ export function Transcript({
         {run.error && <Text size="xs" c="var(--uya-danger)" mt={8} role="status">{modelFailureText(run)}</Text>}
         {run.checkpointId && !!run.changedFiles?.length && run.status !== "running" && onRestoreCheckpoint && (
           <Group gap={6} mt={6} px={8} py={4} className="checkpoint-banner">
-            <ArrowCounterClockwise size={12} weight="bold" color="var(--muted)" aria-hidden="true" />
-            <Text size="11px" c="dimmed">Перед запуском создана контрольная точка</Text>
+            <ArrowCounterClockwise size={12} weight="bold" color="var(--uya-text-muted)" aria-hidden="true" />
+            <Text size="xs" c="dimmed">Перед запуском создана контрольная точка</Text>
             <span className="toolbar-spacer" />
             {confirmUndo ? (
               <Group gap={4} wrap="nowrap">
@@ -559,14 +421,14 @@ export function Transcript({
           {run.finishedAt && <Text size="11px" c="dimmed" ff="monospace">{formatDurationCompact(run.finishedAt - run.startedAt)}</Text>}
           {run.inputTokens !== undefined && (
             <Text size="11px" c="dimmed" ff="monospace">
-              {run.inputTokens.toLocaleString()} in{cachePct > 0 ? ` (${cachePct}% cached)` : ""}
+              {run.inputTokens.toLocaleString("ru")} вх.{cacheHit ? ` (${cacheHit} кэш)` : ""}
             </Text>
           )}
-          {run.outputTokens !== undefined && <Text size="11px" c="dimmed" ff="monospace">{run.outputTokens.toLocaleString()} out</Text>}
-          {tokPerSec !== undefined && tokPerSec > 0 && <Text size="11px" c="dimmed" ff="monospace">{tokPerSec} tok/s</Text>}
+          {run.outputTokens !== undefined && <Text size="11px" c="dimmed" ff="monospace">{run.outputTokens.toLocaleString("ru")} исх.</Text>}
+          {tokPerSec !== undefined && tokPerSec > 0 && <Text size="11px" c="dimmed" ff="monospace">{tokPerSec} ток/с</Text>}
           {run.estimatedCostUsd !== undefined && run.estimatedCostUsd > 0 && (
             <Text size="11px" c="dimmed" ff="monospace">
-              ~${run.estimatedCostUsd < 0.01 ? run.estimatedCostUsd.toFixed(4) : run.estimatedCostUsd.toFixed(3)}
+              ~{formatCostUsd(run.estimatedCostUsd)}
             </Text>
           )}
           <span className="toolbar-spacer" />
@@ -760,10 +622,23 @@ export function RunPane({
   }
 
   const attachedCount = contextCount + (hasSelection ? 1 : 0);
+  const trimmedDraft = draft.trim();
   const canSend = Boolean(
-    draft.trim().startsWith("/")
-    || ((draft.trim() || attachedCount > 0) && connected && provider?.structured && !busy && !choosingProject),
+    parseSlashInvocation(trimmedDraft)
+    || ((trimmedDraft || attachedCount > 0) && connected && provider?.structured && !busy && !choosingProject),
   );
+  const slashListboxId = `pane-slash-listbox-${id}`;
+  const mentionListboxId = `pane-mention-listbox-${id}`;
+  const activeListboxId = slashInput.slashMatches.length > 0
+    ? slashListboxId
+    : mentionInput.mentionItems.length > 0
+      ? mentionListboxId
+      : undefined;
+  const activeDescendantId = slashInput.slashMatches.length > 0
+    ? `${slashListboxId}-option-${slashInput.activeSlashIndex}`
+    : mentionInput.mentionItems.length > 0
+      ? `${mentionListboxId}-option-${mentionInput.activeMentionIndex}`
+      : undefined;
 
   return (
     <div className="run-pane">
@@ -802,7 +677,6 @@ export function RunPane({
             variant="dot"
             color="teal"
             title="Активный сеанс сохраняет контекст и кеш запросов между сообщениями"
-            styles={{ label: { textTransform: "none", fontWeight: 500 } }}
           >
             Сеанс
           </Badge>
@@ -931,7 +805,7 @@ export function RunPane({
                       {onPickProject && (
                         <Button
                           size="xs"
-                          color="brand"
+                          color="ink"
                           mt={4}
                           leftSection={<FolderOpen size={14} weight="duotone" />}
                           onClick={() => onPickProject()}
@@ -957,7 +831,7 @@ export function RunPane({
                       )}
                       <Group gap="sm" mt={6} justify="center">
                         <Badge size="xs" variant="light" color="gray">
-                          {availableProviders.length} {availableProviders.length === 1 ? "provider" : "providers"} ready
+                          Доступно провайдеров: {availableProviders.length}
                         </Badge>
                         {!provider && (
                           <Button variant="subtle" color="brand" size="compact-xs" onClick={onOpenProviders}>
@@ -978,7 +852,7 @@ export function RunPane({
                   </Text>
                   <Text size="xs" c="dimmed" maw={360}>
                     {provider?.structured
-                      ? `${ACCESS_MODE_META[effectiveAccessMode].label} · ${ACCESS_MODE_META[effectiveAccessMode].hint}.`
+                      ? `${ACCESS_MODE_META[effectiveAccessMode].label} · ${ACCESS_MODE_META[effectiveAccessMode].hint.replace(/\.+$/, "")}.`
                       : "Выберите установленный CLI или локальную модель в настройках провайдеров."}
                   </Text>
                   {provider?.structured && (
@@ -1016,12 +890,14 @@ export function RunPane({
               commands={slashInput.slashMatches}
               selectedIndex={slashInput.activeSlashIndex}
               onSelect={slashInput.applySlashCommand}
+              listboxId={slashListboxId}
             />
             {!slashInput.slashMatches.length && (
               <MentionMenu
                 items={mentionInput.mentionItems}
                 selectedIndex={mentionInput.activeMentionIndex}
                 onSelect={mentionInput.applyMention}
+                listboxId={mentionListboxId}
               />
             )}
             <Paper withBorder radius="md" bg="var(--uya-bg-sidebar)" className="pane-composer-card">
@@ -1041,6 +917,11 @@ export function RunPane({
                     className="pane-input"
                     data-pane-input={id}
                     aria-label={provider ? `Сообщение для ${provider.name}` : "Сообщение в панель"}
+                    role={activeListboxId ? "combobox" : undefined}
+                    aria-expanded={activeListboxId ? true : undefined}
+                    aria-autocomplete={activeListboxId ? "list" : undefined}
+                    aria-controls={activeListboxId}
+                    aria-activedescendant={activeDescendantId}
                     value={draft}
                     onChange={(event) => {
                       setCursor(event.target.selectionStart ?? event.target.value.length);

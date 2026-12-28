@@ -86,7 +86,7 @@ export function SynapseCallCard({
   const rightMeta = [
     call.model ? shortModelName(call.model) : undefined,
     call.effort ? EFFORT_META[call.effort].short : undefined,
-    call.accessMode === "agent" ? "edit" : undefined,
+    call.accessMode === "agent" ? "Правки" : undefined,
     includeProviderInMeta ? targetName : undefined,
   ].filter(Boolean).join(" · ");
 

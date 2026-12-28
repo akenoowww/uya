@@ -1,10 +1,111 @@
 @layer components {
   .wrapper {
     container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
     min-inline-size: 0;
     inline-size: 100%;
     max-inline-size: 64rem;
     margin-inline: auto;
+  }
+
+  .header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.375rem 0.5rem;
+  }
+
+  .headerTitleGroup {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-inline-size: 0;
+  }
+
+  .headerTitle {
+    color: var(--uya-text-primary);
+    font-size: var(--uya-text-md);
+    font-weight: 650;
+    line-height: var(--uya-lh-tight);
+  }
+
+  .headerActions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    min-inline-size: 0;
+  }
+
+  .jumpButton,
+  .autoButton,
+  .refreshButton {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    min-block-size: 1.75rem;
+    padding: 0.25rem 0.5rem;
+    border: 1px solid var(--uya-border-subtle);
+    border-radius: var(--uya-radius-sm);
+    background: var(--uya-bg-control);
+    color: var(--uya-text-secondary);
+    font-size: var(--uya-text-xs);
+    font-weight: 500;
+    line-height: var(--uya-lh-tight);
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .jumpButton {
+    border-color: transparent;
+    background: transparent;
+    color: var(--uya-text-muted);
+    padding-inline: 0.375rem;
+  }
+
+  .autoButton[data-active="true"] {
+    border-color: var(--uya-accent-border);
+    background: var(--uya-accent-soft);
+    color: var(--uya-text-primary);
+  }
+
+  .autoDefaultModel {
+    max-inline-size: 10rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--uya-text-muted);
+    font-family: var(--uya-font-mono);
+    font-size: var(--uya-text-2xs);
+  }
+
+  .autoCheck {
+    color: var(--uya-accent-text);
+    flex-shrink: 0;
+  }
+
+  .refreshButton:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  .noticeError,
+  .noticeMuted {
+    margin: 0;
+    font-size: var(--uya-text-xs);
+    line-height: var(--uya-lh-ui);
+    overflow-wrap: anywhere;
+  }
+
+  .noticeError {
+    color: var(--uya-danger);
+  }
+
+  .noticeMuted {
+    color: var(--uya-text-muted);
   }
 
   .scroll {
@@ -14,21 +115,29 @@
     border-radius: var(--uya-radius-xs);
   }
 
-  .scroll:focus,
   .scroll:focus-visible,
-  .cell:focus,
+  .otherCard:focus-visible,
+  .autoButton:focus-visible,
+  .refreshButton:focus-visible,
+  .jumpButton:focus-visible {
+    outline: 2px solid var(--uya-accent);
+    outline-offset: 2px;
+  }
+
   .cell:focus-visible {
-    outline: none;
+    outline: 2px solid var(--uya-accent);
+    outline-offset: -2px;
   }
 
   .table {
-    --cell-width: 1.875rem;
-    --cell-height: 2rem;
+    --cell-width: 2.05rem;
+    --cell-height: 2.125rem;
     --axis-width: 0.875rem;
     --cell-gap: 2px;
-    min-inline-size: calc(18 * (var(--cell-width) + var(--cell-gap)) + var(--axis-width));
+    padding: 0.25rem;
+    min-inline-size: calc(18 * (var(--cell-width) + var(--cell-gap)) + var(--axis-width) + 0.5rem);
     display: grid;
-    grid-template-columns: var(--axis-width) repeat(18, minmax(0, 1fr));
+    grid-template-columns: var(--axis-width) repeat(18, minmax(var(--cell-width), 1fr));
     grid-template-rows: 0.75rem repeat(7, var(--cell-height)) 0.25rem repeat(2, var(--cell-height));
     gap: var(--cell-gap);
   }
@@ -57,7 +166,8 @@
     position: relative;
     display: grid;
     grid-template-rows: auto 1fr;
-    min-inline-size: 0;
+    min-inline-size: 36px;
+    min-block-size: 36px;
     padding: 0.125rem 0.1875rem;
     border: 1px solid var(--uya-border-subtle);
     border-color: color-mix(in oklab, var(--element-accent) 12%, var(--uya-border-subtle));
@@ -94,6 +204,7 @@
     background: var(--uya-bg-control);
     background: color-mix(in oklab, var(--element-accent) 20%, var(--uya-bg-canvas));
     color: var(--uya-text-primary);
+    cursor: pointer;
   }
 
   button.cell .symbol {
@@ -105,13 +216,6 @@
     box-shadow: inset 0 0 0 1px var(--uya-accent-text);
     background: var(--uya-bg-hover);
     background: color-mix(in oklab, var(--element-accent) 24%, var(--uya-bg-control));
-  }
-
-  @media (hover: hover) {
-    button.cell:hover {
-      background: var(--uya-bg-hover);
-      background: color-mix(in oklab, var(--element-accent) 25%, var(--uya-bg-hover));
-    }
   }
 
   .atomicNumber {
@@ -140,14 +244,178 @@
     color: var(--uya-accent-text);
   }
 
+  .defaultDot {
+    position: absolute;
+    inset-block-start: 0.25rem;
+    inset-inline-end: 0.25rem;
+    inline-size: 0.3125rem;
+    block-size: 0.3125rem;
+    border-radius: 999px;
+    background: var(--uya-accent);
+  }
+
   .scrollHint {
     display: none;
-    margin-block-start: 0.25rem;
     color: var(--uya-text-muted);
     font-size: var(--uya-text-2xs);
   }
 
-  @container (max-width: 36.875rem) {
+  .otherSection {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    padding-block-start: 0.5rem;
+    border-block-start: 1px solid var(--uya-border-subtle);
+  }
+
+  .sectionHeading {
+    margin: 0;
+    color: var(--uya-text-muted);
+    font-size: var(--uya-text-xs);
+    font-weight: 600;
+    line-height: var(--uya-lh-tight);
+  }
+
+  .otherGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+    gap: 0.375rem;
+  }
+
+  .otherCard {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-inline-size: 0;
+    min-block-size: 2.75rem;
+    padding: 0.5rem 0.625rem;
+    border: 1px solid var(--uya-border-subtle);
+    border-radius: var(--uya-radius-md);
+    background: var(--uya-bg-sidebar);
+    color: var(--uya-text-primary);
+    text-align: start;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+
+  .otherCard[data-selected="true"] {
+    border-color: var(--uya-accent-border);
+    box-shadow: inset 0 0 0 1px var(--uya-accent-border);
+    background: var(--uya-accent-soft);
+  }
+
+  .otherCardHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.375rem;
+    min-inline-size: 0;
+  }
+
+  .otherCardTitle {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--uya-text-xs);
+    font-weight: 600;
+    line-height: var(--uya-lh-tight);
+  }
+
+  .otherCheck {
+    flex-shrink: 0;
+    color: var(--uya-accent-text);
+  }
+
+  .otherCardMeta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.375rem;
+    min-inline-size: 0;
+  }
+
+  .familyBadge,
+  .defaultBadge {
+    --badge-accent: var(--uya-text-muted);
+    display: inline-flex;
+    align-items: center;
+    padding: 0.0625rem 0.375rem;
+    border: 1px solid var(--uya-border-subtle);
+    border-color: color-mix(in oklab, var(--badge-accent) 32%, var(--uya-border-subtle));
+    border-radius: var(--uya-radius-xs);
+    background: var(--uya-bg-control);
+    background: color-mix(in oklab, var(--badge-accent) 12%, var(--uya-bg-control));
+    color: var(--uya-text-secondary);
+    color: color-mix(in oklab, var(--badge-accent) 72%, var(--uya-text-primary));
+    font-size: var(--uya-text-2xs);
+    font-weight: 550;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+
+  .familyBadge[data-family="orchestrator"] {
+    --badge-accent: var(--uya-info);
+  }
+
+  .familyBadge[data-family="claude"] {
+    --badge-accent: var(--uya-warning);
+  }
+
+  .familyBadge[data-family="gemini"] {
+    --badge-accent: var(--uya-accent);
+  }
+
+  .defaultBadge {
+    --badge-accent: var(--uya-positive);
+  }
+
+  .modelId {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--uya-text-subtle);
+    font-family: var(--uya-font-mono);
+    font-size: var(--uya-text-2xs);
+    line-height: 1.3;
+  }
+
+  @media (hover: hover) {
+    .autoButton:hover:not(:disabled),
+    .refreshButton:hover:not(:disabled) {
+      border-color: var(--uya-border-default);
+      background: var(--uya-bg-hover);
+      color: var(--uya-text-primary);
+    }
+
+    .autoButton[data-active="true"]:hover:not(:disabled) {
+      border-color: var(--uya-accent);
+      background: color-mix(in oklab, var(--uya-accent) 18%, var(--uya-bg-control));
+    }
+
+    .jumpButton:hover:not(:disabled) {
+      background: var(--uya-bg-hover);
+      color: var(--uya-text-primary);
+    }
+
+    button.cell:hover:not(:disabled) {
+      background: var(--uya-bg-hover);
+      background: color-mix(in oklab, var(--element-accent) 25%, var(--uya-bg-hover));
+    }
+
+    .otherCard:hover:not(:disabled) {
+      border-color: var(--uya-border-default);
+      background: var(--uya-bg-hover);
+    }
+
+    .otherCard[data-selected="true"]:hover:not(:disabled) {
+      border-color: var(--uya-accent);
+      background: color-mix(in oklab, var(--uya-accent) 18%, var(--uya-bg-hover));
+    }
+  }
+
+  @container (max-width: 44rem) {
     .scrollHint {
       display: block;
     }
@@ -155,7 +423,7 @@
 
   @container (min-width: 54rem) {
     .table {
-      --cell-height: 2.625rem;
+      --cell-height: 2.75rem;
     }
 
     .cell {
@@ -168,6 +436,24 @@
 
     .elementName {
       display: block;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .autoButton,
+    .refreshButton,
+    .jumpButton {
+      min-block-size: 2.75rem;
+    }
+
+    .table {
+      --cell-width: 2.75rem;
+      --cell-height: 2.75rem;
+    }
+
+    .cell {
+      min-inline-size: 44px;
+      min-block-size: 44px;
     }
   }
 }

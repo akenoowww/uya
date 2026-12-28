@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { gitBranches, gitCheckout, gitCommit, gitCreateBranch, gitDiff, gitDiscard, gitLog, gitStage, gitStatus, gitUnstage } from "./git";
+import {
+  gitBranches, gitCheckout, gitCommit, gitCreateBranch, gitDiff, gitDiscard,
+  gitLog, gitShowCommit, gitStage, gitStash, gitStatus, gitUnstage,
+} from "./git";
 
 let root: string;
 
@@ -98,6 +101,23 @@ describe("git status", () => {
     expect(await gitStatus(root)).toEqual({ isRepo: true, branch: "main", ahead: 1, behind: 1, changes: [] });
     await git("switch", "-q", "--detach");
     expect(await gitStatus(root)).toEqual({ isRepo: true, changes: [] });
+  });
+
+  test("detects unmerged merge conflicts while still hiding protected conflicted paths", async () => {
+    await commitFiles({ "conflict.txt": "base\n", ".env": "SYNTHETIC_FIXTURE=base\n" });
+    await git("switch", "-q", "-c", "side");
+    await commitFiles({ "conflict.txt": "side change\n", ".env": "SYNTHETIC_FIXTURE=side\n" });
+    await git("switch", "-q", "main");
+    await commitFiles({ "conflict.txt": "main change\n", ".env": "SYNTHETIC_FIXTURE=main\n" });
+    await expect(git("merge", "side")).rejects.toThrow();
+
+    const status = await gitStatus(root);
+    expect(status).toEqual({
+      isRepo: true,
+      branch: "main",
+      conflictedCount: 1,
+      changes: [{ path: "conflict.txt", status: "conflicted", staged: false }],
+    });
   });
 });
 
@@ -476,6 +496,17 @@ describe("git commit", () => {
     expect((await gitStatus(root)).changes).toEqual([]);
   });
 
+  test("attempts GPG signing only when explicitly opted in via sign=true", async () => {
+    await git("config", "--local", "user.name", "Uya Fixture");
+    await git("config", "--local", "user.email", "fixture@example.test");
+    await git("config", "--local", "gpg.program", "uya-fixture-gpg-does-not-exist");
+    await writeFile(join(root, "signed.md"), "fixture\n");
+    await gitStage(root, { all: true });
+    await expect(gitCommit(root, "Signed commit", true)).rejects.toMatchObject({ code: "IO" });
+    const unsigned = await gitCommit(root, "Unsigned commit", false);
+    expect(unsigned.subject).toBe("Unsigned commit");
+  });
+
   test("rejects empty or NUL messages, unstaged work and protected staged paths", async () => {
     await expect(gitCommit(root, " \n ")).rejects.toMatchObject({ code: "INVALID_INPUT" });
     await expect(gitCommit(root, "fixture\0message")).rejects.toMatchObject({ code: "INVALID_INPUT" });
@@ -594,5 +625,124 @@ describe("git log", () => {
     expect(log).toEqual([latest, expect.objectContaining({ hash: firstHash, subject: "Fixture baseline" })]);
     expect(await gitLog(root, -10)).toEqual([latest]);
     expect(await gitLog(root, 1000)).toEqual(log);
+  });
+});
+
+describe("git showCommit", () => {
+  test("returns commit metadata, stat and patch while filtering protected and out-of-workspace paths", async () => {
+    await mkdir(join(root, "app"));
+    await commitFiles({
+      "app/note.md": "baseline\n",
+      "outside.md": "outside base\n",
+      ".env": "SYNTHETIC_FIXTURE=base\n",
+    });
+    await writeFile(join(root, "app/note.md"), "updated\n");
+    await writeFile(join(root, "outside.md"), "outside edit\n");
+    await writeFile(join(root, ".env"), "SYNTHETIC_FIXTURE=secret\n");
+    await git("add", "--all");
+    await git("commit", "-qm", "Update note");
+    const hash = (await git("rev-parse", "HEAD")).trim();
+    const shortHash = hash.slice(0, 7);
+
+    const full = await gitShowCommit(root, shortHash);
+    expect(full).toMatchObject({
+      hash,
+      author: "Uya Fixture",
+      subject: "Update note",
+      truncated: false,
+    });
+    expect(full.diff).toContain("app/note.md");
+    expect(full.diff).toContain("+updated\n");
+    expect(full.diff).not.toMatch(/\.env|SYNTHETIC_FIXTURE/u);
+
+    const scoped = await gitShowCommit(join(root, "app"), hash);
+    expect(scoped.diff).toContain("+updated\n");
+    expect(scoped.diff).not.toContain("outside edit");
+    expect(scoped.diff).not.toMatch(/\.env|SYNTHETIC_FIXTURE/u);
+  });
+
+  test("truncates large commit patches cleanly and validates commit hashes", async () => {
+    await commitFiles({ "large.txt": "small\n" });
+    await writeFile(join(root, "large.txt"), "🌏".repeat(200_000) + "\n");
+    await git("add", "large.txt");
+    await git("commit", "-qm", "Huge commit");
+    const hash = (await git("rev-parse", "HEAD")).trim();
+
+    const detail = await gitShowCommit(root, hash);
+    expect(detail.truncated).toBe(true);
+    expect(detail.diff.endsWith("\n[Diff truncated at 512 KiB]\n")).toBe(true);
+    expect(detail.diff).not.toContain("\ufffd");
+    expect(Buffer.byteLength(detail.diff)).toBeLessThanOrEqual(512 * 1024);
+
+    for (const invalid of ["HEAD", "abc123", "ABCDEF1", "--stat", "deadbeef~1", "a".repeat(41)]) {
+      await expect(gitShowCommit(root, invalid)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+    await expect(gitShowCommit(root, "0".repeat(40))).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+});
+
+describe("git stash", () => {
+  test("lists, pushes, pops, and drops stashes while keeping protected and external files untouched", async () => {
+    await git("config", "--local", "user.name", "Uya Fixture");
+    await git("config", "--local", "user.email", "fixture@example.test");
+    await mkdir(join(root, "app"));
+    await commitFiles({
+      "app/note.md": "baseline\n",
+      "outside.md": "outside base\n",
+      ".env": "SYNTHETIC_FIXTURE=base\n",
+    });
+
+    const workspace = join(root, "app");
+    expect(await gitStash(workspace, { action: "list" })).toEqual({ action: "list", entries: [] });
+    await expect(gitStash(workspace, { action: "push" })).rejects.toMatchObject({ code: "CONFLICT" });
+
+    await writeFile(join(workspace, "note.md"), "first stash\n");
+    await writeFile(join(root, "outside.md"), "outside dirty\n");
+    await writeFile(join(root, ".env"), "SYNTHETIC_FIXTURE=dirty\n");
+
+    const pushed1 = await gitStash(workspace, { action: "push", message: "first wip" });
+    expect(pushed1.action).toBe("push");
+    expect(pushed1.entries).toHaveLength(1);
+    expect(pushed1.entries[0]).toMatchObject({ ref: "stash@{0}", message: expect.stringContaining("first wip") });
+    expect(pushed1.status?.changes).toEqual([]);
+    expect(await readFile(join(workspace, "note.md"), "utf8")).toBe("baseline\n");
+    expect(await readFile(join(root, "outside.md"), "utf8")).toBe("outside dirty\n");
+    expect(await readFile(join(root, ".env"), "utf8")).toBe("SYNTHETIC_FIXTURE=dirty\n");
+
+    await writeFile(join(workspace, "note.md"), "second stash\n");
+    const pushed2 = await gitStash(workspace, { action: "push", message: "second wip" });
+    expect(pushed2.entries.map(({ ref }) => ref)).toEqual(["stash@{0}", "stash@{1}"]);
+
+    const dropped = await gitStash(workspace, { action: "drop", ref: "stash@{0}" });
+    expect(dropped.entries).toHaveLength(1);
+    expect(dropped.entries[0]?.message).toContain("first wip");
+
+    const popped = await gitStash(workspace, { action: "pop", ref: "stash@{0}" });
+    expect(popped.entries).toEqual([]);
+    expect(popped.status?.changes).toEqual([{ path: "note.md", status: "modified", staged: false }]);
+    expect(await readFile(join(workspace, "note.md"), "utf8")).toBe("first stash\n");
+  });
+
+  test("validates stash references and refuses to pop stashes containing protected paths", async () => {
+    await git("config", "--local", "user.name", "Uya Fixture");
+    await git("config", "--local", "user.email", "fixture@example.test");
+    await commitFiles({ "note.md": "base\n", ".env": "SYNTHETIC_FIXTURE=base\n" });
+
+    for (const invalid of ["HEAD", "stash@{-1}", "stash@{0} --index", "--all", "0"]) {
+      await expect(gitStash(root, { action: "pop", ref: invalid })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      await expect(gitStash(root, { action: "drop", ref: invalid })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+    await expect(gitStash(root, { action: "pop", ref: "stash@{9}" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(gitStash(root, { action: "drop", ref: "stash@{9}" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    await writeFile(join(root, ".env"), "SYNTHETIC_FIXTURE=stashed\n");
+    await git("stash", "push", "-m", "manual protected stash");
+    await expect(gitStash(root, { action: "pop", ref: "stash@{0}" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await readFile(join(root, ".env"), "utf8")).toBe("SYNTHETIC_FIXTURE=base\n");
+
+    await writeFile(join(root, ".env.local"), "SYNTHETIC_FIXTURE=untracked-secret\n");
+    await git("stash", "push", "-u", "-m", "manual untracked protected stash");
+    await expect(gitStash(root, { action: "pop", ref: "stash@{0}" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(access(join(root, ".env.local"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

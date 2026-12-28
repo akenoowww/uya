@@ -5,6 +5,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { AdapterError } from "./provider-adapter";
+import { killProcessGroup } from "./process-utils";
 
 export interface AcpOptionMeta {
   id: string;
@@ -34,9 +35,13 @@ export interface AcpSession {
   sessionId?: string;
   model?: string;
   effort?: string;
+  mode?: string;
   configOptions: AcpOptionMeta[];
   availableModelIds: Set<string>;
+  availableModeIds: Set<string>;
+  agentCapabilities?: Readonly<Record<string, unknown>>;
   promptCapabilities?: Readonly<Record<string, unknown>>;
+  additionalDirectories: Set<string>;
   busy: boolean;
   lastUsedAt: number;
   idleTimer?: ReturnType<typeof setTimeout>;
@@ -54,14 +59,7 @@ function sessionKey(scope: SessionScope, cwd: string): string {
 }
 
 function terminateProcess(child: ChildProcessWithoutNullStreams): void {
-  if (process.platform !== "win32" && child.pid) {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-      return;
-    } catch {
-      // Fall back to the direct child when the process group is unavailable.
-    }
-  }
+  if (child.pid && killProcessGroup(child.pid, "SIGKILL")) return;
   try {
     if (process.platform === "win32") child.kill();
     else child.kill("SIGKILL");
@@ -193,6 +191,7 @@ export class AcpSessionPool {
       key, providerId: scope.providerId, conversationKey: scope.conversationKey,
       workspaceCwd: scope.cwd, accessMode: scope.accessMode, cwd, tempDir, child, closed,
       sessionAllowTools: new Set(), configOptions: [], availableModelIds: new Set(),
+      availableModeIds: new Set(), additionalDirectories: new Set(),
       busy: true, lastUsedAt: Date.now(),
     };
     let terminated = false;

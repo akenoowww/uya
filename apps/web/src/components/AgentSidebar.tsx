@@ -1,17 +1,26 @@
-import { useId, useMemo, useRef, useState } from "react";
-import { ActionIcon, Button, Group, Menu, NavLink, ScrollArea, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  CaretUp, ChartBar, ChatCircle, DotsThree, Folder, FolderOpen, FolderPlus, GearSix, MagnifyingGlass, Moon,
-  PencilSimple, Plus, SlidersHorizontal, Sun, Trash, UsersThree, Wrench, X,
+  ActionIcon, Button, Group, Menu, NavLink, ScrollArea, Stack, Text, TextInput, UnstyledButton,
+} from "@mantine/core";
+import {
+  CaretUp, ChartBar, ChatCircle, DotsThree, DownloadSimple, Export, Folder, FolderOpen, FolderPlus,
+  GearSix, GitFork, MagnifyingGlass, Moon, PencilSimple, Plus, PushPin, PushPinSlash,
+  SlidersHorizontal, Sun, Trash, UsersThree, Wrench, X,
 } from "@phosphor-icons/react";
-import type { ConversationSummary } from "@ide/protocol";
+import type { ConversationSummary, RunDetail } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
+import { formatRelativeAge } from "../formatters";
 import { formatShortcut, isMac } from "../shortcuts";
 import { useColorScheme } from "../theme";
 import { useWorkbench, useWorkbenchState } from "../workbenchContext";
 import {
-  conversationKey, formatRelativeAge, isSubagentConversation, sortSidebarProjects, workspaceLabel,
+  AGENT_SIDEBAR_DEFAULT_WIDTH, AGENT_SIDEBAR_MAX_WIDTH, AGENT_SIDEBAR_MIN_WIDTH,
+  computeThreadAttentionState, conversationKey, isImeComposing, isSubagentConversation,
+  sortSidebarProjects, workspaceLabel,
 } from "../workbenchStore";
+import type { ThreadAttentionState } from "../workbenchStore";
+
+type SidebarFilterTab = "all" | "attention" | "pinned";
 
 interface ProjectGroup {
   path: string | null;
@@ -22,24 +31,18 @@ interface ProjectGroup {
 
 export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
   const {
-    core, pickProject, closeProject, startNewThread, startNewThreadInProject, openThread,
+    core, confirmAction, pickProject, closeProject, startNewThread, startNewThreadInProject, openThread,
     renameConversation, openTeamModal, openSynapse, openSettings,
+    setAgentSidebarWidth, togglePinConversation, forkConversationBySummary, exportConversationMarkdown,
   } = useWorkbench();
-  const searchId = useId();
   const searchInput = useRef<HTMLInputElement>(null);
-  const searchToggle = useRef<HTMLButtonElement>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [filter, setFilter] = useState("");
+  const [filterTab, setFilterTab] = useState<SidebarFilterTab>("all");
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   const { resolved: colorScheme, toggle: toggleTheme } = useColorScheme();
-
-  function closeSearch() {
-    setFilter("");
-    setSearchOpen(false);
-    searchToggle.current?.focus();
-  }
 
   function clearSearch() {
     setFilter("");
@@ -48,6 +51,7 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
 
   const {
     workspace, recentWorkspaces, allConversations, activeConversationId, offline, details, paneRuns,
+    agentSidebarWidth, pinnedConversations,
   } = useWorkbenchState(useShallow((state) => ({
     workspace: state.workspace,
     recentWorkspaces: state.recentWorkspaces,
@@ -56,7 +60,52 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
     offline: Boolean(state.connectionError),
     details: state.details,
     paneRuns: state.paneRuns,
+    agentSidebarWidth: state.agentSidebarWidth,
+    pinnedConversations: state.pinnedConversations,
   })));
+
+  useEffect(() => {
+    function onPointerMove(event: PointerEvent) {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      const delta = event.clientX - drag.startX;
+      setAgentSidebarWidth(drag.startWidth + delta);
+    }
+    function onPointerUp() {
+      if (!dragStateRef.current) return;
+      dragStateRef.current = null;
+      document.body.style.cursor = "";
+    }
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+    };
+  }, [setAgentSidebarWidth]);
+
+  const pinnedSet = useMemo(() => new Set(pinnedConversations), [pinnedConversations]);
+
+  const { attentionByKey, attentionCount, pinnedCount } = useMemo(() => {
+    const map = new Map<string, ThreadAttentionState>();
+    let attn = 0;
+    let pins = 0;
+    for (const conv of allConversations) {
+      if (isSubagentConversation(conv)) continue;
+      const key = conversationKey(conv.workspacePath, conv.id);
+      const loadedIds = paneRuns[key] ?? [];
+      const loadedDetails = loadedIds
+        .map((id) => details[id])
+        .filter((item): item is RunDetail => Boolean(item));
+      const status = computeThreadAttentionState(conv, loadedDetails);
+      map.set(key, status);
+      if (status === "approval" || status === "running") attn += 1;
+      if (pinnedSet.has(key)) pins += 1;
+    }
+    return { attentionByKey: map, attentionCount: attn, pinnedCount: pins };
+  }, [allConversations, details, paneRuns, pinnedSet]);
 
   const groups = useMemo<ProjectGroup[]>(() => {
     const query = filter.trim().toLowerCase();
@@ -64,11 +113,26 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
     const latestActivityByPath = new Map<string, number>();
     const general: ConversationSummary[] = [];
 
+    const sortThreads = (list: ConversationSummary[]) => [...list].sort((a, b) => {
+      const aPinned = pinnedSet.has(conversationKey(a.workspacePath, a.id)) ? 1 : 0;
+      const bPinned = pinnedSet.has(conversationKey(b.workspacePath, b.id)) ? 1 : 0;
+      if (aPinned !== bPinned) return bPinned - aPinned;
+      return b.lastRunAt - a.lastRunAt;
+    });
+
     for (const conv of allConversations) {
       if (isSubagentConversation(conv)) continue;
       if (conv.workspacePath) {
         const prev = latestActivityByPath.get(conv.workspacePath) ?? 0;
         if (conv.lastRunAt > prev) latestActivityByPath.set(conv.workspacePath, conv.lastRunAt);
+      }
+      const key = conversationKey(conv.workspacePath, conv.id);
+      const attention = attentionByKey.get(key) ?? "idle";
+      if (filterTab === "attention" && attention !== "approval" && attention !== "running") {
+        continue;
+      }
+      if (filterTab === "pinned" && !pinnedSet.has(key)) {
+        continue;
       }
       if (query && !conv.title.toLowerCase().includes(query) && !(conv.workspacePath ?? "Без проекта").toLowerCase().includes(query)) {
         continue;
@@ -89,7 +153,8 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
 
     const result: ProjectGroup[] = [];
     for (const path of orderedPaths) {
-      const threads = (byPath.get(path) ?? []).sort((a, b) => b.lastRunAt - a.lastRunAt);
+      const threads = sortThreads(byPath.get(path) ?? []);
+      if (filterTab !== "all" && threads.length === 0) continue;
       if (query && threads.length === 0 && !path.toLowerCase().includes(query)) continue;
       result.push({
         path,
@@ -104,14 +169,19 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
         path: null,
         label: "Без проекта",
         isCurrent: workspace === null,
-        threads: general.sort((a, b) => b.lastRunAt - a.lastRunAt),
+        threads: sortThreads(general),
       });
     }
     return result;
-  }, [allConversations, filter, recentWorkspaces, workspace]);
+  }, [allConversations, attentionByKey, filter, filterTab, pinnedSet, recentWorkspaces, workspace]);
 
   return (
-    <aside hidden={hidden} className="agent-sidebar" aria-label="Проекты и задачи">
+    <aside
+      hidden={hidden}
+      className="agent-sidebar"
+      aria-label="Проекты и задачи"
+      style={{ position: "relative" }}
+    >
       <div className="agent-sidebar-top">
         <div className="agent-sidebar-actions">
           <Button
@@ -127,58 +197,105 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
           >
             Новый чат
           </Button>
-          <ActionIcon
-            ref={searchToggle}
-            className="quiet-icon-btn agent-sidebar-search-toggle"
-            size={28}
-            aria-label="Поиск по чатам"
-            aria-controls={searchId}
-            aria-expanded={searchOpen}
-            title={searchOpen ? "Закрыть поиск по чатам" : "Поиск по чатам"}
-            onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}
-          >
-            <MagnifyingGlass size={15} aria-hidden="true" />
-          </ActionIcon>
         </div>
 
         <div
-          hidden={!searchOpen}
-          id={searchId}
+          className="sidebar-filter-search"
           role="search"
-          aria-label="История чатов"
+          aria-label="Фильтр чатов"
           onKeyDown={(event) => {
-            if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+            if (event.key !== "Escape" || isImeComposing(event)) return;
+            if (!filter) return;
             event.preventDefault();
             event.stopPropagation();
-            if (filter) clearSearch();
-            else closeSearch();
+            clearSearch();
           }}
         >
-          {searchOpen && (
-            <TextInput
-              ref={searchInput}
-              size="xs"
-              role="searchbox"
-              aria-label="Поиск по чатам"
-              placeholder="Поиск по чатам"
-              autoComplete="off"
-              autoFocus
-              leftSection={<MagnifyingGlass size={14} aria-hidden="true" />}
-              rightSectionPointerEvents="auto"
-              value={filter}
-              onChange={(event) => setFilter(event.currentTarget.value)}
-              rightSection={filter ? (
-                <ActionIcon
-                  size={24}
-                  aria-label="Очистить поиск"
-                  title="Очистить поиск"
-                  onClick={clearSearch}
-                >
-                  <X size={13} aria-hidden="true" />
-                </ActionIcon>
-              ) : undefined}
-            />
-          )}
+          <TextInput
+            ref={searchInput}
+            size="xs"
+            role="searchbox"
+            aria-label="Фильтр чатов"
+            placeholder="Фильтр чатов…"
+            autoComplete="off"
+            leftSection={<MagnifyingGlass size={13} aria-hidden="true" />}
+            rightSectionPointerEvents="auto"
+            value={filter}
+            onChange={(event) => setFilter(event.currentTarget.value)}
+            rightSection={filter ? (
+              <ActionIcon
+                size={22}
+                variant="subtle"
+                color="gray"
+                aria-label="Очистить фильтр чатов"
+                title="Очистить фильтр"
+                onClick={clearSearch}
+              >
+                <X size={12} aria-hidden="true" />
+              </ActionIcon>
+            ) : undefined}
+          />
+        </div>
+
+        <div
+          className="sidebar-filter-tabs"
+          role="group"
+          aria-label="Фильтр списка чатов"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "auto minmax(0, 1fr) minmax(0, 1fr)",
+            gap: 2,
+            padding: 2,
+            borderRadius: "var(--uya-radius-sm)",
+          }}
+        >
+          {([
+            { id: "all", label: "Все", title: "Все чаты", count: 0 },
+            { id: "attention", label: "Внимание", title: "Активные чаты и запросы подтверждения", count: attentionCount },
+            { id: "pinned", label: "Важные", title: "Закреплённые чаты", count: pinnedCount },
+          ] as const).map((tab) => {
+            const active = filterTab === tab.id;
+            return (
+              <UnstyledButton
+                key={tab.id}
+                type="button"
+                className={`sidebar-filter-tab${active ? " active" : ""}`}
+                aria-pressed={active}
+                title={tab.title}
+                onClick={() => setFilterTab(tab.id)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 4,
+                  minInlineSize: 0,
+                  minBlockSize: 24,
+                  padding: "2px 6px",
+                  borderRadius: "calc(var(--uya-radius-sm) - 2px)",
+                  fontSize: "var(--uya-text-xs)",
+                  fontWeight: active ? 600 : 500,
+                }}
+              >
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {tab.label}
+                </span>
+                {tab.id === "attention" && tab.count > 0 && (
+                  <span
+                    className="sidebar-filter-count"
+                    style={{
+                      fontSize: "var(--uya-text-2xs)",
+                      fontWeight: 600,
+                      color: "var(--uya-warning)",
+                      fontVariantNumeric: "tabular-nums",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+              </UnstyledButton>
+            );
+          })}
         </div>
       </div>
 
@@ -197,8 +314,14 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
 
       <ScrollArea className="agent-sidebar-scroll" type="auto">
         <Stack gap={8} px={8} pb={8}>
-          {groups.length === 0 && filter.trim() ? (
-            <Text size="xs" c="dimmed" px={10} py={6} role="status">Ничего не найдено</Text>
+          {groups.length === 0 && (filter.trim() || filterTab !== "all") ? (
+            <Text size="xs" c="dimmed" px={10} py={6} role="status">
+              {filter.trim()
+                ? "Ничего не найдено"
+                : filterTab === "attention"
+                  ? "Нет активных задач и ожидающих подтверждений"
+                  : "Нет закреплённых чатов"}
+            </Text>
           ) : groups.length === 0 ? (
             <NavLink component="button" label="Открыть папку…" leftSection={<FolderOpen size={15} />}
               onClick={() => void pickProject()} />
@@ -250,17 +373,11 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
                   <div className="sidebar-thread-list" role="group" aria-label={group.label}>
                     {visible.map((conv) => {
                       const rowKey = `${conv.workspacePath ?? ""}:${conv.id}`;
+                      const convKey = conversationKey(conv.workspacePath, conv.id);
                       const isActive = conv.id === activeConversationId && conv.workspacePath === (workspace?.path ?? null);
+                      const isPinned = pinnedSet.has(convKey);
                       const isEditing = editingKey === rowKey;
-                      const loadedIds = paneRuns[conversationKey(conv.workspacePath, conv.id)];
-                      const loadedRuns = loadedIds?.map((id) => details[id]?.run).filter((r): r is NonNullable<typeof r> => Boolean(r));
-                      const latestLoaded = loadedRuns?.reduce(
-                        (latest, item) => (item.startedAt >= latest.startedAt ? item : latest),
-                        loadedRuns[0],
-                      );
-                      const isRunning = latestLoaded && latestLoaded.startedAt >= conv.lastRunAt
-                        ? loadedRuns!.some((item) => item.status === "running")
-                        : conv.lastStatus === "running";
+                      const attention = attentionByKey.get(convKey) ?? "idle";
                       const commitRename = async () => {
                         const trimmed = editingTitle.trim();
                         if (!trimmed || trimmed === conv.title) {
@@ -271,7 +388,7 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
                         if (ok) setEditingKey(null);
                       };
                       return (
-                        <div key={rowKey} className={`sidebar-thread-row${isActive ? " active" : ""}`}>
+                        <div key={rowKey} className={`sidebar-thread-row${isActive ? " active" : ""}${isPinned ? " pinned" : ""}`}>
                           {isEditing ? (
                             <TextInput
                               size="xs"
@@ -280,6 +397,7 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
                               onChange={(event) => setEditingTitle(event.currentTarget.value)}
                               onBlur={() => void commitRename()}
                               onKeyDown={(event) => {
+                                if (isImeComposing(event)) return;
                                 if (event.key === "Enter") {
                                   event.preventDefault();
                                   void commitRename();
@@ -305,18 +423,66 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
                                 title={conv.title}
                               >
                                 <Group gap={6} wrap="nowrap" justify="space-between" style={{ width: "100%", minWidth: 0 }}>
-                                  <Text size="sm" fw={isActive ? 500 : undefined} c={isActive ? "var(--uya-text-primary)" : "var(--uya-text-secondary)"} truncate="end" className="safe-truncate" style={{ flex: 1, minWidth: 0 }}>
-                                    {conv.title}
-                                  </Text>
-                                  <Group gap={5} wrap="nowrap" style={{ flexShrink: 0 }}>
-                                    {isRunning && <span className="mini-dot running" />}
-                                    <Text size="xs" c="dimmed" className="sidebar-thread-age">
-                                      {formatRelativeAge(conv.lastRunAt)}
+                                  <Group gap={5} wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+                                    {isPinned && (
+                                      <PushPin
+                                        size={11}
+                                        weight="fill"
+                                        color="var(--uya-text-subtle)"
+                                        aria-hidden="true"
+                                        style={{ flexShrink: 0 }}
+                                      />
+                                    )}
+                                    <Text
+                                      size="sm"
+                                      fw={isActive ? 500 : undefined}
+                                      c={isActive ? "var(--uya-text-primary)" : "var(--uya-text-secondary)"}
+                                      truncate="end"
+                                      className="safe-truncate"
+                                      style={{ flex: 1, minWidth: 0 }}
+                                    >
+                                      {conv.title}
                                     </Text>
                                   </Group>
+                                  <span
+                                    className="sidebar-thread-age sidebar-thread-status-trail"
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      justifyContent: "flex-end",
+                                      gap: 5,
+                                      flexShrink: 0,
+                                      transition: "opacity 110ms ease",
+                                    }}
+                                  >
+                                    {attention === "approval" && (
+                                      <span
+                                        className="mini-dot approval"
+                                        title="Ожидает подтверждения"
+                                        aria-label="Ожидает подтверждения"
+                                      />
+                                    )}
+                                    {attention === "running" && (
+                                      <span
+                                        className="mini-dot running"
+                                        title="Выполняется"
+                                        aria-label="Выполняется"
+                                      />
+                                    )}
+                                    {attention === "error" && (
+                                      <span
+                                        className="mini-dot error"
+                                        title="Ошибка"
+                                        aria-label="Ошибка"
+                                      />
+                                    )}
+                                    <Text span size="xs" c="dimmed">
+                                      {formatRelativeAge(conv.lastRunAt)}
+                                    </Text>
+                                  </span>
                                 </Group>
                               </UnstyledButton>
-                              <Menu position="bottom-end" width={170} withinPortal>
+                              <Menu position="bottom-end" width={204} withinPortal>
                                 <Menu.Target>
                                   <ActionIcon
                                     size={24}
@@ -332,6 +498,43 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
                                 </Menu.Target>
                                 <Menu.Dropdown>
                                   <Menu.Item
+                                    leftSection={isPinned ? <PushPinSlash size={13} /> : <PushPin size={13} />}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      togglePinConversation(conv.workspacePath, conv.id);
+                                    }}
+                                  >
+                                    {isPinned ? "Открепить" : "Закрепить"}
+                                  </Menu.Item>
+                                  <Menu.Item
+                                    leftSection={<GitFork size={13} />}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      void forkConversationBySummary(conv);
+                                    }}
+                                  >
+                                    Ответвить чат
+                                  </Menu.Item>
+                                  <Menu.Item
+                                    leftSection={<Export size={13} />}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      void exportConversationMarkdown(conv);
+                                    }}
+                                  >
+                                    Экспорт в Markdown
+                                  </Menu.Item>
+                                  <Menu.Item
+                                    leftSection={<DownloadSimple size={13} />}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      void exportConversationMarkdown(conv, { download: true });
+                                    }}
+                                  >
+                                    Скачать .md
+                                  </Menu.Item>
+                                  <Menu.Divider />
+                                  <Menu.Item
                                     leftSection={<PencilSimple size={13} />}
                                     onClick={(event) => {
                                       event.stopPropagation();
@@ -346,7 +549,14 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
                                     leftSection={<Trash size={13} />}
                                     onClick={(event) => {
                                       event.stopPropagation();
-                                      void core.deleteConversation(conv.id, conv.workspacePath);
+                                      confirmAction({
+                                        title: "Удалить чат?",
+                                        description: `Чат «${conv.title}» и вся его история будут удалены безвозвратно.`,
+                                        confirmLabel: "Удалить чат",
+                                        cancelLabel: "Отмена",
+                                        confirmColor: "red",
+                                        onConfirm: () => { void core.deleteConversation(conv.id, conv.workspacePath); },
+                                      });
                                     }}
                                   >
                                     Удалить чат
@@ -412,6 +622,36 @@ export function AgentSidebar({ hidden = false }: { hidden?: boolean }) {
           </ActionIcon>
         </Group>
       </div>
+
+      <div
+        className="sidebar-resizer agent-sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Изменить ширину боковой панели"
+        aria-valuemin={AGENT_SIDEBAR_MIN_WIDTH}
+        aria-valuemax={AGENT_SIDEBAR_MAX_WIDTH}
+        aria-valuenow={agentSidebarWidth}
+        tabIndex={0}
+        title="Потяните, чтобы изменить ширину (двойной клик — сброс)"
+        onPointerDown={(event) => {
+          event.preventDefault();
+          dragStateRef.current = { startX: event.clientX, startWidth: agentSidebarWidth };
+          document.body.style.cursor = "col-resize";
+        }}
+        onDoubleClick={() => setAgentSidebarWidth(AGENT_SIDEBAR_DEFAULT_WIDTH)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            setAgentSidebarWidth(agentSidebarWidth - 16);
+          } else if (event.key === "ArrowRight") {
+            event.preventDefault();
+            setAgentSidebarWidth(agentSidebarWidth + 16);
+          } else if (event.key === "Home") {
+            event.preventDefault();
+            setAgentSidebarWidth(AGENT_SIDEBAR_DEFAULT_WIDTH);
+          }
+        }}
+      />
     </aside>
   );
 }

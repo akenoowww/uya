@@ -103,7 +103,7 @@ export function TerminalPanel({
 
   function stopSession() {
     setSession(null);
-    setStatus("Session stopped");
+    setStatus("Сессия остановлена");
   }
 
   useImperativeHandle(controlsRef, () => ({
@@ -255,7 +255,7 @@ export function TerminalPanel({
               leftSection={<Stop size={12} weight="fill" aria-hidden="true" />}
               onClick={stopSession}
             >
-              Stop
+              Остановить
             </Button>
           )}
           {!running && (
@@ -267,7 +267,7 @@ export function TerminalPanel({
               leftSection={<Play size={13} weight="fill" aria-hidden="true" />}
               onClick={startSession}
             >
-              {hasStarted ? "Restart" : "Start"}
+              {hasStarted ? "Перезапустить" : "Запустить"}
             </Button>
           )}
         </div>
@@ -282,20 +282,20 @@ export function TerminalPanel({
       )}
       {session ? <div className="terminal-viewport" ref={viewport} /> : (
         <Stack align="center" justify="center" gap="xs" flex={1} p="lg" ta="center">
-          <TerminalWindow size={24} weight="duotone" color="var(--muted)" aria-hidden="true" />
-          <Text size="sm" fw={600}>Start an interactive session</Text>
+          <TerminalWindow size={24} weight="duotone" color="var(--uya-text-muted)" aria-hidden="true" />
+          <Text size="sm" fw={600}>Запустите интерактивную сессию</Text>
           <Text id={directoryHint} size="xs" c="dimmed">
-            {cwd ? "Starts in the project folder with write access." : "Starts in your home folder."}
+            {cwd ? "Запускается в папке проекта с правом записи." : "Запускается в домашней папке."}
           </Text>
           <Button
             size="compact-xs"
-            color="brand"
-            variant="light"
+            color="ink"
+            variant="filled"
             disabled={!bridge}
             leftSection={<Play size={12} weight="fill" aria-hidden="true" />}
             onClick={startSession}
           >
-            {hasStarted ? "Restart" : "Start"}
+            {hasStarted ? "Перезапустить" : "Запустить"}
           </Button>
         </Stack>
       )}

@@ -3,8 +3,6 @@ import type { BoardTask, TaskBoardSnapshot, TaskRpc } from "@ide/protocol";
 import { runAutopilot, type TaskServices } from "./tasks-autopilot";
 import { RpcError } from "./validation";
 
-export { taskSchemas } from "./tasks-schema";
-
 type Handlers = { [K in keyof TaskRpc]: (params: TaskRpc[K][0]) => TaskRpc[K][1] };
 interface Dependencies extends TaskServices {
   history: {
@@ -13,6 +11,7 @@ interface Dependencies extends TaskServices {
   };
   onShutdown?: (callback: () => Promise<void>) => void;
   onWorkspaceChange?: (callback: () => void) => void;
+  registerActivity?: (busy: () => boolean) => void;
 }
 
 function find(board: TaskBoardSnapshot, id: string, revision?: number) {
@@ -54,6 +53,7 @@ function touch(task: BoardTask) {
 export function createTaskHandlers(services: Dependencies): Handlers {
   const { history, requireRoot } = services;
   const active = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  services.registerActivity?.(() => active.size > 0);
   const key = (root: string) => "task-board:v1:" + root;
   let closing = false;
 

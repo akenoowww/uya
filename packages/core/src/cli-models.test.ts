@@ -340,6 +340,49 @@ rl.on("line", (line) => {
   }
 });
 
+test("discovers Claude per-model efforts and derives sonnet alias from default entry description", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "uya-cli-claude-efforts-"));
+  try {
+    const command = await createFakeCli(fixture, "claude", `
+import readline from "node:readline";
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type === "control_request" && msg.request?.subtype === "initialize") {
+    console.log(JSON.stringify({
+      type: "control_response",
+      response: {
+        subtype: "success",
+        request_id: msg.request_id,
+        response: {
+          models: [
+            { value: "default", displayName: "Default (recommended)", description: "Sonnet 4.6 · Best for everyday tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"] },
+            { value: "sonnet[1m]", displayName: "Sonnet (1M)", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"] },
+            { value: "opus", displayName: "Opus", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "max"] },
+            { value: "haiku", displayName: "Haiku", description: "Haiku 4.5" },
+          ],
+        },
+      },
+    }));
+    process.exit(0);
+  }
+});
+`);
+    expect(await discoverCliModels("claude", { command, home: fixture, env: fixtureEnv(), timeoutMs: 3_000 })).toEqual({
+      defaultModel: "sonnet",
+      models: ["sonnet", "sonnet[1m]", "opus", "haiku"],
+      supportedEfforts: ["low", "medium", "high", "max"],
+      modelEfforts: {
+        sonnet: ["low", "medium", "high"],
+        "sonnet[1m]": ["low", "medium", "high"],
+        opus: ["low", "medium", "high", "max"],
+        haiku: [],
+      },
+    });
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
 test("discovers Antigravity models, exact per-model efforts, and its built-in image generator", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "uya-cli-antigravity-acp-"));
   try {
@@ -412,7 +455,7 @@ rl.on("line", (line) => {
       command,
       home: fixture,
       env: fixtureEnv(),
-      timeoutMs: 3_000,
+      timeoutMs: 5_000,
     });
     expect(discovered).toEqual({
       defaultModel: "gemini-4-neon",
@@ -511,7 +554,7 @@ if (args[0] === "models") {
       command,
       home: fixture,
       env: fixtureEnv(),
-      timeoutMs: 3_000,
+      timeoutMs: 5_000,
     });
     expect(discovered).toEqual({
       defaultModel: undefined,
@@ -576,7 +619,7 @@ rl.on("line", (line) => {
     const env = { ...fixtureEnv(), GEMINI_CLI_SYSTEM_SETTINGS_PATH: undefined };
     expect(await discoverCliModels("gemini", { command: acpCli, home: fixture, env, timeoutMs: 3_000 })).toEqual({
       defaultModel: "gemini-3.8-flash",
-      models: ["gemini-3.8-flash", "auto", "gemini-3.1-pro-preview"],
+      models: ["gemini-3.8-flash", "gemini-3.1-pro-preview"],
       supportedEfforts: geminiCliEfforts,
     });
     expect(await discoverCliModels("gemini", {
@@ -584,7 +627,7 @@ rl.on("line", (line) => {
     })).toEqual({
       defaultModel: "gemini-3.8-flash",
       defaultEffort: "medium",
-      models: ["gemini-3.8-flash", "auto", "gemini-3.1-pro-preview"],
+      models: ["gemini-3.8-flash", "gemini-3.1-pro-preview"],
       supportedEfforts: ["low", "medium", "high"],
     });
 
@@ -603,7 +646,7 @@ if (args[0] === "models" && args[1] === "list" && args.includes("json")) {
 `);
     expect(await discoverCliModels("gemini", { command: listOnlyCli, home: fixture, env, timeoutMs: 3_000 })).toEqual({
       defaultModel: "gemini-3.8-flash",
-      models: ["gemini-3.8-flash", "auto"],
+      models: ["gemini-3.8-flash"],
       supportedEfforts: geminiCliEfforts,
     });
   } finally {
@@ -622,6 +665,15 @@ if (args[0] === "models" && args[1] === "list") {
       { name: "models/gemini-4-hydrogen", supportedGenerationMethods: ["generateContent"], thinking: true },
       { name: "models/gemini-4-neon", supportedGenerationMethods: ["generateContent"], thinking: true },
       { name: "models/gemma-4-31b-it", supportedGenerationMethods: ["generateContent"], thinking: false },
+      { name: "models/gemini-3.8-flash-tts", supportedGenerationMethods: ["generateContent"], thinking: false },
+      { name: "models/lyria-4", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-omni-1.2-flash", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-transcribe-1", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-live-1", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/genie-4", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-nano-banana-2.1", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/gemini-robotics-er-2-preview", supportedGenerationMethods: ["generateContent"] },
+      { name: "models/custom-image-catalog-only", supportedGenerationMethods: ["generateContent"] },
       { name: "models/text-embedding-004", supportedGenerationMethods: ["embedContent"] },
       { name: "models/--flag-injection", supportedGenerationMethods: ["generateContent"] },
     ],
@@ -630,6 +682,7 @@ if (args[0] === "models" && args[1] === "list") {
   console.log(JSON.stringify([
     { group: "Gemini", value: "gemini-4-hydrogen", default: true },
     { group: "Image", value: "gemini-nano-banana-2.1", default: false },
+    { group: "Image", value: "custom-image-catalog-only", default: false },
   ]));
 } else if (args[0] === "generate" && args.includes("--schema")) {
   console.log(JSON.stringify({
@@ -764,13 +817,14 @@ rl.on("line", (line) => {
   }
 });
 
-test("discovers OpenCode models via opencode models --pure with isolated env and refresh flag", async () => {
+test("discovers OpenCode models via opencode models --pure preserving auth and refresh flag", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "uya-cli-opencode-"));
   try {
     const command = await createFakeCli(fixture, "opencode", `
 const args = process.argv.slice(2);
 if (args[0] !== "models" || !args.includes("--pure")) process.exit(2);
-if (process.env.OPENCODE_AUTH_CONTENT !== "{}" || process.env.OPENCODE_DB !== ":memory:") process.exit(3);
+if (process.env.OPENCODE_AUTH_CONTENT !== undefined || process.env.OPENCODE_DB !== ":memory:") process.exit(3);
+if (process.env.OPENCODE_DISABLE_PROJECT_CONFIG !== "1") process.exit(4);
 console.log("Warning: ignoring non-model line with spaces");
 console.log("opencode/big-pickle");
 console.log("anthropic/claude-sonnet-4-6");
@@ -802,6 +856,48 @@ console.log("--bad/model");
       models: ["opencode/big-pickle", "anthropic/claude-sonnet-4-6", "openai/gpt-6.2-sol"],
       supportedEfforts: ["low", "medium", "high", "max"],
     });
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("discovers Kimi models and per-model efforts from kimi provider list --json without exposing secrets", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "uya-cli-kimi-"));
+  try {
+    await mkdir(join(fixture, ".kimi"), { recursive: true });
+    await writeFile(join(fixture, ".kimi", "config.toml"), 'default_model = "kimi-code/k3"\n');
+    const command = await createFakeCli(fixture, "kimi", `
+const args = process.argv.slice(2);
+if (args[0] === "provider" && args[1] === "list" && args.includes("--json")) {
+  console.log(JSON.stringify({
+    providers: { "managed:kimi-code": { apiKey: "secret-must-not-leak" } },
+    models: {
+      "kimi-code/kimi-for-coding": { model: "kimi-for-coding" },
+      "kimi-code/k3": { model: "k3", supportEfforts: ["low", "high", "max"], defaultEffort: "high" },
+      "--bad-flag": { model: "bad" },
+    },
+  }));
+} else {
+  process.exit(2);
+}
+`);
+    const discovered = await discoverCliModels("kimi", {
+      command,
+      home: fixture,
+      env: fixtureEnv(),
+      timeoutMs: 3_000,
+    });
+    expect(discovered).toEqual({
+      defaultModel: "kimi-code/k3",
+      defaultEffort: "high",
+      models: ["kimi-code/k3", "kimi-code/kimi-for-coding"],
+      supportedEfforts: ["low", "high", "max"],
+      modelEfforts: {
+        "kimi-code/kimi-for-coding": [],
+        "kimi-code/k3": ["low", "high", "max"],
+      },
+    });
+    expect(JSON.stringify(discovered)).not.toContain("secret-must-not-leak");
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }

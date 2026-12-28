@@ -1,13 +1,12 @@
-import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import {
   lstat, mkdir, open, opendir, realpath, rename, rm, unlink, writeFile, type FileHandle,
 } from "node:fs/promises";
-import { devNull } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import type { CheckpointRestoreResult, CheckpointSummary, RunFileChange } from "@ide/protocol";
 import * as z from "zod";
+import { decode, execGit, filterOverrides, GitExecError, nulRecords, spawnGit } from "./git-exec";
 import type { History } from "./history";
 import { RpcError } from "./validation";
 import { canonicalDirectory, isProtectedRelativePath, relativePath, WorkspaceError } from "./workspace-files";
@@ -15,11 +14,11 @@ import { canonicalDirectory, isProtectedRelativePath, relativePath, WorkspaceErr
 const MIB = 1024 * 1024;
 const MAX_GIT_FILE_BYTES = 2 * MIB;
 const KEEP_CHECKPOINTS = 30;
+const CHECKPOINT_GIT_ERROR = "Git could not read the workspace for this checkpoint.";
 const checkpointId = /^[A-Za-z0-9_-]{1,100}$/u;
 const sha256 = /^[a-f0-9]{64}$/u;
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const excludedDirectories = new Set(["node_modules", ".next", ".venv", "__pycache__", "target", "dist", "build"]);
-const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function allowedPath(path: string): boolean {
   try {
@@ -188,68 +187,27 @@ function digest(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-const gitFlags = [
-  "--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false",
-  "-c", "core.hooksPath=" + devNull, "-c", "maintenance.auto=false",
-];
-
-class CheckpointGitError extends WorkspaceError {
-  constructor(readonly exitCode?: number | string | null, readonly notRepository = false) {
-    super("IO", "Git could not read the workspace for this checkpoint.");
-  }
-}
-
-function gitOptions(root: string) {
-  const env = { ...process.env };
-  for (const name of Object.keys(env)) {
-    if (name.toUpperCase().startsWith("GIT_")) delete env[name];
-  }
-  Object.assign(env, { GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", LC_ALL: "C" });
-  return { cwd: root, env, timeout: 8000 };
-}
-
-function gitRead(root: string, args: string[]): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    execFile("git", [...gitFlags, ...args], {
-      ...gitOptions(root), encoding: "buffer", maxBuffer: 8 * MIB,
-    }, (error, stdout, stderr) => {
-      if (error) reject(new CheckpointGitError(error.code, /^fatal: not a git repository\b/u.test(stderr.toString())));
-      else resolve(stdout);
-    });
-  });
+async function gitRead(root: string, args: string[]): Promise<Buffer> {
+  return (await execGit(root, args, { maxBuffer: 8 * MIB, errorMessage: CHECKPOINT_GIT_ERROR })).stdout;
 }
 
 function gitWriteBlob(root: string, object: string, output: FileHandle): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("git", [...gitFlags, "cat-file", "blob", object], {
-      ...gitOptions(root), stdio: ["ignore", output.fd, "ignore"],
-    });
-    child.once("error", () => reject(new CheckpointGitError()));
-    child.once("close", (code) => code === 0 ? resolve() : reject(new CheckpointGitError(code)));
+  return spawnGit(root, ["cat-file", "blob", object], ["ignore", output.fd, "ignore"], {
+    errorMessage: CHECKPOINT_GIT_ERROR,
   });
 }
 
-function* gitRecords(output: Buffer): Generator<string | undefined, void, unknown> {
-  let start = 0;
-  for (let end = output.indexOf(0); end !== -1; end = output.indexOf(0, start)) {
-    try {
-      yield decoder.decode(output.subarray(start, end));
-    } catch (error) {
-      // Paths that cannot round-trip through the workspace API are out of scope.
-      if (!(error instanceof TypeError)) throw error;
-      yield undefined;
-    }
-    start = end + 1;
-  }
+function isNotGitRepository(error: unknown): boolean {
+  return error instanceof GitExecError && /^fatal: not a git repository\b/u.test(error.stderr);
 }
 
 async function gitHead(root: string): Promise<string | undefined> {
   try {
     const head = (await gitRead(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).toString("ascii").trim();
-    if (!objectId.test(head)) throw new CheckpointGitError();
+    if (!objectId.test(head)) throw new GitExecError(CHECKPOINT_GIT_ERROR);
     return head;
   } catch (error) {
-    if (error instanceof CheckpointGitError && error.exitCode === 1) return undefined;
+    if (error instanceof GitExecError && error.exitCode === 1) return undefined;
     throw error;
   }
 }
@@ -259,18 +217,20 @@ async function repositoryAt(root: string): Promise<Repository | undefined> {
   try {
     output = await gitRead(root, ["rev-parse", "--is-inside-work-tree", "--show-prefix"]);
   } catch (error) {
-    if (error instanceof CheckpointGitError && error.notRepository) return undefined;
-    if (!(error instanceof CheckpointGitError) || error.exitCode !== "ENOENT") throw error;
+    if (isNotGitRepository(error)) return undefined;
+    if (!(error instanceof GitExecError) || error.exitCode !== "ENOENT") throw error;
     // A plain directory can still use checkpoints on a machine without Git.
     for (let path = root; ; path = dirname(path)) {
       if (await statIfPresent(join(path, ".git"))) throw error;
       if (path === dirname(path)) return undefined;
     }
   }
-  const [inside, prefix] = decoder.decode(output).split(/\r?\n/u, 2);
+  const text = decode(output);
+  if (text === undefined) throw new GitExecError(CHECKPOINT_GIT_ERROR);
+  const [inside, prefix] = text.split(/\r?\n/u, 2);
   if (inside === "false") throw new WorkspaceError("INVALID_INPUT", "Choose a Git working directory.");
   if (inside !== "true" || prefix === undefined || (prefix && !allowedPath(prefix + "entry"))) {
-    throw new CheckpointGitError();
+    throw new GitExecError(CHECKPOINT_GIT_ERROR);
   }
   return { root, prefix, headCommit: await gitHead(root) };
 }
@@ -283,7 +243,7 @@ function gitWorkspacePath(workspace: Workspace, repo: Repository, gitPath: strin
 
 async function gitTree(repo: Repository, head: string): Promise<Map<string, string>> {
   const tree = new Map<string, string>();
-  for (const record of gitRecords(await gitRead(repo.root, ["ls-tree", "-r", "-z", "--full-name", head, "--", "."]))) {
+  for (const record of nulRecords(await gitRead(repo.root, ["ls-tree", "-r", "-z", "--full-name", head, "--", "."]))) {
     if (record === undefined) continue;
     const row = /^100[0-7]{3} blob ([a-f0-9]+)\t/u.exec(record);
     if (row && objectId.test(row[1])) tree.set(record.slice(row[0].length), row[1]);
@@ -296,7 +256,7 @@ async function gitPaths(repo: Repository, ignored = false): Promise<string[]> {
     "ls-files", "-z", "--full-name", "--others", "--exclude-standard",
     ...(ignored ? ["--ignored", "--directory"] : ["--cached"]), "--", ".",
   ]);
-  return [...new Set(gitRecords(output))].filter((path) => path !== undefined);
+  return [...new Set(nulRecords(output))].filter((path) => path !== undefined);
 }
 
 async function ignoredGitPaths(workspace: Workspace, repo: Repository): Promise<string[]> {
@@ -310,22 +270,6 @@ async function ignoredGitPaths(workspace: Workspace, repo: Repository): Promise<
   return paths;
 }
 
-async function filterOverrides(root: string): Promise<string[]> {
-  let output: Buffer;
-  try {
-    output = await gitRead(root, [
-      "config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$",
-    ]);
-  } catch (error) {
-    if (error instanceof CheckpointGitError && error.exitCode === 1) return [];
-    throw error;
-  }
-  return [...new Set(gitRecords(output))].flatMap((name) => {
-    if (!name || /[=\u0000-\u001f\u007f]/u.test(name)) throw new CheckpointGitError();
-    return ["-c", name + (name.endsWith(".required") ? "=false" : "=")];
-  });
-}
-
 async function protectedRenameTargets(repo: Repository, head = repo.headCommit): Promise<Set<string>> {
   // Compare index entries using exact rename detection. This does not read working-tree contents.
   const output = await gitRead(repo.root, [
@@ -333,7 +277,7 @@ async function protectedRenameTargets(repo: Repository, head = repo.headCommit):
     "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", ...(head ? [head] : []), "--",
   ]);
   const blocked = new Set<string>();
-  const records = gitRecords(output);
+  const records = nulRecords(output);
   for (const status of records) {
     const source = records.next().value;
     if (!status || !/^[RC]/u.test(status)) continue;
@@ -347,7 +291,7 @@ async function gitChanges(
   workspace: Workspace, repo: Repository, paths: Iterable<string>, blocked: Set<string>,
 ): Promise<Set<string>> {
   // Filter overrides suppress external clean commands, including required filters.
-  const overrides = await filterOverrides(repo.root);
+  const overrides = await filterOverrides(repo.root, CHECKPOINT_GIT_ERROR);
   const exclusions: string[] = [];
   for (const path of new Set(paths)) {
     if (blocked.has(path) || !gitWorkspacePath(workspace, repo, path)) exclusions.push(":(top,literal,exclude)" + path);
@@ -357,7 +301,7 @@ async function gitChanges(
     "--ignore-submodules=all", "--", ".", ...exclusions,
   ]);
   // With rename detection disabled, a move is a delete and an addition.
-  return new Set([...gitRecords(output)].filter((record) => record !== undefined).map((record) => record.slice(3)));
+  return new Set([...nulRecords(output)].filter((record) => record !== undefined).map((record) => record.slice(3)));
 }
 
 async function gitCapture(workspace: Workspace, repo: Repository) {

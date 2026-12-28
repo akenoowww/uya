@@ -141,6 +141,13 @@ try {
   assert.deepEqual(terminal.terminalArgs, ["some; literal argument"]);
 
   const project = await rpc("workspace.open", { path: fixture });
+  const batch = [{ path: "first.txt", text: "before", revision: null }, { path: "second.txt", text: "other", revision: null }];
+  await rpc("workspace.applyEdits", { workspacePath: project.path, edits: batch });
+  const first = await rpc("workspace.read", { path: "first.txt", workspacePath: project.path });
+  await assert.rejects(rpc("workspace.applyEdits", {
+    workspacePath: project.path, edits: [{ ...first, text: "after" }, { ...batch[1]!, revision: "stale" }],
+  }), /changed/);
+  assert.deepEqual(await rpc("workspace.read", { path: "first.txt", workspacePath: project.path }), first);
   const conversationId = "fixture-conversation";
   await rpc("runs.setRules", { rules: [{ extension: "ts", minContextChars: 10, tag: "review", providerId: "codex" }] });
   const selected = await rpc("workspace.read", { path: "main.ts" });
@@ -154,6 +161,7 @@ try {
   assert.deepEqual(routedEvents.map(({ seq }) => seq), [1, 2, 3]);
   assert.equal(routedEvents[1]!.type, "text");
   const routedRun = await rpc("runs.get", { id: routed.id });
+  assert.equal(routedRun.workspacePath, project.path);
   assert.equal(routedRun.run.status, "succeeded");
   assert.equal(routedRun.run.promptVersion, "fixture-v1");
   assert.equal(routedRun.run.inputTokens, 21);
@@ -164,6 +172,7 @@ try {
   assert.equal((await rpc("runs.get", { id: followup.id })).run.status, "succeeded");
 
   const switched = await rpc("workspace.open", { path: otherProject });
+  await assert.rejects(rpc("workspace.applyEdits", { workspacePath: project.path, edits: batch }), /workspace changed/);
   assert.deepEqual(await rpc("runs.conversation", { id: conversationId, workspacePath: switched.path }), []);
   await assert.rejects(rpc("workspace.read", { path: "main.ts", workspacePath: project.path }), /workspace changed/);
   await assert.rejects(rpc("runs.start", { conversationId, workspacePath: project.path, prompt: "stale project" }), /workspace changed/);
@@ -184,11 +193,13 @@ try {
   assert.equal((await rpc("runs.get", { id: recovered.id })).run.status, "succeeded");
 
   const cancel = await rpc("runs.start", { providerId: "codex", prompt: "cancel", conversationId });
+  assert.deepEqual(await rpc("app.activity", {}), { running: true, writing: false });
   await assert.rejects(rpc("runs.start", { providerId: "codex", prompt: "second", conversationId }), /current turn/);
   const cancelledEvents = stream(cancel.id);
   await rpc("runs.cancel", { id: cancel.id });
   await cancelledEvents;
   assert.equal((await rpc("runs.get", { id: cancel.id })).run.status, "cancelled");
+  assert.deepEqual(await rpc("app.activity", {}), { running: false, writing: false });
 
   await server.close();
   server = startServer(options);

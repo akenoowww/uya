@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Open Uya Studio with `⌘⇧U` on macOS or `Ctrl+Shift+U` on Windows. Both layouts share a project task board with dependencies and reusable workflows. Track tasks manually or set a time limit, choose review and verification steps, and approve an autopilot run. An optional budget stops further steps when estimated spending reaches the limit.
+- Inspect agent activity, respond to pending tool requests and open a step’s full run history. The agent layout keeps the task and unsent chat draft in place while you review the response.
+- Keep local project notes and choose whether to share them with agents. Explore the project map, inspect HTML without running scripts, and attach a selected element to a draft.
+- Studio also includes GitHub issues, pull requests and Actions runs, an extension catalog and connection diagnostics. Session restore and notifications are optional. Dictation adds text to the draft on supported devices.
 - Open Settings to choose a layout, reopen an existing project, review its instructions and agent access, or launch a detected CLI for sign-in. The terminal opens to the right of the workspace and keeps the session alive when hidden.
 - The new agent workspace brings project conversations, the transcript, a shared composer, and a context inspector into one window. Choose the classic split workbench in Settings → General or from the command palette.
 - Choose a lead model and its teammates, send a request directly to one model, or compare replies from two to four models. Specialist calls show the assigned task and returned findings in the transcript.
@@ -16,12 +20,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Choose files and individual hunks in the patch preview. Reopen a manually edited patch from the command palette during the same session.
+- Uya checks for drafts, active agents, tasks and verification before a restart. Closing the window or choosing Quit from the macOS app menu warns about work that would be lost.
+- Pick an Antigravity model directly from the periodic table. If a model is unavailable for your account, refresh the list or retry with an available alternative.
 - Model, effort, access, and terminal-session pickers use the desktop app’s Mantine controls and keyboard navigation.
 - Updated the app icon, light and dark themes, and command palette for both workspace layouts.
 - On a fresh installation, opening a project selects Agent access for providers that can edit files. Choose Explore for read-only work. Chats without an open folder start in Isolated mode.
 
 ### Fixed
 
+- Project changes clear the previous comparison, verification output and attached context. Switching chats prompts before discarding an unsent message.
+- Arena workflows retain the implementation author during review, keep the selected slot reserved through verification and release it after cancellation. Failed checks can be retried.
+- Uya checks all selected paths and revisions before writing a multi-file patch. If a write fails, it attempts to undo its own changes and identifies any files that need manual review.
+- The prompt to discard unsaved edits now appears in front of Studio, including in compact windows.
 - Synapse shows ranked alternatives from different team providers. An unavailable CLI can be replaced before a new specialist starts, and a failed specialist reports its actual error with available alternatives.
 - Starting a new specialist keeps its conversation separate from earlier specialists. Continuing an existing specialist restores its own history.
 - An isolated lead keeps its child runs isolated, and attaching an external file no longer grants CLI tools access to its entire parent directory.

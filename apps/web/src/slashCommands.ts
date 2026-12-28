@@ -8,6 +8,10 @@ export interface SlashCommand {
 
 export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "new", aliases: ["clear"], usage: "/new", description: "Начать новый чат и сбросить активную сессию" },
+  { name: "handoff", aliases: ["transfer"], usage: "/handoff", description: "Передать сводку контекста в новый чат или другую модель" },
+  { name: "export", aliases: ["markdown", "md"], usage: "/export", description: "Экспортировать активный чат в Markdown в буфер обмена" },
+  { name: "review", usage: "/review [focus]", description: "Прикрепить @git-diff и подготовить структурированный код-ревью", takesArg: true },
+  { name: "doctor", aliases: ["diag", "diagnostics"], usage: "/doctor", description: "Открыть диагностику CLI, подключений и среды" },
   { name: "attach", aliases: ["file", "upload"], usage: "/attach", description: "Прикрепить файлы, скриншоты или PDF с диска" },
   { name: "mode", usage: "/mode <isolated|explore|agent>", description: "Переключить режим доступа (Авто, Только чтение, Изолированно)", takesArg: true },
   { name: "model", usage: "/model <version>", description: "Переключить модель (или /model auto)", takesArg: true },

@@ -73,11 +73,18 @@ export function VoiceInput() {
     }
   }
 
-  return <Popover opened={opened} onChange={setOpened} position="top" shadow="md" width={280}>
+  return <Popover opened={opened} onChange={setOpened} position="top" shadow="md" width={280} withinPortal>
     <Popover.Target>
-      <ActionIcon type="button" variant={active ? "light" : "subtle"} color={active ? "red" : "gray"}
-        title={active ? "Остановить диктовку" : "Диктовка"} aria-label={active ? "Остановить диктовку" : "Диктовка"}
-        onClick={() => active ? listening.current?.stop() : setOpened(!opened)}>
+      <ActionIcon
+        type="button"
+        size={28}
+        className="quiet-icon-btn"
+        variant={active ? "light" : "subtle"}
+        color={active ? "red" : "gray"}
+        title={active ? "Остановить диктовку" : "Диктовка"}
+        aria-label={active ? "Остановить диктовку" : "Диктовка"}
+        onClick={() => active ? listening.current?.stop() : setOpened(!opened)}
+      >
         {active ? <Stop size={15} weight="fill" /> : <Microphone size={17} />}
       </ActionIcon>
     </Popover.Target>
@@ -85,11 +92,11 @@ export function VoiceInput() {
       {error && <Text size="xs" c="red" role="alert" mb="xs">{error}</Text>}
       {Engine && <>
         <Text size="xs" mb="xs">Текст попадёт в черновик. Система может передавать звук в облако для распознавания.</Text>
-        <Button size="xs" fullWidth onClick={start}>Начать диктовку · {languages[language]}</Button>
+        <Button size="xs" color="ink" fullWidth onClick={start}>Начать диктовку · {languages[language]}</Button>
       </>}
       <Text size="xs" c="dimmed" mt={Engine ? "xs" : 0}>{isMac ? "Для системной диктовки нажмите клавишу микрофона в поле ввода." :
         "Для системной диктовки в Windows нажмите Win + H в поле ввода."}</Text>
-      <Button variant="subtle" size="compact-xs" mt={5} onClick={() => { setOpened(false); focus(); }}>Перейти к вводу</Button>
+      <Button variant="subtle" color="gray" size="compact-xs" mt={5} onClick={() => { setOpened(false); focus(); }}>Перейти к вводу</Button>
     </Popover.Dropdown>
   </Popover>;
 }

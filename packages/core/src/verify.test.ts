@@ -160,6 +160,25 @@ describe("discoverVerifyPresets", () => {
 });
 
 describe("VerifyManager", () => {
+  test("cancelling while the working directory resolves prevents the command from starting", async () => {
+    const controller = new AbortController();
+    const start = manager.start({ workspacePath, cwd: workspacePath, command: "echo started > flag", signal: controller.signal });
+    controller.abort(new Error("cancelled by parent"));
+    await expect(start).rejects.toThrow("cancelled by parent");
+    expect(manager.busy).toBeFalse();
+    expect(existsSync(join(workspacePath, "flag"))).toBeFalse();
+  });
+
+  test("a parent signal stops a running check and releases the active slot before wait resolves", async () => {
+    const controller = new AbortController();
+    const run = await manager.start({ workspacePath, command: HOLD, signal: controller.signal });
+    expect(manager.busy).toBeTrue();
+    controller.abort();
+    expect(manager.get(run.id).status).toBe("cancelled");
+    expect((await manager.wait(run.id)).status).toBe("cancelled");
+    expect(manager.busy).toBeFalse();
+  });
+
   test("returns a running snapshot and completes with readable stdout and stderr", async () => {
     const cwd = join(workspacePath, "worktree");
     await mkdir(cwd);

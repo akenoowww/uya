@@ -36,31 +36,31 @@ export interface HexPalette {
 
 const PALETTES: Record<ResolvedColorScheme, HexPalette> = {
   dark: {
-    background: "#17181b",
-    panel: "#232429",
-    surface: "#2a2b31",
-    border: "#353740",
-    text: "#ececef",
+    background: "#131417",
+    panel: "#1c1d22",
+    surface: "#24252b",
+    border: "#2c2e36",
+    text: "#f0f1f4",
     accent: "#4c8bf5",
-    codeLineNumber: "#6d7079",
+    codeLineNumber: "#6a6d79",
     codeSelection: "#264066",
     codeSelectionInactive: "#202b3d",
-    terminalBackground: "#131416",
+    terminalBackground: "#0e0f12",
     terminalSelection: "#264066",
-    terminalBlack: "#1b1c20",
+    terminalBlack: "#17181c",
     terminalRed: "#e06c75",
     terminalGreen: "#52c987",
     terminalYellow: "#e0b566",
     terminalBlue: "#60a5fa",
     terminalMagenta: "#c084fc",
     terminalCyan: "#56b6c2",
-    terminalWhite: "#ededf0",
+    terminalWhite: "#f0f1f4",
   },
   light: {
-    background: "#ffffff",
+    background: "#f8f9fb",
     panel: "#ffffff",
     surface: "#eef0f4",
-    border: "#cfd4df",
+    border: "#c8cedb",
     text: "#14161b",
     accent: "#2563eb",
     codeLineNumber: "#8b92a1",
@@ -70,8 +70,8 @@ const PALETTES: Record<ResolvedColorScheme, HexPalette> = {
     terminalSelection: "#cce0ff",
     terminalBlack: "#14161b",
     terminalRed: "#c81e32",
-    terminalGreen: "#15803d",
-    terminalYellow: "#a16207",
+    terminalGreen: "#166534",
+    terminalYellow: "#854d0e",
     terminalBlue: "#2563eb",
     terminalMagenta: "#7e22ce",
     terminalCyan: "#0e7490",
@@ -140,7 +140,7 @@ export function applyColorSchemeToDocument(snapshot: ThemeSnapshot = getThemeSna
   const content = snapshot.preference === "auto" ? "light dark" : snapshot.preference;
   if (meta && meta.content !== content) meta.content = content;
   const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (themeColor) themeColor.content = snapshot.resolved === "dark" ? "#17181b" : "#ffffff";
+  if (themeColor) themeColor.content = snapshot.resolved === "dark" ? "#131417" : "#f8f9fb";
   syncNativeWindowTheme(snapshot.preference);
 }
 

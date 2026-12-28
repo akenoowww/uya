@@ -1,4 +1,4 @@
-import { Combobox, createTheme, defaultVariantColorsResolver, Select, TextInput } from "@mantine/core";
+import { Checkbox, Combobox, createTheme, defaultVariantColorsResolver, Radio, Select, Table, TextInput } from "@mantine/core";
 import type { CSSVariablesResolver, MantineColorsTuple, VariantColorsResolver } from "@mantine/core";
 
 /**
@@ -11,7 +11,7 @@ const graphite: MantineColorsTuple = [
   "#f0f1f4",
   "#cacbd2",
   "#999ca8",
-  "#7f8390",
+  "#9297a6",
   "#2c2e36",
   "#252730",
   "#1c1d22",
@@ -34,15 +34,15 @@ const neutral: MantineColorsTuple = [
   "#18191d",
 ];
 
-/** Cool blue for links and active controls. */
+/** Cool blue for links and active controls (calibrated for WCAG AA >= 4.5:1 with white text). */
 const brand: MantineColorsTuple = [
   "#eef5ff",
   "#d8e8ff",
   "#b2d1ff",
   "#85b6ff",
   "#60a5fa",
-  "#4c8bf5",
-  "#3b76db",
+  "#2f6bd6",
+  "#2563eb",
   "#2d60bc",
   "#224b96",
   "#183870",
@@ -72,12 +72,16 @@ const semanticSurfaceVars = {
   "--mantine-color-default-hover": "var(--uya-bg-hover)",
   "--mantine-color-default-color": "var(--uya-text-primary)",
   "--mantine-color-default-border": "var(--uya-border-default)",
-  "--mantine-color-disabled": "var(--uya-bg-elevated)",
+  "--mantine-color-disabled": "var(--uya-bg-control)",
   "--mantine-color-disabled-color": "var(--uya-text-subtle)",
-  "--mantine-color-disabled-border": "var(--uya-border-subtle)",
+  "--mantine-color-disabled-border": "var(--uya-border-default)",
   "--mantine-color-ink-filled": "var(--uya-action-bg)",
   "--mantine-color-ink-filled-hover": "var(--uya-action-bg-hover)",
   "--mantine-color-ink-contrast": "var(--uya-action-fg)",
+  "--mantine-color-yellow-text": "var(--uya-warning)",
+  "--mantine-color-yellow-light-color": "var(--uya-warning)",
+  "--mantine-color-yellow-light": "color-mix(in oklab, var(--uya-warning) 13%, transparent)",
+  "--mantine-color-yellow-light-hover": "color-mix(in oklab, var(--uya-warning) 20%, transparent)",
 };
 
 export const uyaCssVariablesResolver: CSSVariablesResolver = () => ({
@@ -97,7 +101,7 @@ const uyaVariantColorResolver: VariantColorsResolver = (input) => {
   if (input.variant === "subtle" && (!input.color || input.color === "gray")) {
     return {
       ...defaultResolved,
-      hover: "transparent",
+      hover: "color-mix(in oklab, var(--uya-bg-hover) 68%, transparent)",
       hoverColor: "var(--uya-text-primary)",
     };
   }
@@ -130,11 +134,11 @@ export const uyaTheme = createTheme({
   autoContrast: true,
   luminanceThreshold: 0.35,
   variantColorResolver: uyaVariantColorResolver,
-  white: "#f4f4f6",
+  white: "#ffffff",
   black: "#121214",
   defaultRadius: "md",
   cursorType: "pointer",
-  focusRing: "never",
+  focusRing: "auto",
   fontSmoothing: true,
   fontFamily: "var(--uya-font-sans)",
   fontFamilyMonospace: "var(--uya-font-mono)",
@@ -225,30 +229,56 @@ export const uyaTheme = createTheme({
         scrollbarSize: 8,
       },
     },
-    Checkbox: {
+    Checkbox: Checkbox.extend({
       defaultProps: {
         color: "ink",
         radius: "xs",
       },
-      styles: {
-        input: {
-          borderColor: "var(--uya-border-strong)",
-        },
-        icon: {
-          color: "var(--uya-action-fg)",
-        },
+      vars: (_theme, props) => {
+        const color = props.color ?? "ink";
+        if (color === "ink" && (props.variant === undefined || props.variant === "filled")) {
+          return {
+            root: {
+              "--checkbox-color": "var(--uya-action-bg)",
+              "--checkbox-icon-color": "var(--uya-action-fg)",
+            },
+          };
+        }
+        return { root: {} };
       },
-    },
-    Switch: {
+    }),
+    Radio: Radio.extend({
       defaultProps: {
         color: "ink",
       },
-      styles: {
-        track: {
-          borderColor: "var(--uya-border-default)",
-        },
+      vars: (_theme, props) => {
+        const color = props.color ?? "ink";
+        if (color === "ink" && (props.variant === undefined || props.variant === "filled")) {
+          return {
+            root: {
+              "--radio-color": "var(--uya-action-bg)",
+              "--radio-icon-color": "var(--uya-action-fg)",
+            },
+          };
+        }
+        return { root: {} };
+      },
+    }),
+    Switch: {
+      defaultProps: {
+        color: "ink",
+        withThumbIndicator: false,
       },
     },
+    Table: Table.extend({
+      vars: () => ({
+        table: {
+          "--table-striped-color": "color-mix(in oklab, var(--uya-bg-control) 52%, transparent)",
+          "--table-highlight-on-hover-color": "color-mix(in oklab, var(--uya-bg-hover) 55%, transparent)",
+          "--table-border-color": "var(--uya-border-subtle)",
+        },
+      }),
+    }),
     Menu: {
       defaultProps: {
         radius: "md",
@@ -283,12 +313,14 @@ export const uyaTheme = createTheme({
       },
       styles: {
         root: {
-          backgroundColor: "var(--uya-bg-canvas)",
+          backgroundColor: "var(--uya-seg-track)",
           border: "1px solid var(--uya-border-subtle)",
+          padding: "2px",
         },
         indicator: {
-          backgroundColor: "var(--uya-bg-control)",
-          boxShadow: "none",
+          backgroundColor: "var(--uya-seg-indicator)",
+          border: "1px solid var(--uya-seg-indicator-border)",
+          boxShadow: "var(--uya-seg-indicator-shadow)",
         },
       },
     },

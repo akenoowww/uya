@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Code, Group, Paper, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
 import type { SlashCommand } from "../slashCommands";
 
@@ -9,9 +10,18 @@ interface Props {
 }
 
 export function SlashMenu({ commands, selectedIndex, onSelect, listboxId = "slash-menu-listbox" }: Props) {
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!commands.length) return;
+    listRef.current
+      ?.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex, commands.length]);
+
   if (!commands.length) return null;
   return (
-    <Paper id={listboxId} className="slash-menu" role="listbox" aria-label="Команды чата" shadow="lg" radius="md" withBorder p={4}>
+    <Paper ref={listRef} id={listboxId} className="slash-menu" role="listbox" aria-label="Команды чата" shadow="lg" radius="md" withBorder p={4}>
       <ScrollArea.Autosize mah={220} type="auto">
         <Stack gap={1}>
           {commands.map((command, index) => (

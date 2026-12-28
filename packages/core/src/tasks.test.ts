@@ -38,8 +38,10 @@ function fixture({ hold, verdicts = [], checks = [], workerAnswer = "answer", lo
     arenaId, id: "slot-1", paneId: "one", providerName: "worker", providerId: "worker", status: "ready",
     worktreePath: join(root, arenaId), branch: "feature", filesChanged: 0, additions: 0, deletions: 0, files: [],
   });
+  let busy!: () => boolean;
   const api = createTaskHandlers({
     history,
+    registerActivity: (read) => { busy = read; },
     requireRoot: (requested) => {
       if (requested !== current) throw new Error("wrong workspace");
       return current;
@@ -80,10 +82,10 @@ function fixture({ hold, verdicts = [], checks = [], workerAnswer = "answer", lo
       wait: async (id) => verifyRuns.find((r) => r.id === id)!,
     },
     arenas: {
-      get: async (id) => ({
-        id, status: "active", workspacePath: id === "wrong" ? "/other" : root, slots: [slot(id)],
-        baseBranch: "main", baseCommit: "abc", prompt: "Task", createdAt: 1,
-      }),
+      reserveTaskSlot: async (path, arenaId, slotId) => {
+        if (path !== root || arenaId === "wrong") throw new Error("wrong workspace");
+        return { arenaId, slotId, worktreePath: slot(arenaId).worktreePath, release: () => {} };
+      },
       slotDiff: async (id) => ({ diff: "changes from " + id, staged: false }),
       recordVerify: (id) => slot(id),
     },
@@ -102,7 +104,7 @@ function fixture({ hold, verdicts = [], checks = [], workerAnswer = "answer", lo
     }
     throw new Error("No task progress");
   };
-  return { api, calls, save, start, list, wait, verifyRuns, change: (path: string) => { current = path; switchProject(); } };
+  return { api, calls, save, start, list, wait, busy, verifyRuns, change: (path: string) => { current = path; switchProject(); } };
 }
 
 test("scopes templates and cards, checks RPC consent and rejects unsafe workflow parameters", () => {
@@ -252,8 +254,10 @@ test("conservatively interprets ambiguous review, respects repair count and cost
 });
 
 test("cancels in-flight runs, preserves unrelated changes and stops work on project switch", async () => {
-  const { api, save, start, wait, list, change } = fixture({ hold: true });
+  const { api, save, start, wait, list, change, busy } = fixture({ hold: true });
+  expect(busy()).toBe(false);
   const active = start(save());
+  expect(busy()).toBe(true);
   const next = save({ title: "Another" });
   expect(() => start(next)).toThrow("автопилот");
   expect(() => api["tasks.delete"](ref(active))).toThrow();
@@ -261,6 +265,7 @@ test("cancels in-flight runs, preserves unrelated changes and stops work on proj
   await wait(active.id, live);
   api["tasks.cancel"]({ workspacePath: root, id: active.id });
   expect((await wait(active.id)).outcome).toBe("cancelled");
+  expect(busy()).toBe(false);
   start(next);
   await wait(next.id, live);
   change(root + "-other");

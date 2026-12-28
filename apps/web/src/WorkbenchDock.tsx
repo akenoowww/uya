@@ -11,6 +11,7 @@ import { PromptLibrary } from "./PromptLibrary";
 import { RunPane, RunStatus, Transcript } from "./RunPane";
 import { TerminalPanel } from "./TerminalPanel";
 import type { PaneParams } from "./dockLayout";
+import { useColorScheme } from "./theme";
 import { useWorkbench, useWorkbenchState } from "./workbenchContext";
 import {
   conversationKey, isPaneBusy, paneAlias, paneDisplayTitle, providerForPane, unavailable,
@@ -44,7 +45,8 @@ function EditorTool({ id, path, revealLine, revealNonce, workspacePath }: {
 
 function DiffTool({ target, workspacePath }: { target: DiffTarget | undefined; workspacePath?: string }) {
   const { store, core } = useWorkbench();
-  const { root, rpc, refreshKey } = useWorkbenchState(useShallow((state) => ({
+  const { root, rpc, refreshKey, drafts } = useWorkbenchState(useShallow((state) => ({
+    drafts: state.editorDrafts,
     root: state.workspace?.path ?? null,
     rpc: state.bridge?.rpc ?? unavailable,
     refreshKey: state.refreshKey,
@@ -52,7 +54,7 @@ function DiffTool({ target, workspacePath }: { target: DiffTarget | undefined; w
   if (!target || root !== workspacePath) {
     return (
       <Stack align="center" justify="center" flex={1} p="lg">
-        <Text size="xs" c="dimmed">Diff target unavailable.</Text>
+        <Text size="xs" c="dimmed">Не удалось открыть diff.</Text>
       </Stack>
     );
   }
@@ -61,6 +63,7 @@ function DiffTool({ target, workspacePath }: { target: DiffTarget | undefined; w
       root={root}
       api={rpc}
       target={target}
+      drafts={drafts}
       refreshKey={refreshKey}
       onApplied={() => {
         store.setState((state) => ({ refreshKey: state.refreshKey + 1 }));
@@ -86,7 +89,7 @@ function TerminalTool() {
     root: state.workspace?.path ?? null,
   })));
   // A terminal dock saved by an older release remains manually usable.
-  return <TerminalPanel key={root} bridge={bridge} cwd={root} title="Shell" autoStart={false} />;
+  return <TerminalPanel key={root} bridge={bridge} cwd={root} title="Терминал" autoStart={false} />;
 }
 
 function HistoryTool({ id }: { id: string | undefined }) {
@@ -98,45 +101,38 @@ function HistoryTool({ id }: { id: string | undefined }) {
   const root = useWorkbenchState((state) => state.workspace?.path ?? null);
   const rpc = useWorkbenchState((state) => state.bridge?.rpc);
   const missionsById = useWorkbenchState((state) => state.missionsById);
-  const conversationWorkspace = useWorkbenchState((state) => {
-    const convId = id ? state.details[id]?.run.conversationId : undefined;
-    if (!convId) return undefined;
-    const match = state.conversations.find((item) => item.id === convId && item.workspacePath === root)
-      ?? state.conversations.find((item) => item.id === convId);
-    return match?.workspacePath;
-  });
   if (!detail) {
     return (
       <Stack align="center" justify="center" gap="xs" flex={1} p="lg">
         <Loader size="xs" color="brand" />
-        <Text size="xs" c="dimmed">Loading run…</Text>
+        <Text size="xs" c="dimmed">Загрузка запуска…</Text>
       </Stack>
     );
   }
-  const canFork = Boolean(
-    detail.run.conversationId && (conversationWorkspace === undefined || conversationWorkspace === root),
-  );
+  const sameWorkspace = detail.workspacePath === root;
+  const canFork = sameWorkspace && Boolean(detail.run.conversationId);
+  const inProject = sameWorkspace && !!root && !detail.run.arenaId;
   return (
     <div className="history-detail">
       <header>
-        <strong>Saved run</strong>
+        <strong>Сохранённый запуск</strong>
         <RunStatus run={detail.run} />
       </header>
       <div className="transcript-scroll">
         <Transcript
           detail={detail}
           providers={providers}
-          cwd={root}
-          rpc={rpc}
+          cwd={inProject ? root : null}
+          rpc={inProject ? rpc : undefined}
           missionsById={missionsById}
           onFork={canFork ? (runId) => void forkConversationToSplit(detail.run.conversationId!, root, { upToRunId: runId }) : undefined}
           onOpenUrl={(url) => void openExternalUrl(url)}
-          onOpenFile={(path, line) => dock.openFile(path, line)}
-          onAttachFile={attachFile}
-          onPreviewDiff={previewDiffFromCode}
-          onRunCommand={runInTerminal}
-          onApproveMission={core.approveMission}
-          onCancelMission={core.cancelMission}
+          onOpenFile={inProject ? (path, line) => dock.openFile(path, line) : undefined}
+          onAttachFile={inProject ? attachFile : undefined}
+          onPreviewDiff={inProject ? previewDiffFromCode : undefined}
+          onRunCommand={inProject ? runInTerminal : undefined}
+          onApproveMission={sameWorkspace ? core.approveMission : undefined}
+          onCancelMission={sameWorkspace ? core.cancelMission : undefined}
         />
       </div>
     </div>
@@ -264,10 +260,16 @@ const components = { pane: ToolPane };
 
 export function WorkbenchDock() {
   const { dock } = useWorkbench();
+  const { resolved: colorScheme } = useColorScheme();
   useEffect(() => dock.dispose, [dock]);
   return (
     <div className="dock-host">
-      <DockviewReact onReady={dock.ready} components={components} className="dockview-theme-dark uya-dock" disableFloatingGroups />
+      <DockviewReact
+        onReady={dock.ready}
+        components={components}
+        className={`${colorScheme === "light" ? "dockview-theme-light" : "dockview-theme-dark"} uya-dock`}
+        disableFloatingGroups
+      />
     </div>
   );
 }

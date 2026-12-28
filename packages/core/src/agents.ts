@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { drainCliDiagnostics, type CliDiagnostic } from "./cli-diagnostics";
 import { promptForCli } from "./conversation";
+import { terminateProcessTree } from "./process-utils";
 import { AdapterError, type AdapterRequest, type Usage } from "./provider-adapter";
 
 export class CliResponseError extends Error {
@@ -32,12 +33,15 @@ export type CliPrepare = (
   usage: Usage,
 ) => CliInvocation | Promise<CliInvocation>;
 
-export function cliEnv(extra: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
+export function cliEnv(extra: NodeJS.ProcessEnv | undefined, cwd?: string): NodeJS.ProcessEnv {
   const env = { ...process.env, ...extra };
   delete env.IDE_SESSION_TOKEN;
   delete env.IDE_DATA_DIR;
   delete env.IDE_MANAGED_SIDECAR;
   delete env.IDE_DEV_ORIGIN;
+  delete env.OLDPWD;
+  if (cwd !== undefined) env.PWD = cwd;
+  else if (!extra || !Object.hasOwn(extra, "PWD")) delete env.PWD;
   return env;
 }
 
@@ -84,14 +88,15 @@ export function spawnTarget(executable: string, args: string[]): { command: stri
   return { command: executable, args, shell: false };
 }
 
-function terminateCli(child: ChildProcess, group: boolean): void {
-  try {
-    if (group && child.pid) {
-      process.kill(-child.pid, "SIGKILL");
-      return;
-    }
-  } catch {
-    // The process group may already have exited.
+function terminateCli(child: ChildProcess): void {
+  if (child.pid) {
+    void terminateProcessTree(child.pid, "SIGKILL", { env: cliEnv({}) }).then((stopped) => {
+      if (!stopped && child.exitCode === null && child.signalCode === null) {
+        if (process.platform === "win32") child.kill();
+        else child.kill("SIGKILL");
+      }
+    });
+    return;
   }
   if (process.platform === "win32") child.kill();
   else child.kill("SIGKILL");
@@ -133,7 +138,7 @@ function cliStdin(request: AdapterRequest, invocation: CliInvocation): string {
 async function executeCli(request: AdapterRequest, invocation: CliInvocation, command: string, cwd: string): Promise<void> {
   const { provider, signal } = request;
   const stdin = cliStdin(request, invocation);
-  const env = invocation.replaceEnv ? invocation.env : cliEnv(invocation.env);
+  const env = invocation.replaceEnv ? invocation.env : cliEnv(invocation.env, cwd);
   const group = process.platform !== "win32";
   const target = spawnTarget(invocation.command ?? command, invocation.args);
   const child = spawn(target.command, target.args, {
@@ -144,7 +149,7 @@ async function executeCli(request: AdapterRequest, invocation: CliInvocation, co
     child.once("error", () => resolve(null));
     child.once("close", (code) => resolve(code));
   });
-  const terminate = () => terminateCli(child, group);
+  const terminate = () => terminateCli(child);
   signal.addEventListener("abort", terminate, { once: true });
   if (signal.aborted) terminate();
   child.stdin.on("error", () => undefined);

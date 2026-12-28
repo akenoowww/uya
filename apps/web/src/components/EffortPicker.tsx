@@ -9,7 +9,7 @@ export const EFFORT_META: Readonly<Record<EffortLevel, { short: string; label: s
   low: { short: "Низк.", label: "Низкое", hint: "Быстрые ответы с лёгким рассуждением" },
   medium: { short: "Сред.", label: "Среднее", hint: "Баланс скорости и глубины анализа" },
   high: { short: "Выс.", label: "Высокое", hint: "Глубокое рассуждение для сложных задач" },
-  xhigh: { short: "Очень выс.", label: "Очень высокое", hint: "Расширенный глубокий анализ" },
+  xhigh: { short: "Экстра", label: "Очень высокое", hint: "Расширенный глубокий анализ" },
   max: { short: "Макс.", label: "Максимальное", hint: "Максимальная глубина рассуждения" },
 };
 
@@ -91,7 +91,7 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
                 <Text size="xs" fw={550}>
                   {autoLabel}
                 </Text>
-                <Text size="11px" c="dimmed">По умолчанию у провайдера</Text>
+                <Text size="xs" c="dimmed">По умолчанию у провайдера</Text>
               </div>
               {!activeEffort && <Check size={12} weight="bold" color="var(--uya-accent-text)" />}
             </Group>
@@ -104,7 +104,7 @@ export function EffortPicker({ paneId, provider, model, effort, onChange }: Prop
                 <Group gap={6} justify="space-between" wrap="nowrap">
                   <div>
                     <Text size="xs" fw={550}>{meta.label}</Text>
-                    <Text size="11px" c="dimmed">{meta.hint}</Text>
+                    <Text size="xs" c="dimmed">{meta.hint}</Text>
                   </div>
                   {selected && <Check size={12} weight="bold" color="var(--uya-accent-text)" />}
                 </Group>

@@ -3,10 +3,10 @@ import { Badge, Group, Kbd } from "@mantine/core";
 import { Spotlight, spotlight } from "@mantine/spotlight";
 import type { SpotlightActionData, SpotlightActionGroupData } from "@mantine/spotlight";
 import {
-  ArrowClockwise, ArrowCounterClockwise, BookOpen, Brain, Broadcast, ChartBar, ClockCounterClockwise,
-  Columns, ColumnsPlusRight, Desktop, Eye, FileMagnifyingGlass, FolderOpen, GearSix, GitBranch, Keyboard, Lock,
-  MagnifyingGlass, Moon, NotePencil, Paperclip, Play, PlugsConnected, Robot, Scales, SidebarSimple,
-  SlidersHorizontal, Sparkle, Sun, TerminalWindow, UsersThree, Wrench,
+  ArrowBendUpRight, ArrowClockwise, ArrowCounterClockwise, BookOpen, Brain, Broadcast, ChartBar, ClockCounterClockwise,
+  Columns, ColumnsPlusRight, Desktop, Export, Eye, FileMagnifyingGlass, FolderOpen, GearSix, GitBranch, GitDiff, Keyboard, Lock,
+  MagnifyingGlass, Moon, NotePencil, Paperclip, Play, PlugsConnected, Robot, Scales, ShieldCheck, SidebarSimple,
+  SlidersHorizontal, Sparkle, Stethoscope, Sun, TerminalWindow, UsersThree, Wrench,
 } from "@phosphor-icons/react";
 import type { ExecutionMode } from "@ide/protocol";
 import { useShallow } from "zustand/react/shallow";
@@ -39,6 +39,7 @@ export function CommandPalette({
   onCheckForUpdates?: () => Promise<void>;
 }) {
   const workbench = useWorkbench();
+  const dirtyPatches = useWorkbenchState((state) => state.dirtyPatches);
   const {
     uiMode, workMode, leadProviderId, leadModel, leadEffort, permissionMode, permissionModeExplicit,
     dock, providers, workspace, gitBranch, verifyPresets, checkpoints, chatPanes, activePane, activeProvider,
@@ -67,6 +68,15 @@ export function CommandPalette({
 
   const actions = useMemo<SpotlightActionGroupData[]>(() => {
     const groups: SpotlightActionGroupData[] = [];
+    if (dirtyPatches.size) groups.push({
+      group: "Несохранённые патчи",
+      actions: Array.from(dirtyPatches, ([id, target]) => ({
+        id: "patch-" + id, label: "Вернуться к патчу · " + target.path,
+        keywords: ["patch", "diff", "черновик", "правки"],
+        leftSection: <NotePencil size={15} />,
+        onClick: () => workbench.openDiffInApp(target),
+      })),
+    });
     groups.push({
       group: "Студия",
       actions: studioSections.filter((section) => workspace || !section.project).map(({ id, label, icon: Icon, keywords }) => ({
@@ -327,6 +337,47 @@ export function CommandPalette({
 
     const actionItems: SpotlightActionData[] = [
       {
+        id: "handoff-thread",
+        label: "Передать контекст в новый чат",
+        description: "Собрать сжатую выжимку и продолжить работу с чистого контекста (/handoff)",
+        keywords: ["handoff", "transfer", "контекст", "передать", "новый чат"],
+        leftSection: <ArrowBendUpRight size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        onClick: () => workbench.openHandoff(),
+      },
+      {
+        id: "export-markdown",
+        label: "Экспортировать чат в Markdown",
+        description: "Скопировать текущий диалог в буфер обмена с очисткой секретов (/export)",
+        keywords: ["export", "markdown", "md", "экспорт", "копировать", "чат"],
+        leftSection: <Export size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        onClick: () => void workbench.exportActiveConversationMarkdown(),
+      },
+      {
+        id: "prepare-review",
+        label: "Код-ревью по @git-diff (/review)",
+        description: "Прикрепить текущие правки Git и подготовить структурированный ревью-промпт",
+        keywords: ["review", "git", "diff", "ревью", "код-ревью"],
+        leftSection: <GitDiff size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        onClick: () => void workbench.prepareCodeReview(),
+      },
+      {
+        id: "studio-doctor",
+        label: "Диагностика среды и подключений (/doctor)",
+        description: "Открыть диагностику CLI-агентов, окружения и ошибок",
+        keywords: ["doctor", "diagnostics", "диагностика", "cli", "проверка"],
+        leftSection: <Stethoscope size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        onClick: () => workbench.openStudio("diagnostics"),
+      },
+      {
+        id: "cycle-access-mode",
+        label: "Переключить режим доступа",
+        description: "Переключать по кругу: Агент → Только чтение → Изолированно",
+        keywords: ["access", "mode", "permission", "доступ", "режим", "cycle"],
+        leftSection: <ShieldCheck size={15} weight="duotone" color="var(--uya-accent-text)" />,
+        rightSection: <Kbd>{formatShortcut("cycle-access-mode")}</Kbd>,
+        onClick: () => workbench.cycleAccessMode(),
+      },
+      {
         id: "attach-files",
         label: "Прикрепить файлы или изображения…",
         description: "Выбрать код, PDF или изображения с диска",
@@ -414,8 +465,9 @@ export function CommandPalette({
         },
         ...(workspace && gitBranch ? [{
           id: "toggle-arena",
-          label: "Переключить Арену worktree",
+          label: "Переключить Арену веток",
           description: "Запустить модели в изолированных ветках Git",
+          keywords: ["arena", "worktree", "арена", "ветки"],
           leftSection: <GitBranch size={15} weight="duotone" color="var(--uya-positive)" />,
           onClick: () => workbench.toggleArena(),
         }] : []),
@@ -623,9 +675,9 @@ export function CommandPalette({
       },
       {
         id: "open-shortcuts",
-        label: "Горячие клавиши и slash-команды",
+        label: "Горячие клавиши и команды через /",
         description: "Справка по всем сочетаниям клавиш",
-        keywords: ["shortcuts", "keys", "клавиши", "справка"],
+        keywords: ["shortcuts", "slash", "keys", "клавиши", "справка", "команды"],
         leftSection: <Keyboard size={15} weight="duotone" />,
         rightSection: <Kbd>{formatShortcut("shortcuts")}</Kbd>,
         onClick: () => workbench.openShortcuts(),
@@ -644,7 +696,7 @@ export function CommandPalette({
   }, [
     uiMode, workMode, leadProviderId, leadModel, leadEffort, permissionMode, permissionModeExplicit,
     activePane, activeProvider, chatPanes, checkpoints, dock.activePaneId, gitBranch,
-    onCheckForUpdates, onOpenQuickOpen, providers, verifyPresets, workbench, workspace,
+    onCheckForUpdates, onOpenQuickOpen, providers, verifyPresets, workbench, workspace, dirtyPatches,
   ]);
 
   return (

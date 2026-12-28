@@ -13,8 +13,10 @@ import type {
   SearchResponse,
   TextContext,
   TextFile,
+  WorkspaceEdit,
   WorkspaceInfo,
 } from "@ide/protocol";
+import { isPlainObject } from "./json-utils";
 import { searchWorkspace } from "./search";
 import {
   canonicalDirectory,
@@ -32,10 +34,9 @@ import {
   WorkspaceError,
   writeBinaryFile,
   writeText,
+  writeTextBatch,
 } from "./workspace-files";
 import { buildWorkspaceMap } from "./workspace-map";
-
-export { WorkspaceError } from "./workspace-files";
 
 const PROMPT_SUFFIX = ".prompt.md";
 const MAX_FRONT_MATTER = 64 * 1024;
@@ -65,10 +66,6 @@ function invalidPrompt(message: string) {
   return new WorkspaceError("INVALID_PROMPT", message);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function splitPrompt(source: string): { metadata: Record<string, unknown>; body: string } {
   const text = source.replace(/^\uFEFF/u, "");
   const start = /^---[ \t]*\r?\n/u.exec(text);
@@ -85,7 +82,7 @@ function splitPrompt(source: string): { metadata: Record<string, unknown>; body:
   } catch {
     throw invalidPrompt("The prompt has invalid YAML front matter.");
   }
-  if (!isRecord(metadata)) throw invalidPrompt("Use a YAML mapping for the front matter.");
+  if (!isPlainObject(metadata)) throw invalidPrompt("Use a YAML mapping for the front matter.");
   const body = remainder.slice(end.index + end[0].length).replace(/^\n/u, "");
   return { metadata, body };
 }
@@ -105,10 +102,10 @@ function readVariables(declared: unknown, body: string): PromptVariable[] {
 
   if (Array.isArray(declared)) {
     for (const item of declared) {
-      if (isRecord(item)) add(item.name, item.defaultValue);
+      if (isPlainObject(item)) add(item.name, item.defaultValue);
       else add(item);
     }
-  } else if (isRecord(declared)) {
+  } else if (isPlainObject(declared)) {
     for (const [name, value] of Object.entries(declared)) add(name, value);
   } else if (declared != null) {
     throw invalidPrompt("Use a list or a mapping for variables.");
@@ -151,7 +148,7 @@ function parsePrompt(ref: PromptRef, file: TextFile): PromptDocument {
 }
 
 function fillPrompt(document: PromptDocument, values: Record<string, string>): string {
-  if (!isRecord(values)) throw invalidPrompt("Provide prompt variables as a mapping.");
+  if (!isPlainObject(values)) throw invalidPrompt("Provide prompt variables as a mapping.");
   const substitutions = new Map<string, string>();
   for (const { name, defaultValue } of document.variables) {
     const value = Object.hasOwn(values, name) ? values[name] : defaultValue;
@@ -258,6 +255,16 @@ export class Workspace {
       throw new WorkspaceError("INVALID_INPUT", "Open the file before saving.");
     }
     return writeText(this.requireRoot(), path, text, revision);
+  }
+
+  async applyEdits(edits: WorkspaceEdit[]) {
+    const root = this.requireRoot();
+    const selection = this.selectionVersion;
+    await writeTextBatch(root, edits, () => {
+      if (this.selectionVersion !== selection || this.root !== root) {
+        throw new WorkspaceError("CONFLICT", "The project changed during the patch. Reopen it before applying.");
+      }
+    });
   }
 
   async projectRules(): Promise<ProjectRuleFile[]> {

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Badge, Group, Paper, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
 import { FileCode, GitDiff, TerminalWindow } from "@phosphor-icons/react";
 
@@ -26,9 +27,18 @@ export function MentionMenu({
   onSelect: (item: MentionItem) => void;
   listboxId?: string;
 }) {
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!items.length) return;
+    listRef.current
+      ?.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex, items.length]);
+
   if (!items.length) return null;
   return (
-    <Paper id={listboxId} className="slash-menu mention-menu" role="listbox" aria-label="Контекст и файлы" shadow="lg" withBorder radius="md" p={4}>
+    <Paper ref={listRef} id={listboxId} className="slash-menu mention-menu" role="listbox" aria-label="Контекст и файлы" shadow="lg" withBorder radius="md" p={4}>
       <ScrollArea.Autosize mah={220} type="auto">
         <Stack gap={1}>
           {items.map((item, index) => (

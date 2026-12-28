@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 // Use Undici directly so Bun's proxy settings cannot carry the loopback token off-host.
 import { request } from "undici/index.js";
+import { isPlainObject } from "./json-utils";
 import type { McpStdioServerSpec } from "./provider-adapter";
 
 export interface McpBridgeConfig {
@@ -48,10 +49,6 @@ interface MessageFrame {
   contentLength: boolean;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 async function readConfig(configPath: string): Promise<McpBridgeConfig> {
   let config: unknown;
   try {
@@ -60,7 +57,7 @@ async function readConfig(configPath: string): Promise<McpBridgeConfig> {
     throw new Error("Could not read the Uya MCP bridge configuration.");
   }
 
-  if (isObject(config) && typeof config.url === "string" && typeof config.token === "string") {
+  if (isPlainObject(config) && typeof config.url === "string" && typeof config.token === "string") {
     const port = /^http:\/\/127\.0\.0\.1:([0-9]{1,5})\/mcp$/.exec(config.url)?.[1];
     if (port && Number(port) > 0 && Number(port) <= 65535 && config.url.trim() === config.url &&
       config.token.length > 0 && config.token.length <= 128 && !/[^A-Za-z0-9_-]/.test(config.token)) {
@@ -157,7 +154,7 @@ async function forwardMessage(text: string, config: McpBridgeConfig): Promise<un
     return rpcError(null, -32700, "Parse error.");
   }
 
-  if (!isObject(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
+  if (!isPlainObject(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
     return rpcError(null, -32600, "Invalid request.");
   }
   const { id } = message;
@@ -175,7 +172,7 @@ async function forwardMessage(text: string, config: McpBridgeConfig): Promise<un
       await body.dump();
     } else {
       const reply: unknown = await body.json();
-      if (isObject(reply) && reply.jsonrpc === "2.0" && reply.id === id &&
+      if (isPlainObject(reply) && reply.jsonrpc === "2.0" && reply.id === id &&
         Object.hasOwn(reply, "result") !== Object.hasOwn(reply, "error")) {
         return reply;
       }

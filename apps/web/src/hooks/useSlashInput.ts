@@ -3,6 +3,7 @@ import type { KeyboardEvent } from "react";
 import { isEnterSubmit } from "../shortcuts";
 import { matchSlashSuggestions } from "../slashCommands";
 import type { SlashCommand } from "../slashCommands";
+import { isImeComposing } from "../workbenchStore";
 
 interface UseSlashInputOptions {
   value: string;
@@ -44,6 +45,7 @@ export function useSlashInput({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (isImeComposing(event)) return;
     if (slashMatches.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();

@@ -3,15 +3,16 @@ import { inspectorAddress, type InspectorPreview, type InspectorRpc } from "@ide
 import * as z from "zod";
 import { inspectGraph } from "./inspector-graph";
 import { fetchLoopback, type LoopbackFetch } from "./loopback-http";
+import { nonEmptyNoNull, workspacePath } from "./schema-primitives";
 import { readBinary, readText, WorkspaceError } from "./workspace-files";
 
-const path = z.string().refine((v) => v.trim() !== "" && v.length <= 4096 && !v.includes("\0"));
+const filePath = nonEmptyNoNull(4096);
 export const inspectorSchemas = {
-  "inspector.graph": z.strictObject({ workspacePath: path }),
+  "inspector.graph": z.strictObject({ workspacePath }),
   "inspector.preview": z.strictObject({
-    workspacePath: path,
+    workspacePath,
     source: z.union([
-      z.strictObject({ file: path.refine((v) => /\.html?$/i.test(v)) }),
+      z.strictObject({ file: filePath.refine((v) => /\.html?$/i.test(v)) }),
       z.strictObject({ url: z.string().refine((v) => !!inspectorAddress(v)) }),
     ]),
   }),

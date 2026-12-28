@@ -6,10 +6,12 @@ import { basename, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { version as clientVersion } from "../package.json";
 import { cliEnv, spawnTarget } from "./agents";
-import { mcpServersForMode } from "./claude";
+import { extractOptionValues } from "./antigravity";
+import { mcpServersForMode, safeExternalAttachmentDirs } from "./claude";
 import { classifyCliDiagnostic, drainCliDiagnostics } from "./cli-diagnostics";
 import { isSafeCliModelName } from "./cli-models";
 import { promptForCli } from "./conversation";
+import { asObject, tokenCount, type JsonObject } from "./json-utils";
 import {
   AdapterError, normalizeEffortLevel, normalizeExecutionMode,
   type AdapterApprovalPrompt, type AdapterRequest, type McpStdioServerSpec, type Usage,
@@ -17,13 +19,13 @@ import {
 import { AcpSessionPool, type AcpOptionMeta, type AcpSession } from "./session-pool";
 import { isSynapseToolName } from "./synapse-broker";
 
-type JsonObject = Record<string, unknown>;
 type RpcId = string | number | null;
 
 export interface AcpRunOptions {
   args: string[];
   command?: string;
   env?: NodeJS.ProcessEnv;
+  prepareSession?: (scratchDir: string) => { args: string[]; env?: NodeJS.ProcessEnv };
   encode?: (text: string) => string;
   fallbackError: string;
   pool?: AcpSessionPool;
@@ -46,33 +48,12 @@ function mcpSessionKey(servers: readonly McpStdioServerSpec[]): string | undefin
   })));
 }
 
-function asObject(value: unknown): JsonObject | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as JsonObject
-    : undefined;
-}
-
 function asArray(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function tokenCount(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
 function parseOptionValues(value: unknown): string[] {
-  const result: string[] = [];
-  for (const item of asArray(value)) {
-    const entry = asObject(item);
-    const group = entry?.options;
-    if (Array.isArray(group)) {
-      result.push(...parseOptionValues(group));
-      continue;
-    }
-    const val = typeof item === "string" ? item : entry?.value ?? entry?.id;
-    if (typeof val === "string" && val.length > 0) result.push(val);
-  }
-  return result;
+  return extractOptionValues(value).filter((val): val is string => typeof val === "string" && val.length > 0);
 }
 
 function parseConfigOptions(value: readonly unknown[]): AcpOptionMeta[] {
@@ -96,6 +77,10 @@ function parseConfigOptions(value: readonly unknown[]): AcpOptionMeta[] {
 
 function findModelOption(options: readonly AcpOptionMeta[]): AcpOptionMeta | undefined {
   return options.find((opt) => opt.category === "model" || opt.id === "model");
+}
+
+function findModeOption(options: readonly AcpOptionMeta[]): AcpOptionMeta | undefined {
+  return options.find((opt) => opt.category === "mode" || opt.id === "mode");
 }
 
 function findEffortOption(options: readonly AcpOptionMeta[]): AcpOptionMeta | undefined {
@@ -299,13 +284,40 @@ function permissionOutcome(optionId: string): JsonObject {
   return { outcome: { outcome: "selected", optionId } };
 }
 
+function isPlaceholderAcpModel(value: string): boolean {
+  const lower = value.toLowerCase();
+  return lower === "default" || lower === "auto";
+}
+
+function safeAcpSessionId(value: string | undefined): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= 256
+    && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value)
+    ? value
+    : undefined;
+}
+
+function sessionCapabilitiesOf(agentCapabilities: Readonly<Record<string, unknown>> | undefined): JsonObject | undefined {
+  return asObject(agentCapabilities?.sessionCapabilities) ?? asObject(agentCapabilities?.session_capabilities);
+}
+
+function supportsAdditionalDirectories(agentCapabilities: Readonly<Record<string, unknown>> | undefined): boolean {
+  if (!agentCapabilities) return false;
+  const sessionCaps = sessionCapabilitiesOf(agentCapabilities);
+  return asObject(sessionCaps?.additionalDirectories) !== undefined
+    || sessionCaps?.additionalDirectories === true
+    || asObject(sessionCaps?.additional_directories) !== undefined
+    || sessionCaps?.additional_directories === true
+    || agentCapabilities.additionalDirectories === true;
+}
+
 function updateConfigOptions(session: AcpSession, value: unknown): void {
   if (!Array.isArray(value)) return;
   const options = parseConfigOptions(value);
   session.configOptions = options;
   const model = findModelOption(options)?.currentValue;
-  if (model && isSafeCliModelName(model)) session.model = model;
+  if (model && isSafeCliModelName(model) && !isPlaceholderAcpModel(model)) session.model = model;
   session.effort = findEffortOption(options)?.currentValue ?? session.effort;
+  session.mode = findModeOption(options)?.currentValue ?? session.mode;
 }
 
 class AcpRpcError extends Error {
@@ -475,7 +487,9 @@ class AcpConnection {
       const update = asObject(params?.update);
       if (!update) return;
       if (update.sessionUpdate === "config_option_update") updateConfigOptions(this.session, update.configOptions);
-      else this.turn?.update(line, update);
+      else if (update.sessionUpdate === "current_mode_update") {
+        this.session.mode = firstText(update.currentModeId) ?? this.session.mode;
+      } else this.turn?.update(line, update);
       return;
     }
     if (typeof id !== "string" && typeof id !== "number" && id !== null) return;
@@ -613,34 +627,142 @@ class AcpTurn {
   }
 }
 
+function applySessionMetadata(
+  session: AcpSession,
+  sessionId: string,
+  result: JsonObject | undefined,
+  additionalDirs: readonly string[],
+): void {
+  session.sessionId = sessionId;
+  for (const dir of additionalDirs) session.additionalDirectories.add(dir);
+  const models = asObject(result?.models);
+  if (models) {
+    session.availableModelIds = new Set(asArray(models.availableModels).flatMap((entry) => {
+      const model = asObject(entry);
+      const id = firstText(entry, model?.modelId, model?.id);
+      return id ? [id] : [];
+    }));
+    const currentModel = firstText(models.currentModelId);
+    if (currentModel && isSafeCliModelName(currentModel) && !isPlaceholderAcpModel(currentModel)) {
+      session.model = currentModel;
+    }
+  }
+  const modes = asObject(result?.modes);
+  if (modes) {
+    session.availableModeIds = new Set(asArray(modes.availableModes).flatMap((entry) => {
+      const mode = asObject(entry);
+      const id = firstText(entry, mode?.id, mode?.modeId);
+      return id ? [id] : [];
+    }));
+    const currentMode = firstText(modes.currentModeId);
+    if (currentMode) session.mode = currentMode;
+  }
+  updateConfigOptions(session, result?.configOptions);
+}
+
 async function initializeSession(
-  session: AcpSession, connection: AcpConnection, servers: readonly McpStdioServerSpec[],
-): Promise<string> {
+  session: AcpSession,
+  connection: AcpConnection,
+  servers: readonly McpStdioServerSpec[],
+  request: AdapterRequest,
+): Promise<{ sessionId: string; resumed: boolean }> {
   const { result: initialization } = await connection.request("initialize", {
     protocolVersion: 1,
     clientCapabilities: {},
     clientInfo: { name: "uya", version: clientVersion },
   });
-  session.promptCapabilities = asObject(asObject(initialization?.agentCapabilities)?.promptCapabilities);
-  const { result } = await connection.request("session/new", {
+  const agentCapabilities = asObject(initialization?.agentCapabilities);
+  session.agentCapabilities = agentCapabilities;
+  session.promptCapabilities = asObject(agentCapabilities?.promptCapabilities);
+
+  const additionalDirs = session.accessMode !== "isolated" && supportsAdditionalDirectories(agentCapabilities)
+    ? safeExternalAttachmentDirs(session.cwd, request.fileAttachments)
+    : [];
+  const baseParams: JsonObject = {
     cwd: session.cwd,
     mcpServers: servers.map(({ name, command, args, env }) => ({
       name, command, args, env: Object.entries(env ?? {}).map(([name, value]) => ({ name, value })),
     })),
-  });
+    ...(additionalDirs.length ? { additionalDirectories: additionalDirs } : {}),
+  };
+
+  const resumeId = session.accessMode !== "isolated" ? safeAcpSessionId(request.providerSessionId) : undefined;
+  if (resumeId && agentCapabilities) {
+    const sessionCaps = sessionCapabilitiesOf(agentCapabilities);
+    const canLoad = agentCapabilities.loadSession === true
+      || agentCapabilities.load_session === true
+      || asObject(sessionCaps?.load) !== undefined;
+    const canResume = asObject(sessionCaps?.resume) !== undefined || sessionCaps?.resume === true;
+    const tryResume = async (method: "session/load" | "session/resume") => {
+      const { result } = await connection.request(method, { sessionId: resumeId, ...baseParams });
+      const loadedId = firstText(result?.sessionId) ?? resumeId;
+      applySessionMetadata(session, loadedId, result, additionalDirs);
+      return { sessionId: loadedId, resumed: true };
+    };
+    if (canLoad) {
+      try {
+        return await tryResume("session/load");
+      } catch (error) {
+        if (!(error instanceof AcpRpcError)) throw error;
+        if (asObject(error.detail)?.code === -32601 && canResume) {
+          try {
+            return await tryResume("session/resume");
+          } catch (resumeError) {
+            if (!(resumeError instanceof AcpRpcError)) throw resumeError;
+          }
+        }
+      }
+    } else if (canResume) {
+      try {
+        return await tryResume("session/resume");
+      } catch (error) {
+        if (!(error instanceof AcpRpcError)) throw error;
+      }
+    }
+  }
+
+  const { result } = await connection.request("session/new", baseParams);
   const sessionId = firstText(result?.sessionId);
   if (!sessionId) throw new AcpRpcError("ACP session missing sessionId.");
-  session.sessionId = sessionId;
-  const models = asObject(result?.models);
-  session.availableModelIds = new Set(asArray(models?.availableModels).flatMap((entry) => {
-    const model = asObject(entry);
-    const id = firstText(entry, model?.modelId, model?.id);
-    return id ? [id] : [];
-  }));
-  const currentModel = firstText(models?.currentModelId);
-  if (currentModel && isSafeCliModelName(currentModel)) session.model = currentModel;
-  updateConfigOptions(session, result?.configOptions);
-  return sessionId;
+  applySessionMetadata(session, sessionId, result, additionalDirs);
+  return { sessionId, resumed: false };
+}
+
+function selectPreferredMode(available: readonly string[], preferred: readonly string[]): string | undefined {
+  for (const candidate of preferred) {
+    const exact = available.find((mode) => mode === candidate);
+    if (exact) return exact;
+    const folded = available.find((mode) => mode.toLowerCase() === candidate);
+    if (folded) return folded;
+  }
+}
+
+async function configureMode(
+  session: AcpSession, connection: AcpConnection, sessionId: string,
+): Promise<void> {
+  if (session.accessMode === "isolated") return;
+  const option = findModeOption(session.configOptions);
+  const available = option?.values.length ? option.values : [...session.availableModeIds];
+  if (!available.length) return;
+  const preferred = session.accessMode === "read-only"
+    ? ["plan", "read-only", "readonly", "read_only"]
+    : ["build", "code", "default"];
+  const target = selectPreferredMode(available, preferred);
+  if (!target || target === session.mode) return;
+  const useConfig = option && (option.values.includes(target) || !session.availableModeIds.has(target));
+  try {
+    if (useConfig) {
+      const { result } = await connection.request("session/set_config_option", { sessionId, configId: option.id, value: target });
+      session.mode = target;
+      option.currentValue = target;
+      updateConfigOptions(session, result?.configOptions);
+    } else {
+      await connection.request("session/set_mode", { sessionId, modeId: target });
+      session.mode = target;
+    }
+  } catch (error) {
+    if (!(error instanceof AcpRpcError)) throw error;
+  }
 }
 
 async function configureModel(
@@ -677,13 +799,41 @@ function readUsage(session: AcpSession, result: JsonObject | undefined): Usage {
   if (stats) {
     const rawInput = tokenCount(stats.inputTokens ?? stats.input_tokens);
     const separateCachedRead = tokenCount(stats.cachedReadTokens ?? stats.cached_read_tokens);
+    const cachedWrite = tokenCount(
+      stats.cachedWriteTokens ?? stats.cached_write_tokens
+      ?? stats.cacheCreationTokens ?? stats.cache_creation_tokens
+      ?? stats.cacheCreationInputTokens ?? stats.cache_creation_input_tokens,
+    );
     const cached = tokenCount(stats.cachedInputTokens ?? stats.cached_input_tokens ?? stats.cacheReadInputTokens)
       ?? separateCachedRead;
-    usage.inputTokens = rawInput !== undefined && separateCachedRead !== undefined
-      ? rawInput + separateCachedRead
-      : rawInput;
+    const rawOutput = tokenCount(stats.outputTokens ?? stats.output_tokens);
+    const thought = tokenCount(
+      stats.thoughtTokens ?? stats.thought_tokens
+      ?? stats.reasoningTokens ?? stats.reasoning_tokens,
+    );
+    const totalTokens = tokenCount(stats.totalTokens ?? stats.total_tokens);
+    const totalsAlreadyCombined = totalTokens !== undefined && rawInput !== undefined && rawOutput !== undefined
+      && rawInput + rawOutput === totalTokens;
+
+    if (rawInput !== undefined) {
+      usage.inputTokens = totalsAlreadyCombined
+        ? rawInput
+        : rawInput + (separateCachedRead ?? 0) + (cachedWrite ?? 0);
+    } else if (separateCachedRead !== undefined || cachedWrite !== undefined) {
+      usage.inputTokens = (separateCachedRead ?? 0) + (cachedWrite ?? 0);
+    }
     if (cached !== undefined) usage.cachedInputTokens = cached;
-    usage.outputTokens = tokenCount(stats.outputTokens ?? stats.output_tokens);
+
+    if (rawOutput !== undefined) {
+      const addThought = thought !== undefined && !totalsAlreadyCombined && (
+        totalTokens === undefined
+        || usage.inputTokens === undefined
+        || usage.inputTokens + rawOutput + thought <= totalTokens
+      );
+      usage.outputTokens = addThought ? rawOutput + thought : rawOutput;
+    } else if (thought !== undefined) {
+      usage.outputTokens = thought;
+    }
   }
   return usage;
 }
@@ -691,21 +841,28 @@ function readUsage(session: AcpSession, result: JsonObject | undefined): Usage {
 async function promptSession(
   session: AcpSession,
   connection: AcpConnection,
+  turn: AcpTurn,
   request: AdapterRequest,
   activeMcpServers: readonly McpStdioServerSpec[],
   encode?: AcpRunOptions["encode"],
 ): Promise<Usage> {
   const priorSessionId = session.sessionId;
   const servers = connection.stageMcpServers(activeMcpServers);
-  const sessionId = priorSessionId ?? await initializeSession(session, connection, servers);
+  const { sessionId, resumed } = priorSessionId
+    ? { sessionId: priorSessionId, resumed: false }
+    : await initializeSession(session, connection, servers, request);
   const media = request.mediaAttachments ?? [];
   if (media.length && session.promptCapabilities?.image !== true) {
     throw new AdapterError(`${request.provider.name} does not support image attachments in this session.`);
   }
+  await configureMode(session, connection, sessionId);
   await configureModel(session, connection, sessionId, request.model);
   await configureEffort(session, connection, sessionId, normalizeEffortLevel(request.effort));
   request.signal.throwIfAborted();
-  const prompt = priorSessionId ? request.prompt : promptForCli(request.prompt, request.messages);
+  const useSingleTurnPrompt = Boolean(priorSessionId || resumed);
+  const prompt = useSingleTurnPrompt ? request.prompt : promptForCli(request.prompt, request.messages);
+  // Attach the turn after initialization/load so replayed history chunks during session/load are not re-emitted.
+  connection.turn = turn;
   const reply = await connection.request("session/prompt", {
     sessionId,
     prompt: [
@@ -734,11 +891,10 @@ async function runTurn(
     connection.cancelPrompt();
     void pool.invalidate(session, true);
   };
-  connection.turn = turn;
   request.signal.addEventListener("abort", onAbort, { once: true });
   try {
     request.signal.throwIfAborted();
-    return await promptSession(session, connection, request, activeMcpServers, options.encode);
+    return await promptSession(session, connection, turn, request, activeMcpServers, options.encode);
   } finally {
     connection.turn = undefined;
     request.signal.removeEventListener("abort", onAbort);
@@ -758,19 +914,30 @@ export function shutdownAcpSessions(): Promise<void> {
 }
 
 async function throwRunError(
-  error: unknown, session: AcpSession, request: AdapterRequest, options: AcpRunOptions, pool: AcpSessionPool,
+  error: unknown,
+  session: AcpSession,
+  request: AdapterRequest,
+  args: readonly string[],
+  fallbackError: string,
+  pool: AcpSessionPool,
 ): Promise<never> {
   await pool.invalidate(session, request.signal.aborted);
   request.signal.throwIfAborted();
   if (!(error instanceof AcpConnectionClosed || error instanceof AcpRpcError)) throw error;
   const code = await session.closed;
   const detail = error instanceof AcpRpcError ? extractErrorText(error.detail) : undefined;
-  const rpcDiagnostic = detail && classifyCliDiagnostic(detail, options.args)?.message;
+  const rpcDiagnostic = detail && classifyCliDiagnostic(detail, args)?.message;
   const diagnostic = rpcDiagnostic ?? (await connections.get(session)?.diagnostic)?.message;
   const fallback = error instanceof AcpConnectionClosed && code === 0
     ? request.provider.name + " did not return a complete structured response."
-    : options.fallbackError;
+    : fallbackError;
   throw new AdapterError(diagnostic ?? fallback, code ?? undefined);
+}
+
+function sessionNeedsAdditionalDirs(session: AcpSession, request: AdapterRequest): boolean {
+  if (session.accessMode === "isolated" || !supportsAdditionalDirectories(session.agentCapabilities)) return false;
+  return safeExternalAttachmentDirs(session.cwd, request.fileAttachments)
+    .some((dir) => !session.additionalDirectories.has(dir));
 }
 
 export async function runAcpCli(request: AdapterRequest, options: AcpRunOptions): Promise<Usage> {
@@ -789,27 +956,65 @@ export async function runAcpCli(request: AdapterRequest, options: AcpRunOptions)
   const mcpKey = request.conversationKey !== undefined ? mcpSessionKey(activeMcpServers) : undefined;
   const pool = options.pool ?? sharedPool;
   const scope = { providerId: provider.id, conversationKey: request.conversationKey, cwd, accessMode };
+  let effectiveArgs = options.args;
+  let pendingScratch: string | undefined;
   const spawnChild = (sessionCwd: string) => {
-    const target = spawnTarget(executable, options.args);
-    return spawn(target.command, target.args, {
-      cwd: sessionCwd, env: cliEnv(options.env), detached: process.platform !== "win32",
-      shell: target.shell, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    });
+    let args = options.args;
+    let extraEnv = options.env;
+    if (options.prepareSession) {
+      pendingScratch = mkdtempSync(join(tmpdir(), "uya-acp-cfg-"));
+      try {
+        const prepared = options.prepareSession(pendingScratch);
+        args = prepared.args;
+        extraEnv = prepared.env ? { ...extraEnv, ...prepared.env } : extraEnv;
+      } catch (error) {
+        rmSync(pendingScratch, { force: true, recursive: true });
+        pendingScratch = undefined;
+        throw error;
+      }
+    }
+    effectiveArgs = args;
+    const target = spawnTarget(executable, args);
+    const env = cliEnv(extraEnv, sessionCwd);
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete env[key];
+    }
+    try {
+      return spawn(target.command, target.args, {
+        cwd: sessionCwd, env, detached: process.platform !== "win32",
+        shell: target.shell, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      if (pendingScratch) {
+        rmSync(pendingScratch, { force: true, recursive: true });
+        pendingScratch = undefined;
+      }
+      throw error;
+    }
   };
+  const bindScratchCleanup = (targetSession: AcpSession) => {
+    if (!pendingScratch) return;
+    const dir = pendingScratch;
+    pendingScratch = undefined;
+    void targetSession.closed.then(() => rmSync(dir, { force: true, recursive: true, maxRetries: 2 })).catch(() => undefined);
+  };
+
   let session = pool.acquire(scope, spawnChild);
+  bindScratchCleanup(session);
   let connection = connections.get(session);
-  // An ACP session's MCP servers are fixed by session/new.
-  while (connection && connection.mcpKey !== mcpKey) {
+  // An ACP session's MCP servers and additionalDirectories are fixed by session/new.
+  while (connection && (connection.mcpKey !== mcpKey || sessionNeedsAdditionalDirs(session, request))) {
     await pool.invalidate(session);
     signal.throwIfAborted();
     session = pool.acquire(scope, spawnChild);
+    bindScratchCleanup(session);
     connection = connections.get(session);
   }
 
   try {
     if (!connection) {
       const currentSession = session;
-      connection = new AcpConnection(session, options.args, mcpKey, () => void pool.invalidate(currentSession));
+      connection = new AcpConnection(session, effectiveArgs, mcpKey, () => void pool.invalidate(currentSession));
       connections.set(session, connection);
     }
     const usage = await runTurn(session, connection, request, activeMcpServers, options, pool);
@@ -818,6 +1023,6 @@ export async function runAcpCli(request: AdapterRequest, options: AcpRunOptions)
     if (session.key === undefined) signal.throwIfAborted();
     return usage;
   } catch (error) {
-    return throwRunError(error, session, request, options, pool);
+    return throwRunError(error, session, request, effectiveArgs, options.fallbackError, pool);
   }
 }

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Workbench } from "./workbench";
-import { routingTargets } from "./workbenchStore";
+import { isImeComposing, routingTargets } from "./workbenchStore";
 
 export const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
@@ -24,6 +24,7 @@ export const SHORTCUTS: readonly ShortcutEntry[] = [
   { id: "newline", label: "Новая строка", category: "Чат и агенты", mac: ["⇧", "↵"], other: ["Shift", "Enter"] },
   { id: "new-split", label: "Правая панель / Новый сплит", category: "Чат и агенты", mac: ["⌘", "\\"], other: ["Ctrl", "\\"] },
   { id: "new-conversation", label: "Новый чат", category: "Чат и агенты", mac: ["⌘", "N"], other: ["Ctrl", "N"] },
+  { id: "cycle-access-mode", label: "Переключить режим доступа", category: "Чат и агенты", mac: ["⌘", "⇧", "A"], other: ["Ctrl", "Shift", "A"] },
   { id: "toggle-broadcast", label: "Режим «Сравнить» / Broadcast", category: "Чат и агенты", mac: ["⌘", "⇧", "B"], other: ["Ctrl", "Shift", "B"] },
   { id: "toggle-terminal", label: "Терминал сплита (TUI)", category: "Чат и агенты", mac: ["⌘", "⇧", "T"], other: ["Ctrl", "Shift", "T"] },
   { id: "cancel-run", label: "Остановить выполнение", category: "Чат и агенты", mac: ["⌘", "."], other: ["Ctrl", "."] },
@@ -52,7 +53,7 @@ export function formatShortcut(id: string): string {
  */
 export function isEnterSubmit(event: ReactKeyboardEvent<HTMLTextAreaElement>): boolean {
   if (event.key !== "Enter") return false;
-  if (event.nativeEvent.isComposing || event.keyCode === 229) return false;
+  if (isImeComposing(event)) return false;
   if (event.metaKey || event.ctrlKey) return true;
   if (event.shiftKey || event.altKey) return false;
   return true;
@@ -99,6 +100,11 @@ export function useWorkbenchShortcuts(
       if (event.shiftKey && (key === "u" || event.code === "KeyU")) {
         event.preventDefault();
         workbench.openStudio();
+        return;
+      }
+      if (event.shiftKey && (key === "a" || event.code === "KeyA")) {
+        event.preventDefault();
+        workbench.cycleAccessMode();
         return;
       }
 

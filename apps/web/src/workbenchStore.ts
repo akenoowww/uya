@@ -9,6 +9,197 @@ import type { Bridge } from "./bridge";
 import type { DiffTarget } from "./DiffEditorPanel";
 import type { EditorDrafts } from "./editorDrafts";
 import type { ComposerFileAttachment, ComposerMediaAttachment } from "./fileAttachments";
+import { pendingApprovalsForRun } from "./runEvents";
+
+export type WorkbenchToastTone = "info" | "success" | "warning" | "error";
+
+export interface WorkbenchToast {
+  id: string;
+  message: string;
+  tone: WorkbenchToastTone;
+  createdAt: number;
+}
+
+export interface QueuedPrompt {
+  id: string;
+  text: string;
+  createdAt: number;
+}
+
+export type ThreadAttentionState = "approval" | "running" | "error" | "idle";
+
+export const AGENT_SIDEBAR_MIN_WIDTH = 190;
+export const AGENT_SIDEBAR_MAX_WIDTH = 380;
+export const AGENT_SIDEBAR_DEFAULT_WIDTH = 236;
+const AGENT_SIDEBAR_WIDTH_KEY = "uya:agent-sidebar-width:v1";
+const PINNED_CONVERSATIONS_KEY = "uya:pinned-conversations:v1";
+
+export function clampAgentSidebarWidth(width: number): number {
+  if (!Number.isFinite(width)) return AGENT_SIDEBAR_DEFAULT_WIDTH;
+  return Math.round(Math.max(AGENT_SIDEBAR_MIN_WIDTH, Math.min(AGENT_SIDEBAR_MAX_WIDTH, width)));
+}
+
+export function loadAgentSidebarWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(AGENT_SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= AGENT_SIDEBAR_MIN_WIDTH && raw <= AGENT_SIDEBAR_MAX_WIDTH) {
+      return Math.round(raw);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+  return AGENT_SIDEBAR_DEFAULT_WIDTH;
+}
+
+export function saveAgentSidebarWidth(width: number): void {
+  try {
+    localStorage.setItem(AGENT_SIDEBAR_WIDTH_KEY, String(clampAgentSidebarWidth(width)));
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+export function loadPinnedConversations(): string[] {
+  try {
+    const raw = localStorage.getItem(PINNED_CONVERSATIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.filter((item): item is string => typeof item === "string" && item.length > 0))];
+  } catch {
+    return [];
+  }
+}
+
+export function savePinnedConversations(keys: readonly string[]): void {
+  try {
+    localStorage.setItem(PINNED_CONVERSATIONS_KEY, JSON.stringify([...new Set(keys)]));
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+export function togglePinnedKey(pinned: readonly string[], key: string): string[] {
+  return pinned.includes(key)
+    ? pinned.filter((item) => item !== key)
+    : [...pinned, key];
+}
+
+export function enqueuePromptInMap(
+  map: Readonly<Record<string, QueuedPrompt[]>>,
+  key: string,
+  text: string,
+  id?: string,
+  createdAt = Date.now(),
+): { nextMap: Record<string, QueuedPrompt[]>; item: QueuedPrompt | null } {
+  const trimmed = text.trim();
+  if (!trimmed) return { nextMap: { ...map }, item: null };
+  const item: QueuedPrompt = {
+    id: id ?? crypto.randomUUID(),
+    text: trimmed,
+    createdAt,
+  };
+  const existing = map[key] ?? [];
+  return {
+    nextMap: { ...map, [key]: [...existing, item] },
+    item,
+  };
+}
+
+export function removeQueuedPromptInMap(
+  map: Readonly<Record<string, QueuedPrompt[]>>,
+  key: string,
+  id: string,
+): Record<string, QueuedPrompt[]> {
+  const existing = map[key];
+  if (!existing?.length) return { ...map };
+  const filtered = existing.filter((item) => item.id !== id);
+  const next = { ...map };
+  if (filtered.length > 0) next[key] = filtered;
+  else delete next[key];
+  return next;
+}
+
+export function updateQueuedPromptInMap(
+  map: Readonly<Record<string, QueuedPrompt[]>>,
+  key: string,
+  id: string,
+  text: string,
+): Record<string, QueuedPrompt[]> {
+  const trimmed = text.trim();
+  if (!trimmed) return removeQueuedPromptInMap(map, key, id);
+  const existing = map[key];
+  if (!existing?.length) return { ...map };
+  return {
+    ...map,
+    [key]: existing.map((item) => (item.id === id ? { ...item, text: trimmed } : item)),
+  };
+}
+
+export function popLastQueuedPromptInMap(
+  map: Readonly<Record<string, QueuedPrompt[]>>,
+  key: string,
+): { nextMap: Record<string, QueuedPrompt[]>; popped: QueuedPrompt | null } {
+  const existing = map[key];
+  if (!existing?.length) return { nextMap: { ...map }, popped: null };
+  const popped = existing[existing.length - 1] ?? null;
+  const rest = existing.slice(0, -1);
+  const nextMap = { ...map };
+  if (rest.length > 0) nextMap[key] = rest;
+  else delete nextMap[key];
+  return { nextMap, popped };
+}
+
+export function shiftQueuedPromptInMap(
+  map: Readonly<Record<string, QueuedPrompt[]>>,
+  key: string,
+): { nextMap: Record<string, QueuedPrompt[]>; shifted: QueuedPrompt | null } {
+  const existing = map[key];
+  if (!existing?.length) return { nextMap: { ...map }, shifted: null };
+  const [shifted, ...rest] = existing;
+  const nextMap = { ...map };
+  if (rest.length > 0) nextMap[key] = rest;
+  else delete nextMap[key];
+  return { nextMap, shifted: shifted ?? null };
+}
+
+const ACCESS_MODE_CYCLE: readonly ExecutionMode[] = ["agent", "read-only", "isolated"];
+
+export function nextAccessMode(
+  current: ExecutionMode,
+  supported?: readonly ExecutionMode[],
+): ExecutionMode {
+  const allowed = supported?.length
+    ? ACCESS_MODE_CYCLE.filter((mode) => supported.includes(mode))
+    : ACCESS_MODE_CYCLE;
+  const cycle = allowed.length > 0 ? allowed : (["isolated"] as const);
+  const index = cycle.indexOf(current);
+  return cycle[(index + 1) % cycle.length] ?? cycle[0];
+}
+
+export function computeThreadAttentionState(
+  conv: Pick<ConversationSummary, "lastRunAt" | "lastStatus">,
+  loadedDetails: readonly RunDetail[],
+): ThreadAttentionState {
+  if (loadedDetails.length > 0) {
+    const latestLoaded = loadedDetails.reduce(
+      (latest, item) => (item.run.startedAt >= latest.run.startedAt ? item : latest),
+      loadedDetails[0],
+    );
+    const hasPendingApproval = loadedDetails.some(
+      (detail) => detail.run.status === "running" && pendingApprovalsForRun(detail.events, detail.run.status).length > 0,
+    );
+    if (hasPendingApproval) return "approval";
+    if (latestLoaded.run.startedAt >= conv.lastRunAt) {
+      if (loadedDetails.some((detail) => detail.run.status === "running")) return "running";
+      if (latestLoaded.run.status === "failed") return "error";
+      return "idle";
+    }
+  }
+  if (conv.lastStatus === "running") return "running";
+  if (conv.lastStatus === "failed") return "error";
+  return "idle";
+}
 
 export interface RunMediaPreview {
   name: string;
@@ -105,6 +296,7 @@ export interface DockSnapshot {
   lastChatPaneId?: string;
   editorId?: string;
   filePath?: string;
+  hasTerminalTool?: boolean;
 }
 
 export type SidebarView = "explorer" | "search" | "git" | "history" | null;
@@ -121,6 +313,12 @@ export interface WorkspaceTerminalSession {
 
 export interface WorkbenchState {
   studioPage: import("./studio/navigation").StudioPage | null;
+  studioDirty: boolean;
+  topModalCount: number;
+  promptDirty: boolean;
+  dirtyPatches: Map<string, DiffTarget>;
+  pendingPatches: Set<string>;
+  historyRunId: string | null;
   bridge: Bridge | null;
   connectionError: string;
   connectionAttempt: number;
@@ -133,6 +331,7 @@ export interface WorkbenchState {
   gitChangeCount: number;
   gitChanges: GitFileChange[];
   projectRules: ProjectRuleFile[];
+  projectMemoryShared: boolean;
   includeProjectRules: boolean;
   includeWorkspaceMap: boolean;
   checkpoints: CheckpointSummary[];
@@ -205,6 +404,10 @@ export interface WorkbenchState {
   terminalSessions: WorkspaceTerminalSession[];
   activeTerminalSessionId: string | null;
   highlightedCallId: string | null;
+  toasts: WorkbenchToast[];
+  promptQueue: Record<string, QueuedPrompt[]>;
+  agentSidebarWidth: number;
+  pinnedConversations: string[];
 }
 
 export function createWorkbenchStore() {
@@ -221,6 +424,12 @@ export function createWorkbenchStore() {
   }
   return createStore<WorkbenchState>(() => ({
     studioPage: null,
+    studioDirty: false,
+    topModalCount: 0,
+    promptDirty: false,
+    dirtyPatches: new Map(),
+    pendingPatches: new Set(),
+    historyRunId: null,
     bridge: null,
     connectionError: "",
     connectionAttempt: 0,
@@ -233,6 +442,7 @@ export function createWorkbenchStore() {
     gitChangeCount: 0,
     gitChanges: [],
     projectRules: [],
+    projectMemoryShared: false,
     includeProjectRules: true,
     includeWorkspaceMap: true,
     checkpoints: [],
@@ -303,6 +513,10 @@ export function createWorkbenchStore() {
     terminalSessions: [],
     activeTerminalSessionId: null,
     highlightedCallId: null,
+    toasts: [],
+    promptQueue: {},
+    agentSidebarWidth: loadAgentSidebarWidth(),
+    pinnedConversations: loadPinnedConversations(),
   }));
 }
 
@@ -401,8 +615,21 @@ export function shortModelName(model: string | undefined): string {
   return model.includes("/") ? model.split("/").at(-1) ?? model : model;
 }
 
-export function formatDurationCompact(milliseconds: number): string {
-  return milliseconds < 1000 ? `${Math.round(milliseconds)} ms` : `${(milliseconds / 1000).toFixed(1)} s`;
+export { formatDurationCompact, formatRelativeAge } from "./formatters";
+
+export interface KeyboardLikeEvent {
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+}
+
+export function isImeComposing(event: KeyboardLikeEvent): boolean {
+  return Boolean(
+    event.isComposing
+    || event.nativeEvent?.isComposing
+    || event.keyCode === 229
+    || event.nativeEvent?.keyCode === 229,
+  );
 }
 
 export function paneAlias(provider: Provider | undefined, config: PaneConfig, index: number): string {
@@ -542,29 +769,4 @@ export function resolveRaceProviders(providers: readonly Provider[], raceProvide
     if (picked.length >= 2) return picked;
   }
   return structured.slice(0, Math.min(3, structured.length));
-}
-
-export function formatRelativeAge(timestampMs: number): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
-  if (diffSec < 60) return "сейчас";
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d`;
-  return `${Math.floor(days / 30)}mo`;
-}
-
-export function providerDefaultRole(providerId: string, isLead: boolean): string {
-  if (isLead) return "Оркестратор";
-  switch (providerId) {
-    case "codex": return "Код и тесты";
-    case "claude": return "Архитектура";
-    case "antigravity": return "Аудит и UI";
-    case "gemini":
-    case "gemini-api": return "Анализ и поиск";
-    case "opencode": return "Разработка";
-    default: return "Специалист";
-  }
 }
